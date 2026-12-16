@@ -1,4 +1,4 @@
-import { ORGAN_SPECS, SIM_CONFIG, getSocketAngleRad } from "../config.ts";
+import { ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
 import {
   getCreatureThrustMultiplier,
   getLowHpKnockbackMultiplier,
@@ -8,12 +8,14 @@ import {
   applyForceAtWorldPoint,
   applyImpulseAtWorldPoint,
   applyImpulseToToy,
+  isSpinJetNode,
   recomputeMassProperties,
+  wrapAngleRad,
 } from "./physics.ts";
 import {
-  getAdjacentSockets,
-  getSynergyPartnerSocket,
-  socketHasSynergy,
+  areNodesAdjacent,
+  getSynergyPartnerNodeId,
+  nodeHasSynergy,
 } from "./synergies.ts";
 import type {
   ArenaToyEntity,
@@ -23,10 +25,11 @@ import type {
   CreatureBlueprint,
   CreatureEntity,
   MountedOrganState,
+  OrganDepth,
   OrganId,
+  OrganNode,
   ProjectileKind,
   SimEventCueKind,
-  SocketIndex,
   TetherConstraint,
 } from "./types.ts";
 
@@ -59,7 +62,7 @@ export interface OrganHookContext {
   spawnProjectile(params: {
     ownerCreatureId: number;
     kind: ProjectileKind;
-    sourceSocket?: SocketIndex;
+    sourceNodeId?: string;
     x: number;
     y: number;
     vx: number;
@@ -72,7 +75,7 @@ export interface OrganHookContext {
     pierceRemaining?: number;
   }): void;
   scheduleDelayedFire(creatureId: number, organIndex: number, delayTicks: number): void;
-  triggerChainReaction(creature: CreatureEntity, originSocket: SocketIndex): void;
+  triggerChainReaction(creature: CreatureEntity, originNodeId: string): void;
   emitCue(
     kind: SimEventCueKind,
     x: number,
@@ -87,13 +90,11 @@ export interface OrganHookContext {
 
 export interface OrganPlugin {
   id: OrganId;
-  /** Runs at 240Hz inside substep force gathering */
   onSubstepForce?: (
     creature: CreatureEntity,
     organ: MountedOrganState,
     input: ControlInput
   ) => void;
-  /** Runs at 60Hz once per tick for cooldown-gated impulses / active triggers */
   onTickActive?: (
     ctx: OrganHookContext,
     creature: CreatureEntity,
@@ -102,7 +103,6 @@ export interface OrganPlugin {
     input: ControlInput,
     forceFreeFire?: boolean
   ) => void;
-  /** Runs after physical contact impulse resolution */
   onContact?: (
     ctx: OrganHookContext,
     self: CreatureEntity,
@@ -113,7 +113,6 @@ export interface OrganPlugin {
     normalOutwardFromSelfX: number,
     normalOutwardFromSelfY: number
   ) => void;
-  /** Optional damage mitigation multiplier when this specific organ circle is struck */
   modifyIncomingDamage?: (
     ctx: OrganHookContext,
     self: CreatureEntity,
@@ -124,9 +123,290 @@ export interface OrganPlugin {
   ) => number;
 }
 
+// ============================================================================
+// Freeform Branching Anatomy Placement, Validation & Tree Helpers
+// ============================================================================
+
+export function computeTotalBiomass(nodes: readonly Pick<OrganNode, "organId">[]): number {
+  let total = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    total += ORGAN_SPECS[nodes[i].organId].biomassCost;
+  }
+  return total;
+}
+
 /**
- * Fires a Bumper Sac radial shockwave blast (used by Spacebar, Slingshot Whip synergy, and Chain Reaction).
+ * Returns a Set containing all descendant nodeIds beneath `rootNodeId` (NOT including rootNodeId).
  */
+export function getDescendantNodeIds(
+  nodes: readonly OrganNode[],
+  rootNodeId: string
+): Set<string> {
+  const descendants = new Set<string>();
+  const queue: string[] = [rootNodeId];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (n.parentId === cur && !descendants.has(n.nodeId)) {
+        descendants.add(n.nodeId);
+        queue.push(n.nodeId);
+      }
+    }
+  }
+  return descendants;
+}
+
+export interface PlacementValidationResult {
+  valid: boolean;
+  reason?: string;
+}
+
+/**
+ * Validates a candidate OrganNode placement against:
+ * 1. Valid parent (`CORE` or existing node with depth < 3)
+ * 2. Depth consistency (`1` on CORE, `parent.depth + 1` on node, max `3`)
+ * 3. Touching/attached to parent surface (neither sunk inside Core nor floating detached)
+ * 4. Non-overlap with all other nodes (`dist >= (rA + rB) * 0.85`)
+ * 5. Organ count cap (`<= 16`) and Biomass Budget (`<= biomassBudget`)
+ */
+export function validateOrganPlacement(
+  existingNodes: readonly OrganNode[],
+  candidate: OrganNode,
+  biomassBudget: number,
+  ignoreNodeIds?: ReadonlySet<string>
+): PlacementValidationResult {
+  const activeExisting = existingNodes.filter(
+    (n) => n.nodeId !== candidate.nodeId && !ignoreNodeIds?.has(n.nodeId)
+  );
+
+  if (activeExisting.length + 1 > SIM_CONFIG.maxOrgansPerCreature) {
+    return { valid: false, reason: `Max ${SIM_CONFIG.maxOrgansPerCreature} organs reached` };
+  }
+
+  const totalBiomass =
+    computeTotalBiomass(activeExisting) + ORGAN_SPECS[candidate.organId].biomassCost;
+  if (totalBiomass > biomassBudget) {
+    return { valid: false, reason: `Exceeds Biomass budget (${totalBiomass}/${biomassBudget})` };
+  }
+
+  const candSpec = ORGAN_SPECS[candidate.organId];
+  const candR = candSpec.radius;
+
+  // Must not sink inside the Core
+  const distFromCore = Math.hypot(candidate.localX, candidate.localY);
+  const minCoreDist = SIM_CONFIG.coreRadius + candR * 0.45;
+  if (distFromCore < minCoreDist) {
+    return { valid: false, reason: "Overlaps Core" };
+  }
+
+  // Validate parent & attachment distance
+  if (candidate.parentId === "CORE") {
+    if (candidate.depth !== 1) {
+      return { valid: false, reason: "Core attachment must be depth 1" };
+    }
+    const maxCoreAttach = SIM_CONFIG.coreRadius + candR * 1.2;
+    if (distFromCore > maxCoreAttach) {
+      return { valid: false, reason: "Detached from Core" };
+    }
+  } else {
+    const parent = activeExisting.find((n) => n.nodeId === candidate.parentId);
+    if (!parent) {
+      return { valid: false, reason: "Parent organ missing" };
+    }
+    if (parent.depth >= SIM_CONFIG.maxBranchDepth) {
+      return { valid: false, reason: "Max branch depth (3) reached" };
+    }
+    if (candidate.depth !== parent.depth + 1) {
+      return { valid: false, reason: "Depth mismatch with parent" };
+    }
+    const parentR = ORGAN_SPECS[parent.organId].radius;
+    const distToParent = Math.hypot(
+      candidate.localX - parent.localX,
+      candidate.localY - parent.localY
+    );
+    const minAttach = (parentR + candR) * 0.65;
+    const maxAttach = (parentR + candR) * 1.18;
+    if (distToParent < minAttach) {
+      return { valid: false, reason: "Sunk too deep into parent" };
+    }
+    if (distToParent > maxAttach) {
+      return { valid: false, reason: "Detached from parent" };
+    }
+  }
+
+  // Check non-overlap against all other nodes (excluding parent which is checked above)
+  for (let i = 0; i < activeExisting.length; i++) {
+    const other = activeExisting[i];
+    if (other.nodeId === candidate.parentId) continue;
+    const otherR = ORGAN_SPECS[other.organId].radius;
+    const minSep = (candR + otherR) * SIM_CONFIG.organOverlapFactor;
+    const dx = candidate.localX - other.localX;
+    const dy = candidate.localY - other.localY;
+    if (dx * dx + dy * dy < minSep * minSep) {
+      return { valid: false, reason: `Overlaps ${ORGAN_SPECS[other.organId].shortLabel}` };
+    }
+  }
+
+  return { valid: true };
+}
+
+/**
+ * Generates a deterministic unique nodeId that doesn't collide with existing nodes.
+ */
+export function generateNextNodeId(existingNodes: readonly OrganNode[]): string {
+  let maxNum = 0;
+  for (let i = 0; i < existingNodes.length; i++) {
+    const m = /^n(\d+)$/.exec(existingNodes[i].nodeId);
+    if (m) {
+      const n = Number(m[1]);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return `n${maxNum + 1}`;
+}
+
+/**
+ * Magnetic Surface-Snap helper for the Freeform Creature Lab:
+ * Snaps cursor position in creature-local space onto the nearest surface of either
+ * the Core OR any existing organ with depth < 3, returning the snapped OrganNode and validity.
+ */
+export function snapOrganToSurface(params: {
+  existingNodes: readonly OrganNode[];
+  organId: OrganId;
+  cursorLocalX: number;
+  cursorLocalY: number;
+  biomassBudget: number;
+  nodeId?: string;
+  preservedAngleOffsetFromOutward?: number;
+  ignoreNodeIds?: ReadonlySet<string>;
+}): { node: OrganNode; valid: boolean; reason?: string } {
+  const {
+    existingNodes,
+    organId,
+    cursorLocalX,
+    cursorLocalY,
+    biomassBudget,
+    ignoreNodeIds,
+  } = params;
+  const candR = ORGAN_SPECS[organId].radius;
+  const nodeId = params.nodeId ?? generateNextNodeId(existingNodes);
+
+  type Anchor = {
+    parentId: "CORE" | string;
+    cx: number;
+    cy: number;
+    r: number;
+    depth: OrganDepth;
+  };
+
+  const anchors: Anchor[] = [
+    { parentId: "CORE", cx: 0, cy: 0, r: SIM_CONFIG.coreRadius, depth: 1 },
+  ];
+
+  for (let i = 0; i < existingNodes.length; i++) {
+    const n = existingNodes[i];
+    if (n.nodeId === nodeId || ignoreNodeIds?.has(n.nodeId)) continue;
+    if (n.depth < SIM_CONFIG.maxBranchDepth) {
+      anchors.push({
+        parentId: n.nodeId,
+        cx: n.localX,
+        cy: n.localY,
+        r: ORGAN_SPECS[n.organId].radius,
+        depth: (n.depth + 1) as OrganDepth,
+      });
+    }
+  }
+
+  let bestNode: OrganNode | null = null;
+  let bestValid = false;
+  let bestReason: string | undefined;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < anchors.length; i++) {
+    const a = anchors[i];
+    const dx = cursorLocalX - a.cx;
+    const dy = cursorLocalY - a.cy;
+    const d = Math.hypot(dx, dy);
+    const outAngle = d > 1e-4 ? Math.atan2(dy, dx) : Math.atan2(a.cy, a.cx);
+    const snapDist = a.r + candR * SIM_CONFIG.organSnapEmbedFactor;
+    const lx = a.cx + Math.cos(outAngle) * snapDist;
+    const ly = a.cy + Math.sin(outAngle) * snapDist;
+
+    const candidate: OrganNode = {
+      nodeId,
+      parentId: a.parentId,
+      organId,
+      localX: Math.round(lx * 10) / 10,
+      localY: Math.round(ly * 10) / 10,
+      mountAngleRad: wrapAngleRad(
+        outAngle + (params.preservedAngleOffsetFromOutward ?? 0)
+      ),
+      depth: a.depth,
+    };
+
+    const res = validateOrganPlacement(
+      existingNodes,
+      candidate,
+      biomassBudget,
+      ignoreNodeIds
+    );
+    const distToCursor = Math.hypot(lx - cursorLocalX, ly - cursorLocalY);
+    // Strongly prefer valid snaps over invalid ones, breaking ties by cursor closeness
+    const score = distToCursor + (res.valid ? 0 : 1000);
+    if (score < bestScore) {
+      bestScore = score;
+      bestNode = candidate;
+      bestValid = res.valid;
+      bestReason = res.reason;
+    }
+  }
+
+  return {
+    node: bestNode!,
+    valid: bestValid,
+    reason: bestReason,
+  };
+}
+
+/**
+ * Helper to create a clean surface-snapped OrganNode directly attached to CORE or a parent node
+ * (used for deterministic Bot Archetypes and Starter Blueprints).
+ */
+export function buildAttachedNode(params: {
+  nodeId: string;
+  parent: "CORE" | OrganNode;
+  organId: OrganId;
+  attachAngleRad: number;
+  mountAngleRad?: number;
+}): OrganNode {
+  const candR = ORGAN_SPECS[params.organId].radius;
+  const px = params.parent === "CORE" ? 0 : params.parent.localX;
+  const py = params.parent === "CORE" ? 0 : params.parent.localY;
+  const pr =
+    params.parent === "CORE"
+      ? SIM_CONFIG.coreRadius
+      : ORGAN_SPECS[params.parent.organId].radius;
+  const dist = pr + candR * SIM_CONFIG.organSnapEmbedFactor;
+  const localX = Math.round((px + Math.cos(params.attachAngleRad) * dist) * 10) / 10;
+  const localY = Math.round((py + Math.sin(params.attachAngleRad) * dist) * 10) / 10;
+  const depth = (params.parent === "CORE" ? 1 : params.parent.depth + 1) as OrganDepth;
+
+  return {
+    nodeId: params.nodeId,
+    parentId: params.parent === "CORE" ? "CORE" : params.parent.nodeId,
+    organId: params.organId,
+    localX,
+    localY,
+    mountAngleRad: wrapAngleRad(params.mountAngleRad ?? params.attachAngleRad),
+    depth,
+  };
+}
+
+// ============================================================================
+// Organ Combat Helpers & Plugin Implementations
+// ============================================================================
+
 export function fireBumperBlast(
   ctx: OrganHookContext,
   creature: CreatureEntity,
@@ -139,18 +419,17 @@ export function fireBumperBlast(
 ): void {
   const spec = ORGAN_SPECS.BUMPER_SAC;
   const radius =
-    (spec.bumperBlastRadius ?? 175) * (opts.overcharged ? 1.15 : 1);
+    (spec.bumperBlastRadius ?? 190) * (opts.overcharged ? 1.15 : 1);
   const impulse =
-    (spec.bumperBlastImpulse ?? 9200) *
+    (spec.bumperBlastImpulse ?? 11200) *
     (opts.overcharged ? SIM_CONFIG.synergySlingshotImpulseMult : 1);
-  const damage = (spec.bumperBlastDamage ?? 10) * (opts.overcharged ? 1.35 : 1);
+  const damage = (spec.bumperBlastDamage ?? 15) * (opts.overcharged ? 1.35 : 1);
 
   if (!opts.freeTrigger) {
     organ.cooldownTicks = spec.cooldownTicks;
   }
   organ.flashTicks = 16;
 
-  // Blast nearby enemy creatures with Smash-style low-HP scaling
   for (let i = 0; i < ctx.creatures.length; i++) {
     const target = ctx.creatures[i];
     if (!target.alive || target.id === creature.id) continue;
@@ -186,7 +465,6 @@ export function fireBumperBlast(
     );
   }
 
-  // Blast nearby Spore Mines across the dish!
   for (let i = 0; i < ctx.arenaToys.length; i++) {
     const toy = ctx.arenaToys[i];
     if (toy.isStatic || toy.disabledTicks > 0) continue;
@@ -211,7 +489,7 @@ export function fireBumperBlast(
   );
 
   if (!opts.fromChain) {
-    ctx.triggerChainReaction(creature, organ.mount.socket);
+    ctx.triggerChainReaction(creature, organ.node.nodeId);
   }
 }
 
@@ -235,10 +513,9 @@ export function detonateBlister(
   const selfRecoil = isReactive ? 0 : spec.blisterSelfRecoilImpulse ?? 3400;
   const blastDamage = isReactive
     ? SIM_CONFIG.synergyReactiveCarapaceDamage
-    : spec.blisterExplosionDamage ?? 27;
+    : spec.blisterExplosionDamage ?? 22;
 
   if (isReactive) {
-    // REACTIVE_CARAPACE does NOT put Blister on 6s regrow; uses 3s reactive cooldown!
     organ.synergyCooldownTicks = SIM_CONFIG.synergyReactiveCarapaceCooldownTicks;
     organ.flashTicks = 14;
   } else {
@@ -248,7 +525,6 @@ export function detonateBlister(
     recomputeMassProperties(owner);
   }
 
-  // Self-recoil (zero for REACTIVE_CARAPACE)
   if (selfRecoil > 0) {
     const dxSelf = owner.x - organ.worldX;
     const dySelf = owner.y - organ.worldY;
@@ -262,7 +538,6 @@ export function detonateBlister(
     );
   }
 
-  // Apply massive radial/directional knockback + AoE damage to nearby enemies
   for (let i = 0; i < ctx.creatures.length; i++) {
     const target = ctx.creatures[i];
     if (!target.alive || target.id === owner.id) continue;
@@ -308,7 +583,6 @@ export function detonateBlister(
     );
   }
 
-  // Also launch Spore Mines in blast radius!
   for (let i = 0; i < ctx.arenaToys.length; i++) {
     const toy = ctx.arenaToys[i];
     if (toy.isStatic || toy.disabledTicks > 0) continue;
@@ -334,12 +608,12 @@ export function detonateBlister(
   ctx.requestHitStop(isReactive ? 2 : SIM_CONFIG.blisterHitStopTicks);
 
   if (!isReactive && !opts.fromChain) {
-    ctx.triggerChainReaction(owner, organ.mount.socket);
+    ctx.triggerChainReaction(owner, organ.node.nodeId);
   }
 }
 
 /**
- * Finds whether a radial blast or projectile hits an organ circle (like Chitin Plate) on the facing arc.
+ * Finds whether a radial blast hits a non-severed organ circle (like Chitin Plate) on the facing arc.
  */
 export function findFacingPart(
   target: CreatureEntity,
@@ -350,7 +624,7 @@ export function findFacingPart(
   let bestDist = Infinity;
   for (let i = 0; i < target.organs.length; i++) {
     const org = target.organs[i];
-    if (org.disabledTicks > 0) continue;
+    if (org.severed || org.disabledTicks > 0) continue;
     const d = Math.hypot(org.worldX - sourceX, org.worldY - sourceY);
     if (d < bestDist) {
       bestDist = d;
@@ -362,10 +636,11 @@ export function findFacingPart(
     return {
       kind: "ORGAN",
       organIndex: bestIndex,
-      organId: target.organs[bestIndex].mount.organId,
+      organId: target.organs[bestIndex].node.organId,
+      nodeId: target.organs[bestIndex].node.nodeId,
     };
   }
-  return { kind: "CORE", organIndex: null, organId: null };
+  return { kind: "CORE", organIndex: null, organId: null, nodeId: null };
 }
 
 export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
@@ -373,7 +648,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
     id: "JET_FLAGELLA",
     onSubstepForce(creature, organ, input) {
       const spec = ORGAN_SPECS.JET_FLAGELLA;
-      const thrustMag = (spec.continuousThrust ?? 3350) * getCreatureThrustMultiplier(creature);
+      const thrustMag = (spec.continuousThrust ?? 3450) * getCreatureThrustMultiplier(creature);
       const tx = -Math.cos(organ.worldAngle);
       const ty = -Math.sin(organ.worldAngle);
       const rx = organ.worldX - creature.x;
@@ -381,18 +656,17 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       const rLen = Math.hypot(rx, ry) || 1;
       const torqueLever = Math.abs((rx * ty - ry * tx) / rLen);
 
-      const scheme = input.scheme ?? "DIRECTIONAL";
-      if (scheme === "DIRECTIONAL") {
+      const scheme = input.scheme ?? "MOUSE_AIM";
+      if (scheme !== "TANK") {
         const moveLen = Math.hypot(input.moveX, input.moveY);
         if (moveLen > 0.05) {
           const ux = input.moveX / moveLen;
           const uy = input.moveY / moveLen;
           const scale = Math.min(1, moveLen);
-          const isSpinJet =
-            Math.abs(organ.mount.mountAngleOffsetRad) >= SIM_CONFIG.spinJetAngleThresholdRad;
+          const spinJet = isSpinJetNode(organ.node);
 
-          if (!isSpinJet) {
-            // Gimbaled Swim Jet (-30°, 0°, +30°): clean directional thrust at center of mass (zero accidental spin!)
+          if (!spinJet) {
+            // Gimbaled Swim Jet: clean directional thrust along WASD intent
             applyForceAtWorldPoint(
               creature,
               ux * thrustMag * 0.85 * scale,
@@ -401,7 +675,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
               creature.y
             );
           } else {
-            // Explicit Spin Jet (±60°): full tangential off-center Beyblade torque!
+            // Explicit Spin Jet (|angleFromRadial| >= 45°): full off-center torque!
             applyForceAtWorldPoint(
               creature,
               tx * thrustMag * scale,
@@ -441,13 +715,11 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
     onTickActive(ctx, creature, organ, _organIndex, input, forceFreeFire) {
       if (!forceFreeFire && (!input.boost || organ.cooldownTicks > 0)) return;
       const spec = ORGAN_SPECS.JET_FLAGELLA;
-      const burst = (spec.burstImpulse ?? 4400) * getCreatureThrustMultiplier(creature);
-      const scheme = input.scheme ?? "DIRECTIONAL";
-      const isSpinJet =
-        Math.abs(organ.mount.mountAngleOffsetRad) >= SIM_CONFIG.spinJetAngleThresholdRad;
+      const burst = (spec.burstImpulse ?? 4600) * getCreatureThrustMultiplier(creature);
+      const scheme = input.scheme ?? "MOUSE_AIM";
+      const spinJet = isSpinJetNode(organ.node);
 
-      if (scheme === "DIRECTIONAL" && !isSpinJet) {
-        // Gimbaled Dash Burst: dashes crisply along WASD intent (or facing angle if stationary)
+      if (scheme !== "TANK" && !spinJet) {
         const moveLen = Math.hypot(input.moveX, input.moveY);
         const dx = moveLen > 0.05 ? input.moveX / moveLen : Math.cos(creature.angle);
         const dy = moveLen > 0.05 ? input.moveY / moveLen : Math.sin(creature.angle);
@@ -486,23 +758,24 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
 
       const tipX = Math.cos(selfOrgan.worldAngle);
       const tipY = Math.sin(selfOrgan.worldAngle);
-      const alignment = Math.max(0.35, tipX * outNx + tipY * outNy);
+      const alignment = Math.max(0.42, tipX * outNx + tipY * outNy);
 
       const isSuperheated = selfOrgan.superheated;
-      const hasRipper = socketHasSynergy(
+      const hasRipper = nodeHasSynergy(
         self.activeSynergies,
-        selfOrgan.mount.socket,
+        selfOrgan.node.nodeId,
         "SERRATED_RIPPER"
       );
 
+      // Bonus scaling for fast rotational whips (Hammerfight kinetic payoff!)
       const spinBonus =
-        Math.abs(self.angularVelocity) >= 4.0
-          ? 1 + Math.min(0.28, (Math.abs(self.angularVelocity) - 4.0) * 0.04)
+        Math.abs(self.angularVelocity) >= 2.5
+          ? 1 + Math.min(0.45, (Math.abs(self.angularVelocity) - 2.5) * 0.065)
           : 1;
 
       let rawDamage =
-        ((spec.spikeBaseDamage ?? 8.5) +
-          event.closingSpeed * (spec.spikeSpeedScale ?? 0.078)) *
+        ((spec.spikeBaseDamage ?? 9.5) +
+          event.closingSpeed * (spec.spikeSpeedScale ?? 0.082)) *
         alignment *
         spinBonus;
 
@@ -522,11 +795,10 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         self
       );
 
-      // Puncture knockback along spike tip vector (boosted +55% if Superheated Lance!)
       const kbMult = isSuperheated ? SIM_CONFIG.synergySuperheatedKnockbackMult : 1;
       const bonusKb =
-        (spec.spikeBonusKnockback ?? 3100) *
-        Math.min(1.5, Math.max(0.65, event.closingSpeed / 210)) *
+        (spec.spikeBonusKnockback ?? 3300) *
+        Math.min(1.6, Math.max(0.65, event.closingSpeed / 210)) *
         alignment *
         kbMult;
 
@@ -538,7 +810,6 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         event.worldY
       );
 
-      // SERRATED_RIPPER: violent tangential spin impulse on victim to whip them off-aim
       if (hasRipper && event.closingSpeed > 120) {
         const tangX = -outNy;
         const tangY = outNx;
@@ -563,15 +834,20 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
 
       selfOrgan.cooldownTicks = spec.cooldownTicks;
       selfOrgan.flashTicks = 10;
-      const intensity = Math.min(1.3, event.closingSpeed / 240);
+      const intensity = Math.min(1.35, event.closingSpeed / 240);
+      const isWhipHit =
+        selfOrgan.node.depth >= 2 &&
+        selfOrgan.tipSpeed >= SIM_CONFIG.whipTrailSpeedThreshold &&
+        event.closingSpeed >= 240;
+
       ctx.emitCue(
         isSuperheated ? "SUPERHEATED_HIT" : "SPIKE_HIT",
         event.worldX,
         event.worldY,
         isSuperheated ? Math.max(1.1, intensity) : intensity,
-        isSuperheated ? 40 : 26,
-        isSuperheated ? "#38bdf8" : spec.accentColor,
-        isSuperheated ? "SUPERHEATED!" : undefined
+        isSuperheated ? 40 : 28,
+        isSuperheated ? "#38bdf8" : isWhipHit ? "#fde047" : spec.accentColor,
+        isSuperheated ? "SUPERHEATED!" : isWhipHit ? "WHIP CRIT!" : undefined
       );
 
       if (dealt >= 14 && event.closingSpeed >= SIM_CONFIG.heavyImpactHitStopThreshold) {
@@ -603,15 +879,16 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         ORGAN_SPECS.BUMPER_SAC.accentColor
       );
 
-      // PINBALL_THRUSTER: bounce > 120 refreshes adjacent Jet Boost cooldown & adds spin impulse!
       if (event.closingSpeed > SIM_CONFIG.synergyPinballTriggerSpeed) {
-        const jetSocket = getSynergyPartnerSocket(
+        const jetNodeId = getSynergyPartnerNodeId(
           self.activeSynergies,
-          selfOrgan.mount.socket,
+          selfOrgan.node.nodeId,
           "PINBALL_THRUSTER"
         );
-        if (jetSocket !== null) {
-          const jetOrgan = self.organs.find((o) => o.mount.socket === jetSocket);
+        if (jetNodeId !== null) {
+          const jetOrgan = self.organs.find(
+            (o) => !o.severed && o.node.nodeId === jetNodeId
+          );
           if (jetOrgan) {
             jetOrgan.cooldownTicks = 0;
             jetOrgan.flashTicks = 12;
@@ -650,20 +927,20 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       const spec = ORGAN_SPECS.HARPOON_TENDRIL;
       const dirX = Math.cos(organ.worldAngle);
       const dirY = Math.sin(organ.worldAngle);
-      const speed = spec.harpoonSpeed ?? 820;
+      const speed = spec.harpoonSpeed ?? 940;
 
       ctx.spawnProjectile({
         ownerCreatureId: creature.id,
         kind: "HARPOON",
-        sourceSocket: organ.mount.socket,
+        sourceNodeId: organ.node.nodeId,
         x: organ.worldX + dirX * (organ.radius + 6),
         y: organ.worldY + dirY * (organ.radius + 6),
         vx: creature.vx * 0.35 + dirX * speed,
         vy: creature.vy * 0.35 + dirY * speed,
         radius: 9,
-        damage: 6,
+        damage: 7,
         knockback: 550,
-        ticksRemaining: spec.harpoonRangeTicks ?? 42,
+        ticksRemaining: spec.harpoonRangeTicks ?? 48,
       });
 
       if (!forceFreeFire) {
@@ -689,21 +966,21 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       const dirX = Math.cos(organ.worldAngle);
       const dirY = Math.sin(organ.worldAngle);
 
-      const hasBombLobber = socketHasSynergy(
+      const hasBombLobber = nodeHasSynergy(
         creature.activeSynergies,
-        organ.mount.socket,
+        organ.node.nodeId,
         "BOMB_LOBBER"
       );
-      const hasSiegeMortar = socketHasSynergy(
+      const hasSiegeMortar = nodeHasSynergy(
         creature.activeSynergies,
-        organ.mount.socket,
+        organ.node.nodeId,
         "SIEGE_MORTAR"
       );
 
       let kind: ProjectileKind = "ACID_GLOB";
-      let speed = spec.spitterGlobSpeed ?? 640;
+      let speed = spec.spitterGlobSpeed ?? 680;
       let radius = spec.spitterGlobRadius ?? 9.5;
-      let damage = spec.spitterGlobDamage ?? 18;
+      let damage = spec.spitterGlobDamage ?? 14;
       let knockback = spec.spitterGlobKnockback ?? 3400;
       let recoil = spec.spitterRecoilImpulse ?? 4600;
       let explosionRadius: number | undefined;
@@ -720,7 +997,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         speed *= SIM_CONFIG.synergySiegeSpeedMult;
         damage += SIM_CONFIG.synergySiegeBonusDamage;
         knockback *= SIM_CONFIG.synergySiegeKnockbackMult;
-        recoil *= SIM_CONFIG.synergySiegeRecoilMult; // Chitin braces 55% recoil
+        recoil *= SIM_CONFIG.synergySiegeRecoilMult;
         pierceRemaining = 2;
       }
 
@@ -734,12 +1011,11 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         radius,
         damage,
         knockback,
-        ticksRemaining: spec.spitterGlobTicks ?? 66,
+        ticksRemaining: spec.spitterGlobTicks ?? 72,
         explosionRadius,
         pierceRemaining,
       });
 
-      // Equal-and-opposite Newton's 3rd Law recoil impulse applied at the spitter's world point!
       applyImpulseAtWorldPoint(
         creature,
         -dirX * recoil,
@@ -778,7 +1054,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       const spec = ORGAN_SPECS.GRINDER_MAW;
 
       const isMeatHookActive =
-        socketHasSynergy(self.activeSynergies, selfOrgan.mount.socket, "MEAT_HOOK") &&
+        nodeHasSynergy(self.activeSynergies, selfOrgan.node.nodeId, "MEAT_HOOK") &&
         ctx.tethers.some(
           (t) =>
             (t.sourceCreatureId === self.id && t.targetCreatureId === other.id) ||
@@ -786,13 +1062,12 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         );
 
       const rawDamage =
-        (spec.grinderDamagePerHit ?? 4.8) +
+        (spec.grinderDamagePerHit ?? 7.2) +
         (isMeatHookActive ? SIM_CONFIG.synergyMeatHookBonusShred : 0);
 
       ctx.applyDamage(other, rawDamage, otherPart, event.worldX, event.worldY, self);
 
       if (isMeatHookActive) {
-        // 10 HP/s leech across grinder ticks (7 ticks = 7/60 s)
         const heal =
           SIM_CONFIG.synergyMeatHookHealPerSec *
           ((spec.grinderTickCooldown ?? 7) / SIM_CONFIG.tickRate);
@@ -808,7 +1083,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         );
       }
 
-      const snare = spec.grinderSnareImpulse ?? 1250;
+      const snare = spec.grinderSnareImpulse ?? 1650;
       const relVx = other.vx - self.vx;
       const relVy = other.vy - self.vy;
       const relSpeed = Math.hypot(relVx, relVy);
@@ -832,19 +1107,17 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
   VOLATILE_BLISTER: {
     id: "VOLATILE_BLISTER",
     onTickActive(ctx, creature, organ, _organIndex, input, forceFreeFire) {
-      if (organ.disabledTicks > 0) return;
+      if (organ.disabledTicks > 0 || organ.severed) return;
       if (!forceFreeFire) {
         if (!input.firePrimary || organ.cooldownTicks > 0) return;
-        // When fueling a Bomb Lobber Spitter, don't waste the Blister on empty air on Fire—
-        // it still detonates violently on hard contact, Reactive Carapace, or Chain Reaction!
-        if (socketHasSynergy(creature.activeSynergies, organ.mount.socket, "BOMB_LOBBER")) {
+        if (nodeHasSynergy(creature.activeSynergies, organ.node.nodeId, "BOMB_LOBBER")) {
           return;
         }
       }
       detonateBlister(ctx, creature, organ, { fromChain: Boolean(forceFreeFire) });
     },
     onContact(ctx, self, selfOrgan, _other, _otherPart, event) {
-      if (selfOrgan.disabledTicks > 0) return;
+      if (selfOrgan.disabledTicks > 0 || selfOrgan.severed) return;
       const threshold = ORGAN_SPECS.VOLATILE_BLISTER.blisterTriggerSpeed ?? 180;
       if (event.closingSpeed >= threshold) {
         detonateBlister(ctx, self, selfOrgan);
@@ -858,14 +1131,15 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       selfOrgan.flashTicks = 10;
       const reduction = ORGAN_SPECS.CHITIN_PLATE.chitinDamageReduction ?? 0.75;
 
-      // REACTIVE_CARAPACE: blocking on Chitin triggers zero-recoil directional blast from adjacent Blister!
-      const blisterSocket = getSynergyPartnerSocket(
+      const blisterNodeId = getSynergyPartnerNodeId(
         self.activeSynergies,
-        selfOrgan.mount.socket,
+        selfOrgan.node.nodeId,
         "REACTIVE_CARAPACE"
       );
-      if (blisterSocket !== null && rawDamage >= 4) {
-        const blister = self.organs.find((o) => o.mount.socket === blisterSocket);
+      if (blisterNodeId !== null && rawDamage >= 4) {
+        const blister = self.organs.find(
+          (o) => !o.severed && o.node.nodeId === blisterNodeId
+        );
         if (blister && blister.disabledTicks === 0 && blister.synergyCooldownTicks === 0) {
           const dx = sourceX - selfOrgan.worldX;
           const dy = sourceY - selfOrgan.worldY;
@@ -885,13 +1159,16 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
 
 export function getAdjacentOrganIndices(
   creature: CreatureEntity,
-  originSocket: SocketIndex
+  originNodeId: string
 ): number[] {
-  const [prev, next] = getAdjacentSockets(originSocket);
+  const origin = creature.organs.find((o) => o.node.nodeId === originNodeId);
+  if (!origin) return [];
   const indices: number[] = [];
   for (let i = 0; i < creature.organs.length; i++) {
-    const s = creature.organs[i].mount.socket;
-    if (s === prev || s === next) {
+    const org = creature.organs[i];
+    if (org.severed || org.disabledTicks > 0) continue;
+    if (org.node.nodeId === originNodeId) continue;
+    if (areNodesAdjacent(origin.node, org.node)) {
       indices.push(i);
     }
   }
@@ -901,13 +1178,16 @@ export function getAdjacentOrganIndices(
 export interface BlueprintPhysicsPreview {
   totalMass: number;
   momentOfInertia: number;
+  boundingRadius: number;
+  totalBiomass: number;
+  turnAgilityDegPerSecSq: number;
   netForwardThrust: number;
   netRightThrust: number;
   netSpinTorque: number;
   recoilForward: number;
   recoilTorque: number;
   organVectors: Array<{
-    socket: SocketIndex;
+    nodeId: string;
     organId: OrganId;
     localX: number;
     localY: number;
@@ -918,7 +1198,7 @@ export interface BlueprintPhysicsPreview {
 }
 
 /**
- * Pure physics preview calculator for the Creature Lab UI.
+ * Pure physics preview calculator for the Freeform Creature Lab UI.
  */
 export function computeBlueprintPhysicsPreview(
   blueprint: CreatureBlueprint
@@ -926,6 +1206,8 @@ export function computeBlueprintPhysicsPreview(
   let totalMass = SIM_CONFIG.coreMass;
   let inertia =
     0.5 * SIM_CONFIG.coreMass * SIM_CONFIG.coreRadius * SIM_CONFIG.coreRadius;
+  let boundingRadius: number = SIM_CONFIG.coreRadius;
+  let totalBiomass = 0;
   let netForwardThrust = 0;
   let netRightThrust = 0;
   let netSpinTorque = 0;
@@ -934,31 +1216,31 @@ export function computeBlueprintPhysicsPreview(
 
   const organVectors: BlueprintPhysicsPreview["organVectors"] = [];
 
-  for (const mount of blueprint.organs) {
-    const spec = ORGAN_SPECS[mount.organId];
-    const socketAngle = getSocketAngleRad(mount.socket);
-    const localX = Math.cos(socketAngle) * spec.socketDistance;
-    const localY = Math.sin(socketAngle) * spec.socketDistance;
-    const worldAngle = socketAngle + mount.mountAngleOffsetRad;
+  for (const node of blueprint.organs) {
+    const spec = ORGAN_SPECS[node.organId];
+    const localX = node.localX;
+    const localY = node.localY;
+    const worldAngle = node.mountAngleRad;
 
     totalMass += spec.mass;
+    totalBiomass += spec.biomassCost;
     inertia += spec.mass * (0.5 * spec.radius * spec.radius + localX * localX + localY * localY);
+    const reach = Math.hypot(localX, localY) + spec.radius;
+    if (reach > boundingRadius) boundingRadius = reach;
 
-    if (mount.organId === "JET_FLAGELLA") {
-      const isSpinJet =
-        Math.abs(mount.mountAngleOffsetRad) >= SIM_CONFIG.spinJetAngleThresholdRad;
-      const thrustMag = spec.continuousThrust ?? 3350;
-      if (!isSpinJet) {
-        // Gimbaled Swim Jet: clean linear thrust with zero accidental spin
+    if (node.organId === "JET_FLAGELLA") {
+      const spinJet = isSpinJetNode(node);
+      const thrustMag = spec.continuousThrust ?? 3450;
+      if (!spinJet) {
         netForwardThrust += thrustMag * 0.85;
         organVectors.push({
-          socket: mount.socket,
-          organId: mount.organId,
+          nodeId: node.nodeId,
+          organId: node.organId,
           localX,
           localY,
           kind: "THRUST",
-          vx: 1,
-          vy: 0,
+          vx: -Math.cos(worldAngle),
+          vy: -Math.sin(worldAngle),
         });
       } else {
         const tx = -Math.cos(worldAngle);
@@ -969,8 +1251,8 @@ export function computeBlueprintPhysicsPreview(
         netRightThrust += fy;
         netSpinTorque += localX * fy - localY * fx;
         organVectors.push({
-          socket: mount.socket,
-          organId: mount.organId,
+          nodeId: node.nodeId,
+          organId: node.organId,
           localX,
           localY,
           kind: "THRUST",
@@ -978,14 +1260,14 @@ export function computeBlueprintPhysicsPreview(
           vy: ty,
         });
       }
-    } else if (mount.organId === "RECOIL_SPITTER") {
+    } else if (node.organId === "RECOIL_SPITTER") {
       const rx = -Math.cos(worldAngle) * (spec.spitterRecoilImpulse ?? 4600);
       const ry = -Math.sin(worldAngle) * (spec.spitterRecoilImpulse ?? 4600);
       recoilForward += rx;
       recoilTorque += localX * ry - localY * rx;
       organVectors.push({
-        socket: mount.socket,
-        organId: mount.organId,
+        nodeId: node.nodeId,
+        organId: node.organId,
         localX,
         localY,
         kind: "RECOIL",
@@ -994,8 +1276,8 @@ export function computeBlueprintPhysicsPreview(
       });
     } else {
       organVectors.push({
-        socket: mount.socket,
-        organId: mount.organId,
+        nodeId: node.nodeId,
+        organId: node.organId,
         localX,
         localY,
         kind: "NONE",
@@ -1005,9 +1287,15 @@ export function computeBlueprintPhysicsPreview(
     }
   }
 
+  const maxAlphaRad = SIM_CONFIG.maxMouseTurnTorque / Math.max(1, inertia);
+  const turnAgilityDegPerSecSq = (maxAlphaRad * 180) / Math.PI;
+
   return {
     totalMass,
     momentOfInertia: inertia,
+    boundingRadius,
+    totalBiomass,
+    turnAgilityDegPerSecSq,
     netForwardThrust,
     netRightThrust,
     netSpinTorque,

@@ -1,7 +1,7 @@
 import type { SimEventCue, SimSnapshot } from "../sim/types.ts";
 
-const STORAGE_MUTE_KEY = "abyssal_brawler_muted";
-const STORAGE_VOL_KEY = "abyssal_brawler_volume";
+const STORAGE_MUTE_KEY = "abyssal_hunter_muted";
+const STORAGE_VOL_KEY = "abyssal_hunter_volume";
 
 /**
  * Stateless diff-driven Web Audio API procedural sound synthesizer.
@@ -83,7 +83,7 @@ export class SoundEngine {
     let seed = 0x12345678;
     for (let i = 0; i < length; i++) {
       seed = (seed * 1664525 + 1013904223) >>> 0;
-      data[i] = (seed / 2147483648) - 1;
+      data[i] = seed / 2147483648 - 1;
     }
     return buffer;
   }
@@ -121,6 +121,9 @@ export class SoundEngine {
       case "COLLISION_THUD":
         if (this.canTrigger(cue.kind, 0.06)) this.synthThud(gainScale);
         break;
+      case "REEF_BOUNCE":
+        if (this.canTrigger(cue.kind, 0.08)) this.synthReefKnock(gainScale);
+        break;
       case "SPIKE_HIT":
         if (this.canTrigger(cue.kind, 0.07)) this.synthSpikeClang(gainScale);
         break;
@@ -130,8 +133,22 @@ export class SoundEngine {
           this.synthAcidSizzle(gainScale * 0.8);
         }
         break;
+      case "LIMB_SEVER":
+        if (this.canTrigger(cue.kind, 0.08)) this.synthLimbSever(gainScale * 1.1);
+        break;
+      case "LIMB_REGROW":
+        if (this.canTrigger(cue.kind, 0.1)) this.synthLimbRegrow(gainScale);
+        break;
+      case "SCRAP_EAT":
+        if (this.canTrigger(cue.kind, 0.08)) this.synthScrapEat(gainScale);
+        break;
+      case "BLOOM_SPAWN":
+        if (this.canTrigger(cue.kind, 0.2)) this.synthBloomSpawn(gainScale);
+        break;
+      case "BLOOM_CONSUME":
+        if (this.canTrigger(cue.kind, 0.15)) this.synthBloomConsume(gainScale * 1.15);
+        break;
       case "BUMPER_BOING":
-      case "CORAL_BOUNCE":
         if (this.canTrigger(cue.kind, 0.06)) this.synthBumperBoing(gainScale * 1.05);
         break;
       case "BUMPER_BLAST":
@@ -176,9 +193,6 @@ export class SoundEngine {
       case "CHITIN_BLOCK":
         if (this.canTrigger(cue.kind, 0.06)) this.synthChitinKnock(gainScale);
         break;
-      case "CORROSIVE_TICK":
-        if (this.canTrigger(cue.kind, 0.18)) this.synthAcidSizzle(gainScale * 0.45);
-        break;
       case "CREATURE_KO":
         if (this.canTrigger(cue.kind, 0.25)) this.synthCreatureKO(gainScale);
         break;
@@ -198,6 +212,118 @@ export class SoundEngine {
     osc.connect(gain).connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.15);
+  }
+
+  private synthReefKnock(vol: number): void {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(175, now);
+    osc.frequency.exponentialRampToValueAtTime(64, now + 0.11);
+    gain.gain.setValueAtTime(0.22 * vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  private synthLimbSever(vol: number): void {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    // Crisp bone-crack transient
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(95, now + 0.18);
+    gain.gain.setValueAtTime(0.26 * vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.21);
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(1400, now);
+      filter.frequency.exponentialRampToValueAtTime(320, now + 0.14);
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.24 * vol, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+      src.connect(filter).connect(nGain).connect(ctx.destination);
+      src.start(now);
+      src.stop(now + 0.16);
+    }
+  }
+
+  private synthLimbRegrow(vol: number): void {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    [392, 523.25, 659.25].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      const t = now + i * 0.045;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.14 * vol, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.19);
+    });
+  }
+
+  private synthScrapEat(vol: number): void {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(280, now);
+    osc.frequency.exponentialRampToValueAtTime(590, now + 0.09);
+    gain.gain.setValueAtTime(0.2 * vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.13);
+  }
+
+  private synthBloomSpawn(vol: number): void {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    [330, 495].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      const t = now + i * 0.07;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.13 * vol, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.36);
+    });
+  }
+
+  private synthBloomConsume(vol: number): void {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    [440, 554.37, 659.25, 880].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      const t = now + i * 0.035;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.14 * vol, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start(t);
+      osc.stop(t + 0.3);
+    });
   }
 
   private synthSpikeClang(vol: number): void {
@@ -355,7 +481,6 @@ export class SoundEngine {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
 
-    // Sub-bass impact drop
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
@@ -367,7 +492,6 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.4);
 
-    // Filtered low-pass roar
     if (this.noiseBuffer) {
       const src = ctx.createBufferSource();
       src.buffer = this.noiseBuffer;

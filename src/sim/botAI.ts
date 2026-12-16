@@ -1,8 +1,11 @@
 import { SIM_CONFIG } from "../config.ts";
+import { buildAttachedNode } from "./organs.ts";
+import { wrapAngleRad } from "./physics.ts";
 import type {
   ControlInput,
   CreatureBlueprint,
   CreatureEntity,
+  OrganNode,
   SimSnapshot,
 } from "./types.ts";
 
@@ -13,146 +16,400 @@ export interface BotArchetypeMeta {
   title: string;
   tagline: string;
   difficulty: number; // 1..5
-  style: "SPINNER" | "JUGGERNAUT" | "WHIP" | "KITER" | "BOMBER";
+  style: "SCORPION" | "MANTA" | "ANGLER" | "SQUID" | "TRAWLER";
+}
+
+function buildStarterOrgans(): OrganNode[] {
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "BONE_SPIKE",
+    attachAngleRad: 0,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: n1,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 0,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 145 * DEG,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -145 * DEG,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: 68 * DEG,
+  });
+  return [n1, n2, n3, n4, n5]; // 11 / 14 Biomass
 }
 
 export const PLAYER_STARTER_BLUEPRINT: CreatureBlueprint = {
   id: "player-starter",
-  name: "Abyssal Drifter",
+  name: "Abyssal Hunter",
   color: "#22d3ee", // High-contrast electric cyan reserved exclusively for Player
-  organs: [
-    { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
-    { socket: 1, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
-    { socket: 5, organId: "JET_FLAGELLA", mountAngleOffsetRad: 30 * DEG },
-  ],
+  organs: buildStarterOrgans(),
   mutations: [],
 };
 
+function buildScorpionWhipOrgans(): OrganNode[] {
+  // Iconic depth-3 spiked scorpion whip + armored Grinder pincers + twin pursuit Jets
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "GRINDER_MAW",
+    attachAngleRad: 0,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: "CORE",
+    organId: "BONE_SPIKE",
+    attachAngleRad: 44 * DEG, // SERRATED_RIPPER with n1!
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: -48 * DEG, // Armored left pincer guard
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: n3,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: -82 * DEG, // REACTIVE_CARAPACE!
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: 96 * DEG, // Depth 1 whip base
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: n5,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 86 * DEG, // Depth 2 whip arm
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: n6,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 72 * DEG, // Depth 3 scorpion whip stinger!
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 148 * DEG, // PINBALL_THRUSTER with n5!
+  });
+  const n9 = buildAttachedNode({
+    nodeId: "n9",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -148 * DEG,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 22 Biomass
+}
+
+function buildMantaJuggernautOrgans(): OrganNode[] {
+  // Wide twin Chitin wings shielding central Grinder Maw + single Reactive Blister & twin wingtip Spikes
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "GRINDER_MAW",
+    attachAngleRad: 0,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: 56 * DEG,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: -56 * DEG,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: n2,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: 92 * DEG, // REACTIVE_CARAPACE!
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: n2,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 26 * DEG, // Wingtip blade
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: n3,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -26 * DEG, // Wingtip blade
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 150 * DEG,
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -150 * DEG,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 20 Biomass
+}
+
+function buildAbyssalAnglerOrgans(): OrganNode[] {
+  // Forward Harpoon lure + Bumper pincer (SLINGSHOT_WHIP) + Grinder jaw (MEAT_HOOK!) + rear propulsion
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "HARPOON_TENDRIL",
+    attachAngleRad: 0,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: 48 * DEG, // Adjacent to n1 -> SLINGSHOT_WHIP!
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "GRINDER_MAW",
+    attachAngleRad: -48 * DEG, // Adjacent to n1 -> MEAT_HOOK!
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: n2,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 18 * DEG, // Right pincer claw
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: n3,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -18 * DEG, // Left pincer claw (SERRATED_RIPPER!)
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: 102 * DEG, // Armored starboard flank
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: -102 * DEG, // Armored port flank
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 152 * DEG,
+  });
+  const n9 = buildAttachedNode({
+    nodeId: "n9",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -152 * DEG,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 24 Biomass
+}
+
+function buildRocketSquidOrgans(): OrganNode[] {
+  // Streamlined Chitin mantle + beak, twin rear Recoil Spitters (1 Bomb Lobber cluster) + side Jets
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: 0,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: n1,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 0, // Streamlined beak
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "RECOIL_SPITTER",
+    attachAngleRad: 142 * DEG,
+    mountAngleRad: 180 * DEG, // Fires rearward to rocket forward!
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: "CORE",
+    organId: "RECOIL_SPITTER",
+    attachAngleRad: -142 * DEG,
+    mountAngleRad: 180 * DEG,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: n3,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: 162 * DEG, // BOMB_LOBBER!
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 92 * DEG,
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -92 * DEG,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7]; // 17 Biomass
+}
+
+function buildSeaMineTrawlerOrgans(): OrganNode[] {
+  // Heavy Grinder prow + twin Bumper/Blister trawling arms + Chitin armor + twin Jets
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "GRINDER_MAW",
+    attachAngleRad: 0,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: n1,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 0, // SERRATED_RIPPER prow!
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: 64 * DEG,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: -64 * DEG, // Armored port prow
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: n3,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: 48 * DEG,
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: n4,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: -48 * DEG, // REACTIVE_CARAPACE!
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 128 * DEG, // PINBALL_THRUSTER with n3!
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -128 * DEG,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 20 Biomass
+}
+
 /**
- * 5 Distinct Bot Archetypes — each sports a distinct non-cyan palette,
- * 1 fitting Core Mutation, and at least 1 active Adjacency Synergy!
+ * 5 Upgraded Multi-Depth Branching Bot Archetypes.
+ * Each respects Biomass Budget, carries active proximity/graph synergies + 1 Core Mutation.
  */
 export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
   {
-    title: "Spin-Saw Beyblade",
+    title: "Scorpion Whip",
     tagline:
-      "Superheated Lance + Centrifuge Overclock whip 3 serrated bone spikes into a plasma vortex.",
+      "Depth-3 spiked scorpion tail + angled Spin Jets and Centrifuge Overclock shear limbs in wide arcs.",
     difficulty: 1,
-    style: "SPINNER",
+    style: "SCORPION",
     blueprint: {
-      id: "bot-spin-saw",
-      name: "Spin-Saw Beyblade",
-      color: "#e879f9", // Contrasting magenta-violet (never collides with player cyan!)
-      organs: [
-        { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
-        { socket: 2, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
-        { socket: 6, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
-        // Socket 7 Grinder adjacent to Socket 0 Spike -> SERRATED_RIPPER!
-        { socket: 7, organId: "GRINDER_MAW", mountAngleOffsetRad: 0 },
-        // Socket 3 Jet (+60°) adjacent to Socket 2 Spike -> SUPERHEATED_LANCE + fierce spin!
-        { socket: 3, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
-        // Socket 4 Rear Jet drives aggressive forward surge into prey!
-        { socket: 4, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 },
-      ],
+      id: "bot-scorpion-whip",
+      name: "Scorpion Whip",
+      color: "#e879f9",
+      organs: buildScorpionWhipOrgans(),
       mutations: ["CENTRIFUGE_OVERCLOCK"],
     },
   },
   {
-    title: "Armored Juggernaut",
+    title: "Manta Juggernaut",
     tagline:
-      "Reactive Carapace + Kinetic Vampirism turn heavy chitin rams into self-healing blast waves.",
+      "Twin Chitin wings shielding a central Grinder Maw with Reactive Carapace and Kinetic Vampirism.",
     difficulty: 2,
-    style: "JUGGERNAUT",
+    style: "MANTA",
     blueprint: {
-      id: "bot-juggernaut",
-      name: "Armored Juggernaut",
+      id: "bot-manta-juggernaut",
+      name: "Manta Juggernaut",
       color: "#94a3b8",
-      organs: [
-        { socket: 0, organId: "GRINDER_MAW", mountAngleOffsetRad: 0 },
-        { socket: 1, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 },
-        // Socket 2 Blister adjacent to Socket 1 Chitin -> REACTIVE_CARAPACE!
-        { socket: 2, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
-        { socket: 7, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 },
-        { socket: 3, organId: "JET_FLAGELLA", mountAngleOffsetRad: -30 * DEG },
-        { socket: 5, organId: "JET_FLAGELLA", mountAngleOffsetRad: 30 * DEG },
-      ],
+      organs: buildMantaJuggernautOrgans(),
       mutations: ["KINETIC_VAMPIRISM"],
     },
   },
   {
-    title: "Wrecking Ball",
+    title: "Abyssal Angler",
     tagline:
-      "Slingshot Whip + Gravity Stomach slurp mines and prey straight into overcharged bumper blasts.",
+      "Forward Harpoon lure + twin Bumper pincers and Gravity Stomach reel prey straight into shockwaves.",
     difficulty: 3,
-    style: "WHIP",
+    style: "ANGLER",
     blueprint: {
-      id: "bot-wrecking-ball",
-      name: "Wrecking Ball",
+      id: "bot-abyssal-angler",
+      name: "Abyssal Angler",
       color: "#34d399",
-      organs: [
-        { socket: 0, organId: "HARPOON_TENDRIL", mountAngleOffsetRad: 0 },
-        // Socket 1 Bumper adjacent to Socket 0 Harpoon -> SLINGSHOT_WHIP!
-        { socket: 1, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-        { socket: 7, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-        // Socket 2 Jet adjacent to Socket 1 Bumper -> PINBALL_THRUSTER!
-        { socket: 2, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 },
-        { socket: 4, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 },
-      ],
+      organs: buildAbyssalAnglerOrgans(),
       mutations: ["GRAVITY_STOMACH"],
     },
   },
   {
-    title: "Recoil Kiter",
+    title: "Rocket Squid",
     tagline:
-      "Twin Bomb Lobbers + Double-Tap Reflex launch double explosive volleys while rocketing away.",
+      "Streamlined Chitin mantle and rear Bomb Lobber tentacles backed by Mitosis Bud decoy swarms.",
     difficulty: 4,
-    style: "KITER",
+    style: "SQUID",
     blueprint: {
-      id: "bot-recoil-kiter",
-      name: "Recoil Kiter",
+      id: "bot-rocket-squid",
+      name: "Rocket Squid",
       color: "#a3e635",
-      organs: [
-        // Socket 3 & 5 Spitters adjacent to Socket 2 & 6 Blisters (BOMB_LOBBER) & Socket 4 Chitin (SIEGE_MORTAR)!
-        { socket: 3, organId: "RECOIL_SPITTER", mountAngleOffsetRad: 30 * DEG },
-        { socket: 4, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 },
-        { socket: 5, organId: "RECOIL_SPITTER", mountAngleOffsetRad: -30 * DEG },
-        { socket: 2, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
-        { socket: 6, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
-        { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
-      ],
-      mutations: ["DOUBLE_TAP_REFLEX"],
+      organs: buildRocketSquidOrgans(),
+      mutations: ["MITOSIS_BUD"],
     },
   },
   {
-    title: "Pinball Bomber",
+    title: "Sea-Mine Trawler",
     tagline:
-      "Pinball Thruster + Chain Reaction unleash cascading bumper and plasma shockwaves on contact.",
+      "Broad Bumper & Blister trawling arms with Pinball Thruster and Chain Reaction shockwaves.",
     difficulty: 5,
-    style: "BOMBER",
+    style: "TRAWLER",
     blueprint: {
-      id: "bot-pinball-bomber",
-      name: "Pinball Bomber",
+      id: "bot-mine-trawler",
+      name: "Sea-Mine Trawler",
       color: "#f59e0b",
-      organs: [
-        { socket: 0, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-        { socket: 1, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
-        { socket: 7, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
-        { socket: 3, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-        // Socket 4 Jet adjacent to Socket 3 Bumper -> PINBALL_THRUSTER!
-        { socket: 4, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 },
-        { socket: 5, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-      ],
+      organs: buildSeaMineTrawlerOrgans(),
       mutations: ["CHAIN_REACTION"],
     },
   },
 ];
-
-function wrapAngle(rad: number): number {
-  let a = rad;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
 
 function getStyleForBlueprint(blueprintId: string): BotArchetypeMeta["style"] {
   for (let i = 0; i < BOT_ARCHETYPES.length; i++) {
@@ -160,73 +417,28 @@ function getStyleForBlueprint(blueprintId: string): BotArchetypeMeta["style"] {
       return BOT_ARCHETYPES[i].style;
     }
   }
-  return "JUGGERNAUT";
+  return "MANTA";
 }
 
 /**
- * Checks whether pressing Space (Boost) would whip the creature outward into the corrosive rim.
- */
-function hasHazardousRimBoost(
-  self: CreatureEntity,
-  outwardX: number,
-  outwardY: number
-): boolean {
-  for (let i = 0; i < self.organs.length; i++) {
-    const org = self.organs[i];
-    if (org.disabledTicks > 0 || org.mount.organId !== "JET_FLAGELLA") continue;
-    const tx = -Math.cos(org.worldAngle);
-    const ty = -Math.sin(org.worldAngle);
-    const rx = org.worldX - self.x;
-    const ry = org.worldY - self.y;
-    const rLen = Math.hypot(rx, ry) || 1;
-    const lever = Math.abs((rx * ty - ry * tx) / rLen);
-    const outwardDot = tx * outwardX + ty * outwardY;
-    if (lever >= 0.4 || outwardDot > 0.15) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Computes net recoil direction of all currently ready Recoil Spitters & Volatile Blisters.
- */
-function computeNetReadyRecoilDir(self: CreatureEntity): { x: number; y: number; mag: number } {
-  let rx = 0;
-  let ry = 0;
-  for (let i = 0; i < self.organs.length; i++) {
-    const org = self.organs[i];
-    if (org.disabledTicks > 0 || org.cooldownTicks > 0) continue;
-    if (org.mount.organId === "RECOIL_SPITTER") {
-      rx += -Math.cos(org.worldAngle) * 1.4;
-      ry += -Math.sin(org.worldAngle) * 1.4;
-    } else if (org.mount.organId === "VOLATILE_BLISTER") {
-      const hasBombLobber = self.activeSynergies.some(
-        (s) =>
-          s.id === "BOMB_LOBBER" &&
-          (s.socketA === org.mount.socket || s.socketB === org.mount.socket)
-      );
-      if (hasBombLobber) continue;
-      const dx = self.x - org.worldX;
-      const dy = self.y - org.worldY;
-      const d = Math.hypot(dx, dy) || 1;
-      rx += (dx / d) * 1.0;
-      ry += (dy / d) * 1.0;
-    }
-  }
-  const mag = Math.hypot(rx, ry);
-  return mag > 1e-4 ? { x: rx / mag, y: ry / mag, mag } : { x: 0, y: 0, mag: 0 };
-}
-
-/**
- * Pure deterministic Bot AI — emits 8-way DIRECTIONAL `ControlInput` with:
- * 1. Velocity-predicted corrosive rim avoidance (0.45s lookahead + hazardous jet boost suppression)
- * 2. Recoil-safe firing checks near the rim
- * 3. Active Spore Mine awareness & avoidance (even when solo)
+ * Pure deterministic Open-Water Bot AI using MOUSE_AIM world coordinates:
+ * - Pursues Biomass Blooms (especially Golden Apex Bloom) & nearby Edible Scrap when injured/missing limbs
+ * - Smoothly steers around Reef Rocks and avoids Spore Mines
+ * - Whips tails, reels prey, or rear-rockets using realistic aimWorldX/aimWorldY
  */
 export function computeBotInput(
   self: CreatureEntity,
-  snapshot: Pick<SimSnapshot, "tick" | "safeRadius" | "creatures" | "tethers" | "arenaToys">
+  snapshot: Pick<
+    SimSnapshot,
+    | "tick"
+    | "arenaRadius"
+    | "currentStartRadius"
+    | "creatures"
+    | "tethers"
+    | "arenaToys"
+    | "biomassBlooms"
+    | "edibleScrap"
+  >
 ): ControlInput {
   if (!self.alive) {
     return {
@@ -236,7 +448,7 @@ export function computeBotInput(
       turn: 0,
       boost: false,
       firePrimary: false,
-      scheme: "DIRECTIONAL",
+      scheme: "MOUSE_AIM",
     };
   }
 
@@ -256,71 +468,109 @@ export function computeBotInput(
   const outX = distFromCenter > 1e-4 ? self.x / distFromCenter : 1;
   const outY = distFromCenter > 1e-4 ? self.y / distFromCenter : 0;
 
-  // 1. Velocity-Predicted Rim Avoidance (0.45s ahead)
-  const predX = self.x + self.vx * SIM_CONFIG.botPredictHorizonSec;
-  const predY = self.y + self.vy * SIM_CONFIG.botPredictHorizonSec;
-  const predDist = Math.hypot(predX, predY);
-  const dangerMargin = Math.max(88, snapshot.safeRadius * 0.2);
-  const nearRimDanger =
-    predDist > snapshot.safeRadius - dangerMargin ||
-    distFromCenter > snapshot.safeRadius - dangerMargin;
-
-  // 2. Spore Mine Avoidance Vector (active both in combat and solo!)
-  let mineAvoidX = 0;
-  let mineAvoidY = 0;
+  // Obstacle avoidance (Reef Rocks & Spore Mines)
+  let avoidX = 0;
+  let avoidY = 0;
   let immediateMineThreat = false;
-  const avoidRadius = SIM_CONFIG.botMineAvoidRadius;
   const toys = snapshot.arenaToys ?? [];
 
   for (let i = 0; i < toys.length; i++) {
     const toy = toys[i];
-    if (toy.kind !== "SPORE_MINE" || toy.disabledTicks > 0) continue;
+    if (toy.disabledTicks > 0) continue;
 
-    // Evaluate both current and short-lookahead separation
-    const dx = self.x - toy.x;
-    const dy = self.y - toy.y;
-    const dist = Math.hypot(dx, dy);
-
-    const pDx = self.x + self.vx * 0.28 - (toy.x + toy.vx * 0.28);
-    const pDy = self.y + self.vy * 0.28 - (toy.y + toy.vy * 0.28);
-    const predMineDist = Math.hypot(pDx, pDy);
-
-    const effDist = Math.min(dist, predMineDist);
-    if (effDist < avoidRadius) {
-      // Check if an enemy is directly behind the mine (tactical mine-shot exception)
-      let enemyBehindMine = false;
-      if (target && targetDist < 260 && dist > 64) {
-        const toMineX = -dx / (dist || 1);
-        const toMineY = -dy / (dist || 1);
-        const mineToTargetX = target.x - toy.x;
-        const mineToTargetY = target.y - toy.y;
-        const mtd = Math.hypot(mineToTargetX, mineToTargetY) || 1;
-        const align = (toMineX * mineToTargetX + toMineY * mineToTargetY) / mtd;
-        if (align > 0.78 && mtd < 155) {
-          enemyBehindMine = true;
-        }
+    if (toy.kind === "REEF_ROCK") {
+      const dx = self.x - toy.x;
+      const dy = self.y - toy.y;
+      const dist = Math.hypot(dx, dy);
+      const avoidR = toy.radius + self.boundingRadius + 46;
+      if (dist < avoidR && dist > 1e-4) {
+        const w = Math.pow(1 - dist / avoidR, 1.2) * 1.9;
+        // Add tangential slide so bots smoothly skirt around rocks instead of stalling
+        const nx = dx / dist;
+        const ny = dy / dist;
+        const tangSign = self.id % 2 === 0 ? 1 : -1;
+        avoidX += (nx * 0.8 + -ny * tangSign * 0.6) * w;
+        avoidY += (ny * 0.8 + nx * tangSign * 0.6) * w;
       }
-
-      if (!enemyBehindMine) {
-        const weight = Math.pow(1 - effDist / avoidRadius, 1.35) * 2.2;
+    } else if (toy.kind === "SPORE_MINE") {
+      const dx = self.x - toy.x;
+      const dy = self.y - toy.y;
+      const dist = Math.hypot(dx, dy);
+      const pDx = self.x + self.vx * 0.28 - (toy.x + toy.vx * 0.28);
+      const pDy = self.y + self.vy * 0.28 - (toy.y + toy.vy * 0.28);
+      const effDist = Math.min(dist, Math.hypot(pDx, pDy));
+      if (effDist < SIM_CONFIG.botMineAvoidRadius) {
+        const w = Math.pow(1 - effDist / SIM_CONFIG.botMineAvoidRadius, 1.3) * 2.1;
         const ux = dist > 1e-4 ? dx / dist : 1;
         const uy = dist > 1e-4 ? dy / dist : 0;
-        mineAvoidX += ux * weight;
-        mineAvoidY += uy * weight;
-        if (effDist < 84) {
-          immediateMineThreat = true;
+        avoidX += ux * w;
+        avoidY += uy * w;
+        if (effDist < 84) immediateMineThreat = true;
+      }
+    }
+  }
+
+  // Soft outer current awareness: gently bias inward when approaching the Abyssal Current
+  if (distFromCenter > snapshot.currentStartRadius - 110) {
+    const push = Math.min(2.0, (distFromCenter - (snapshot.currentStartRadius - 110)) / 120);
+    avoidX += -outX * push;
+    avoidY += -outY * push;
+  }
+
+  // Check if injured or missing limbs -> high priority to forage Blooms / Edible Scrap!
+  const missingLimb = self.organs.some((o) => o.severed);
+  const injured = self.hp < self.maxHp * 0.78;
+
+  let forageX: number | null = null;
+  let forageY: number | null = null;
+  let forageScore = 0;
+
+  const blooms = snapshot.biomassBlooms ?? [];
+  for (let i = 0; i < blooms.length; i++) {
+    const b = blooms[i];
+    const d = Math.hypot(b.x - self.x, b.y - self.y);
+    // Apex Bloom is always contested; regular blooms strongly desired if within 620px or injured
+    const maxRange = b.isApex ? 1100 : injured || missingLimb ? 780 : 480;
+    if (d < maxRange) {
+      const score = (b.isApex ? 1400 : injured || missingLimb ? 820 : 520) - d;
+      if (score > forageScore) {
+        forageScore = score;
+        forageX = b.x;
+        forageY = b.y;
+      }
+    }
+  }
+
+  if (injured || missingLimb) {
+    const scraps = snapshot.edibleScrap ?? [];
+    for (let i = 0; i < scraps.length; i++) {
+      const s = scraps[i];
+      if (s.pickupImmunityTicks > 0 && s.sourceCreatureId === self.id) continue;
+      const d = Math.hypot(s.x - self.x, s.y - self.y);
+      if (d < 360) {
+        const score = (missingLimb ? 740 : 560) - d;
+        if (score > forageScore) {
+          forageScore = score;
+          forageX = s.x;
+          forageY = s.y;
         }
       }
     }
   }
 
-  // Solo / no-target safe patrol & self-preservation
+  // Solo / no-target patrol
   if (!target) {
-    let mx = mineAvoidX;
-    let my = mineAvoidY;
-    if (nearRimDanger || distFromCenter > snapshot.safeRadius * 0.55) {
-      mx += -outX * 1.4;
-      my += -outY * 1.4;
+    let mx = avoidX;
+    let my = avoidY;
+    if (forageX !== null && forageY !== null) {
+      const dx = forageX - self.x;
+      const dy = forageY - self.y;
+      const d = Math.hypot(dx, dy) || 1;
+      mx += dx / d;
+      my += dy / d;
+    } else if (distFromCenter > 420) {
+      mx += -outX;
+      my += -outY;
     }
     const len = Math.hypot(mx, my);
     return {
@@ -330,54 +580,29 @@ export function computeBotInput(
       turn: 0,
       boost: false,
       firePrimary: false,
-      scheme: "DIRECTIONAL",
-    };
-  }
-
-  // Emergency predicted rim escape
-  if (nearRimDanger) {
-    let mx = -outX * 1.65 + mineAvoidX * 0.9;
-    let my = -outY * 1.65 + mineAvoidY * 0.9;
-    const len = Math.hypot(mx, my) || 1;
-    mx /= len;
-    my /= len;
-
-    // Suppress boost if off-center/outward jets would whip us deeper into the acid!
-    const safeToBoostInward =
-      !immediateMineThreat &&
-      distFromCenter > snapshot.safeRadius - 42 &&
-      !hasHazardousRimBoost(self, outX, outY);
-
-    // If ready Recoil Spitters push strongly INWARD toward safety, use Newton's 3rd Law rocket escape!
-    const rimRecoil = computeNetReadyRecoilDir(self);
-    const inwardRecoilRocket =
-      rimRecoil.mag > 0.1 && rimRecoil.x * outX + rimRecoil.y * outY < -0.45;
-
-    return {
-      moveX: mx,
-      moveY: my,
-      throttle: 0,
-      turn: 0,
-      boost: safeToBoostInward,
-      firePrimary: inwardRecoilRocket,
-      scheme: "DIRECTIONAL",
+      aimWorldX: self.x + (len > 0.05 ? mx * 160 : 160),
+      aimWorldY: self.y + (len > 0.05 ? my * 160 : 0),
+      hasAimTarget: true,
+      scheme: "MOUSE_AIM",
     };
   }
 
   const style = getStyleForBlueprint(self.blueprintId);
-  const leadTime = Math.min(0.32, targetDist / 680);
-  const aimX = target.x + target.vx * leadTime;
-  const aimY = target.y + target.vy * leadTime;
-  const toTargetX = aimX - self.x;
-  const toTargetY = aimY - self.y;
+  const leadTime = Math.min(0.32, targetDist / 700);
+  const predTargetX = target.x + target.vx * leadTime;
+  const predTargetY = target.y + target.vy * leadTime;
+  const toTargetX = predTargetX - self.x;
+  const toTargetY = predTargetY - self.y;
   const toTargetLen = Math.hypot(toTargetX, toTargetY) || 1;
   const dirToTargetX = toTargetX / toTargetLen;
   const dirToTargetY = toTargetY / toTargetLen;
   const angleToTarget = Math.atan2(toTargetY, toTargetX);
-  const angleDiff = wrapAngle(angleToTarget - self.angle);
+  const angleDiff = wrapAngleRad(angleToTarget - self.angle);
 
   let moveX = dirToTargetX;
   let moveY = dirToTargetY;
+  let aimWorldX = predTargetX;
+  let aimWorldY = predTargetY;
   let turn = 0;
   let boost = false;
   let firePrimary = false;
@@ -388,120 +613,116 @@ export function computeBotInput(
       (t.targetCreatureId === self.id && t.sourceCreatureId === target!.id)
   );
 
-  const safeInnerZone = predDist < snapshot.safeRadius * 0.7;
+  // If high-priority Bloom/Scrap is nearby and we aren't locked in point-blank melee, steer to grab it
+  const pursuingForage =
+    forageX !== null &&
+    forageY !== null &&
+    (targetDist > 185 || forageScore > 650);
 
-  switch (style) {
-    case "SPINNER": {
-      // Translate cleanly toward target in Directional mode while letting tangential Jet + gentle spin shred!
-      moveX = dirToTargetX;
-      moveY = dirToTargetY;
-      turn = Math.abs(self.angularVelocity) < 6.5 ? 0.65 : 0;
-      boost =
-        safeInnerZone &&
-        !immediateMineThreat &&
-        targetDist < 240 &&
-        (snapshot.tick + self.id * 17) % 70 < 10;
-      break;
-    }
-    case "JUGGERNAUT": {
-      moveX = dirToTargetX;
-      moveY = dirToTargetY;
-      turn = 0;
-      boost =
-        safeInnerZone &&
-        !immediateMineThreat &&
-        Math.abs(angleDiff) < 0.9 &&
-        targetDist < 370;
-      firePrimary = safeInnerZone && targetDist < 140;
-      break;
-    }
-    case "WHIP": {
-      if (isTetheredToTarget) {
-        // Pull tethered enemy toward center/around while spinning to sling them out!
-        moveX = -outX * 0.75 + -dirToTargetY * 0.65;
-        moveY = -outY * 0.75 + dirToTargetX * 0.65;
-        turn = 1;
-        boost = safeInnerZone && !immediateMineThreat && targetDist < 195;
-      } else {
+  if (pursuingForage && forageX !== null && forageY !== null) {
+    const fdx = forageX - self.x;
+    const fdy = forageY - self.y;
+    const fd = Math.hypot(fdx, fdy) || 1;
+    moveX = fdx / fd;
+    moveY = fdy / fd;
+    boost = !immediateMineThreat && fd > 140 && (snapshot.tick + self.id * 11) % 65 < 6;
+  } else {
+    switch (style) {
+      case "SCORPION": {
         moveX = dirToTargetX;
         moveY = dirToTargetY;
-        turn = 0;
-        firePrimary = Math.abs(angleDiff) < 0.36 && targetDist < 360;
-        boost = safeInnerZone && !immediateMineThreat && targetDist < 175;
+        // Rhythmic Hammerfight mouse-flick whipping to lash the depth-3 scorpion stinger into targets!
+        if (targetDist < 210) {
+          const flickPhase = Math.floor((snapshot.tick + self.id * 9) / 22) % 2 === 0 ? -1.45 : 0.75;
+          const whipAng = angleToTarget + flickPhase;
+          aimWorldX = self.x + Math.cos(whipAng) * 260;
+          aimWorldY = self.y + Math.sin(whipAng) * 260;
+        }
+        boost = !immediateMineThreat && targetDist < 260;
+        firePrimary = targetDist < 155;
+        break;
       }
-      break;
-    }
-    case "KITER": {
-      // Hold inner-arena control & strafe so rear Bomb Lobbers fire toward enemy while recoil pushes inward!
-      const orbitSign = self.id % 2 === 0 ? 1 : -1;
-      const tangX = -dirToTargetY * orbitSign;
-      const tangY = dirToTargetX * orbitSign;
-      const centerPull = distFromCenter > snapshot.safeRadius * 0.42 ? 0.9 : 0.35;
-      if (targetDist < 195) {
-        moveX = -dirToTargetX * 0.45 + tangX * 0.65 - outX * centerPull;
-        moveY = -dirToTargetY * 0.45 + tangY * 0.65 - outY * centerPull;
-      } else {
-        moveX = dirToTargetX * 0.35 + tangX * 0.7 - outX * centerPull;
-        moveY = dirToTargetY * 0.35 + tangY * 0.7 - outY * centerPull;
+      case "MANTA": {
+        moveX = dirToTargetX;
+        moveY = dirToTargetY;
+        boost =
+          !immediateMineThreat &&
+          Math.abs(angleDiff) < 0.85 &&
+          targetDist < 420;
+        firePrimary = targetDist < 155;
+        break;
       }
-      const rearAngleToTarget = wrapAngle(angleToTarget - (self.angle + Math.PI));
-      const desiredAngle = wrapAngle(angleToTarget + Math.PI);
-      const diff = wrapAngle(desiredAngle - self.angle);
-      // Smooth PD manual turn that stays >= 0.02 so directional auto-facing never flips Kiter away from rear-aim!
-      const rawTurn = diff * 2.2 - self.angularVelocity * 0.22;
-      const clampedTurn = Math.max(-1, Math.min(1, rawTurn));
-      turn = Math.abs(clampedTurn) < 0.02 ? (diff >= 0 ? 0.02 : -0.02) : clampedTurn;
-      firePrimary = Math.abs(rearAngleToTarget) < 0.85 && targetDist < 480;
-      break;
-    }
-    case "BOMBER": {
-      moveX = dirToTargetX;
-      moveY = dirToTargetY;
-      turn = 0;
-      boost = safeInnerZone && !immediateMineThreat && targetDist < 165;
-      firePrimary = targetDist < 150;
-      break;
+      case "ANGLER": {
+        moveX = dirToTargetX;
+        moveY = dirToTargetY;
+        if (isTetheredToTarget) {
+          // Reel prey straight into the Meat Hook Grinder Maw + Slingshot Bumper!
+          boost = !immediateMineThreat && targetDist < 245;
+          firePrimary = false;
+        } else {
+          firePrimary = Math.abs(angleDiff) < 0.42 && targetDist < 480;
+          boost = !immediateMineThreat && targetDist < 230;
+        }
+        break;
+      }
+      case "SQUID": {
+        // Point rear Bomb Lobber tentacles toward enemy (aim away from target!) while kiting/orbiting
+        const orbitSign = self.id % 2 === 0 ? 1 : -1;
+        const tangX = -dirToTargetY * orbitSign;
+        const tangY = dirToTargetX * orbitSign;
+        if (targetDist < 240) {
+          moveX = -dirToTargetX * 0.55 + tangX * 0.7;
+          moveY = -dirToTargetY * 0.55 + tangY * 0.7;
+        } else if (targetDist > 420) {
+          moveX = dirToTargetX * 0.75 + tangX * 0.45;
+          moveY = dirToTargetY * 0.75 + tangY * 0.45;
+        } else {
+          moveX = dirToTargetX * 0.2 + tangX * 0.85;
+          moveY = dirToTargetY * 0.2 + tangY * 0.85;
+        }
+        // Aim nose opposite the target so rear Spitters line up cleanly!
+        aimWorldX = self.x - dirToTargetX * 260;
+        aimWorldY = self.y - dirToTargetY * 260;
+        const rearAngleToTarget = wrapAngleRad(angleToTarget - (self.angle + Math.PI));
+        firePrimary = Math.abs(rearAngleToTarget) < 0.72 && targetDist < 540;
+        boost = !immediateMineThreat && targetDist < 170;
+        break;
+      }
+      case "TRAWLER": {
+        moveX = dirToTargetX;
+        moveY = dirToTargetY;
+        // Swing wide arms slightly on approach to sweep target with Blister/Bumper arms
+        if (targetDist < 175) {
+          const sweep = angleToTarget + Math.sin(snapshot.tick * 0.14) * 0.95;
+          aimWorldX = self.x + Math.cos(sweep) * 220;
+          aimWorldY = self.y + Math.sin(sweep) * 220;
+        }
+        boost = !immediateMineThreat && targetDist < 200;
+        firePrimary = targetDist < 165;
+        break;
+      }
     }
   }
 
   // Opportunistic aimed weapon fire for Harpoons & Spitters
   for (let i = 0; i < self.organs.length; i++) {
     const org = self.organs[i];
-    if (org.disabledTicks > 0 || org.cooldownTicks > 0) continue;
-    if (org.mount.organId === "RECOIL_SPITTER" || org.mount.organId === "HARPOON_TENDRIL") {
-      const aimDiff = Math.abs(wrapAngle(angleToTarget - org.worldAngle));
-      if (aimDiff < 0.34 && targetDist < 390) {
+    if (org.severed || org.disabledTicks > 0 || org.cooldownTicks > 0) continue;
+    if (org.node.organId === "RECOIL_SPITTER" || org.node.organId === "HARPOON_TENDRIL") {
+      const aimDiff = Math.abs(wrapAngleRad(angleToTarget - org.worldAngle));
+      if (aimDiff < 0.34 && targetDist < 480) {
         firePrimary = true;
       }
     }
   }
 
-  // Blend in Spore Mine avoidance cleanly
-  if (Math.hypot(mineAvoidX, mineAvoidY) > 0.05) {
-    moveX += mineAvoidX;
-    moveY += mineAvoidY;
+  // Blend in Rock / Mine / Current avoidance
+  if (Math.hypot(avoidX, avoidY) > 0.05) {
+    moveX += avoidX;
+    moveY += avoidY;
     if (immediateMineThreat) {
       boost = false;
     }
-  }
-
-  // 3. Recoil-Safe Firing Guard (stops Recoil Kiter / Blisters from shooting themselves out of bounds!)
-  if (firePrimary) {
-    const recoil = computeNetReadyRecoilDir(self);
-    if (recoil.mag > 0.1) {
-      const nearRecoilRim =
-        distFromCenter > snapshot.safeRadius * SIM_CONFIG.botRecoilRimFrac ||
-        predDist > snapshot.safeRadius * (SIM_CONFIG.botRecoilRimFrac + 0.06);
-      const outwardRecoilDot = recoil.x * outX + recoil.y * outY;
-      if (nearRecoilRim && outwardRecoilDot > SIM_CONFIG.botRecoilOutwardDot) {
-        firePrimary = false;
-      }
-    }
-  }
-
-  // Additional hazardous boost suppression whenever approaching the rim
-  if (boost && predDist > snapshot.safeRadius * 0.72 && hasHazardousRimBoost(self, outX, outY)) {
-    boost = false;
   }
 
   const finalLen = Math.hypot(moveX, moveY);
@@ -520,7 +741,9 @@ export function computeBotInput(
     turn,
     boost,
     firePrimary,
-    scheme: "DIRECTIONAL",
+    aimWorldX,
+    aimWorldY,
+    hasAimTarget: true,
+    scheme: "MOUSE_AIM",
   };
 }
-

@@ -12,24 +12,28 @@ export function hasMutation(
 }
 
 /**
- * CENTRIFUGE_OVERCLOCK:
- * Returns cooldown tick decrement multiplier (1..3) scaled smoothly by |angularVelocity|.
+ * Combined cooldown tick multiplier from CENTRIFUGE_OVERCLOCK and Bloom Supercharge!
  */
-export function getCentrifugeCooldownMultiplier(
-  creature: Pick<CreatureEntity, "mutations" | "angularVelocity">
+export function getCooldownSpeedMultiplier(
+  creature: Pick<CreatureEntity, "mutations" | "angularVelocity" | "superchargeTicks">
 ): number {
-  if (!hasMutation(creature, "CENTRIFUGE_OVERCLOCK")) return 1;
-  const spinFrac = Math.min(
-    1,
-    Math.abs(creature.angularVelocity) / SIM_CONFIG.mutationCentrifugeFullSpinRad
-  );
-  return 1 + spinFrac * (SIM_CONFIG.mutationCentrifugeMaxMult - 1);
+  let mult = 1;
+  if (hasMutation(creature, "CENTRIFUGE_OVERCLOCK")) {
+    const spinFrac = Math.min(
+      1,
+      Math.abs(creature.angularVelocity) / SIM_CONFIG.mutationCentrifugeFullSpinRad
+    );
+    mult *= 1 + spinFrac * (SIM_CONFIG.mutationCentrifugeMaxMult - 1);
+  }
+  if (creature.superchargeTicks > 0) {
+    mult *= SIM_CONFIG.bloomSuperchargeCdMult;
+  }
+  return mult;
 }
 
 /**
  * Smash-style Low-HP Knockback Scaling:
  *   1 + (1 - hp / maxHp) * 1.35
- * At full HP -> 1.0x; at 10% HP -> 2.215x launch!
  */
 export function getLowHpKnockbackMultiplier(
   target: Pick<CreatureEntity, "hp" | "maxHp">,
@@ -41,15 +45,32 @@ export function getLowHpKnockbackMultiplier(
 }
 
 /**
- * Combined thrust multiplier from RIM_WALKER and KINETIC_VAMPIRISM surge.
+ * Combined thrust multiplier from Current Rider (RIM_WALKER), Kinetic Vampirism surge,
+ * Bloom Supercharge, and Apex Surge.
  */
 export function getCreatureThrustMultiplier(creature: CreatureEntity): number {
   let mult = 1;
-  if (creature.inCorrosiveRim && hasMutation(creature, "RIM_WALKER")) {
-    mult *= SIM_CONFIG.mutationRimWalkerThrustMult;
+  if (hasMutation(creature, "RIM_WALKER")) {
+    mult *= creature.inAbyssalCurrent
+      ? SIM_CONFIG.mutationRimWalkerCurrentThrustMult
+      : SIM_CONFIG.mutationRimWalkerOpenThrustMult;
   }
   if (creature.vampirismSurgeTicks > 0 && hasMutation(creature, "KINETIC_VAMPIRISM")) {
     mult *= SIM_CONFIG.mutationVampirismThrustMult;
   }
+  if (creature.superchargeTicks > 0) {
+    mult *= SIM_CONFIG.bloomSuperchargeThrustMult;
+  }
+  if (creature.apexSurgeTicks > 0) {
+    mult *= SIM_CONFIG.apexSurgeThrustMult;
+  }
   return mult;
+}
+
+/**
+ * Outgoing damage multiplier from Apex Bloom Surge (+45%).
+ */
+export function getCreatureDamageMultiplier(creature?: CreatureEntity): number {
+  if (!creature) return 1;
+  return creature.apexSurgeTicks > 0 ? SIM_CONFIG.apexSurgeDamageMult : 1;
 }

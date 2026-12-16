@@ -1,8 +1,14 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { Volume2, VolumeX, ArrowLeft, Play } from "lucide-react";
-import { ALL_MUTATION_IDS, ALL_ORGAN_IDS, SOCKET_INDICES } from "./config.ts";
+import {
+  ALL_MUTATION_IDS,
+  ALL_ORGAN_IDS,
+  SIM_CONFIG,
+  getGauntletBiomassBudget,
+} from "./config.ts";
 import { soundEngine } from "./audio/soundEngine.ts";
 import { BOT_ARCHETYPES, PLAYER_STARTER_BLUEPRINT } from "./sim/botAI.ts";
+import { snapOrganToSurface } from "./sim/organs.ts";
 import { SeededPRNG } from "./sim/prng.ts";
 import type {
   ControlScheme,
@@ -10,22 +16,23 @@ import type {
   GameMode,
   MutationId,
   OrganId,
+  OrganNode,
 } from "./sim/types.ts";
 import { ArenaView } from "./ui/ArenaView.tsx";
 import { CreatureLab, type DraftBatch, type DraftOffer } from "./ui/CreatureLab.tsx";
 
 type ScreenState = "LAB" | "ARENA";
 
-const CONTROL_SCHEME_KEY = "abyssal_control_scheme";
+const CONTROL_SCHEME_KEY = "abyssal_hunter_control_scheme";
 
 function loadControlScheme(): ControlScheme {
   try {
     const saved = window.localStorage.getItem(CONTROL_SCHEME_KEY);
-    if (saved === "TANK" || saved === "DIRECTIONAL") return saved;
+    if (saved === "MOUSE_AIM" || saved === "KEYBOARD") return saved;
   } catch {
     // Ignore storage unavailability
   }
-  return "DIRECTIONAL";
+  return "MOUSE_AIM";
 }
 
 function cloneBlueprint(bp: CreatureBlueprint): CreatureBlueprint {
@@ -34,6 +41,45 @@ function cloneBlueprint(bp: CreatureBlueprint): CreatureBlueprint {
     organs: bp.organs.map((o) => ({ ...o })),
     mutations: (bp.mutations ?? []).slice(),
   };
+}
+
+/**
+ * Attempts to magnetically auto-attach a drafted organ onto the nearest open spot
+ * around the creature's Core or branches within the active Biomass budget.
+ */
+function findAutoSnapNode(
+  existingNodes: readonly OrganNode[],
+  organId: OrganId,
+  biomassBudget: number
+): OrganNode | null {
+  const probeRadii = [52, 86, 118];
+  const probeAngles = [
+    0,
+    Math.PI / 3,
+    -Math.PI / 3,
+    (2 * Math.PI) / 3,
+    -(2 * Math.PI) / 3,
+    Math.PI,
+    Math.PI / 6,
+    -Math.PI / 6,
+    (5 * Math.PI) / 6,
+    -(5 * Math.PI) / 6,
+    Math.PI / 2,
+    -Math.PI / 2,
+  ];
+  for (const r of probeRadii) {
+    for (const a of probeAngles) {
+      const res = snapOrganToSurface({
+        existingNodes,
+        organId,
+        cursorLocalX: Math.cos(a) * r,
+        cursorLocalY: Math.sin(a) * r,
+        biomassBudget,
+      });
+      if (res.valid) return res.node;
+    }
+  }
+  return null;
 }
 
 function generateMixedDraftBatch(
@@ -46,7 +92,7 @@ function generateMixedDraftBatch(
     (m) => !alreadyEquippedMutations.includes(m)
   );
 
-  // If already holding 2 Core Mutations, offer 3 distinct Organs so every draft grows the ring!
+  // If already holding 2 Core Mutations, offer 3 distinct Organs so every draft grows the creature!
   if (alreadyEquippedMutations.length >= 2 || availableMutations.length === 0) {
     const pickedOrgans = prng.shuffle(ALL_ORGAN_IDS).slice(0, 3);
     return {
@@ -89,7 +135,7 @@ function generateMilestoneDualBatches(
 
   const organBatch: DraftBatch = {
     title: `Round ${nextRoundNum} Milestone (1/2) — Pick 1 Organ`,
-    subtitle: "Step 1: Grow Ring",
+    subtitle: "Step 1: Grow Anatomy",
     offers: pickedOrgans.map((organId) => ({ kind: "ORGAN", organId })),
   };
 
@@ -125,6 +171,11 @@ export function App() {
 
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
   const [volume, setVolume] = useState(() => soundEngine.getVolume());
+
+  const biomassBudget =
+    mode === "GAUNTLET"
+      ? getGauntletBiomassBudget(roundIndex)
+      : SIM_CONFIG.sandboxBiomassCap;
 
   const handleChangeControlScheme = useCallback((next: ControlScheme) => {
     setControlScheme(next);
@@ -173,21 +224,18 @@ export function App() {
   const handleClaimDraft = useCallback(
     (offer: DraftOffer) => {
       if (offer.kind === "ORGAN") {
-        const emptySocket = SOCKET_INDICES.find(
-          (s) => !blueprint.organs.some((o) => o.socket === s)
+        const autoNode = findAutoSnapNode(
+          blueprint.organs,
+          offer.organId,
+          biomassBudget
         );
-        if (emptySocket !== undefined) {
+        if (autoNode) {
           setBlueprint((prev) => {
-            const openSocket = SOCKET_INDICES.find(
-              (s) => !prev.organs.some((o) => o.socket === s)
-            );
-            if (openSocket === undefined) return prev;
+            const candidate = findAutoSnapNode(prev.organs, offer.organId, biomassBudget);
+            if (!candidate) return prev;
             return {
               ...prev,
-              organs: [
-                ...prev.organs,
-                { socket: openSocket, organId: offer.organId, mountAngleOffsetRad: 0 },
-              ],
+              organs: [...prev.organs, candidate],
             };
           });
         } else {
@@ -203,7 +251,7 @@ export function App() {
       }
       setDraftQueue((prev) => prev.slice(1));
     },
-    [blueprint.organs]
+    [blueprint.organs, biomassBudget]
   );
 
   const handleEnterArena = useCallback(() => {
@@ -278,11 +326,11 @@ export function App() {
   const activeDraftBatch = draftQueue[0] ?? null;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#071018] text-slate-100">
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#060e16] text-slate-100">
       <header className="h-13 shrink-0 px-4 border-b border-slate-800/80 bg-[#09141e]/95 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 shrink-0">
           <span className="font-display text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap">
-            Abyssal Brawler
+            Abyssal Hunter
           </span>
         </div>
 
@@ -314,12 +362,12 @@ export function App() {
 
           <div
             className="flex items-center gap-1 p-1 rounded-lg bg-[#071018] border border-slate-800/80"
-            title="Switch between 8-way Directional steering (WASD) and Classic Tank steering"
+            title="Switch between Mouse-Aim + WASD (Body-Whip) and Pure Keyboard controls"
           >
             {(
               [
-                { id: "DIRECTIONAL", label: "Directional" },
-                { id: "TANK", label: "Tank" },
+                { id: "MOUSE_AIM", label: "Mouse-Aim" },
+                { id: "KEYBOARD", label: "Keyboard" },
               ] as const
             ).map((item) => {
               const active = controlScheme === item.id;
@@ -390,6 +438,7 @@ export function App() {
           mode={mode}
           controlScheme={controlScheme}
           roundIndex={roundIndex}
+          biomassBudget={biomassBudget}
           blueprint={blueprint}
           ownedBench={ownedBench}
           draftBatch={activeDraftBatch}

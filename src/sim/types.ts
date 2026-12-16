@@ -1,8 +1,8 @@
 export type OrganId =
   | "JET_FLAGELLA"     // Continuous/burst directional thrust + real torque when off-center
   | "BONE_SPIKE"       // Velocity-scaled puncture damage + knockback on tip contact
-  | "BUMPER_SAC"       // High-elasticity bounce pad + Spacebar radial repulse blast
-  | "HARPOON_TENDRIL"  // Active elastic tether to reel or whip enemies
+  | "BUMPER_SAC"       // High-elasticity bounce pad + Spacebar/RMB radial repulse blast
+  | "HARPOON_TENDRIL"  // Active elastic tether to reel or whip enemies & mines
   | "RECOIL_SPITTER"   // Fires heavy acid globs + real Newton's 3rd law recoil
   | "GRINDER_MAW"      // Continuous grinding contact damage + brief snare/grip
   | "VOLATILE_BLISTER" // Explodes with massive knockback on hard hit or manual trigger (6s regrow)
@@ -20,26 +20,30 @@ export type SynergyId =
 
 export type MutationId =
   | "CENTRIFUGE_OVERCLOCK" // High |ω| accelerates all organ cooldowns up to 3x
-  | "CHAIN_REACTION"       // Blister/Bumper blast triggers adjacent active organs free (90t ICD)
+  | "CHAIN_REACTION"       // Blister/Bumper blast triggers nearby active organs free (90t ICD)
   | "DOUBLE_TAP_REFLEX"    // Fire weapons fire a 2nd shot 10 ticks later with full recoil
   | "BOUNCY_MEMBRANE"      // Core restitution 1.15 + spin sparks + bonus slam knockback
-  | "KINETIC_VAMPIRISM"    // Heavy impacts (>220) heal 20% of damage + 1.5s thrust surge
-  | "GRAVITY_STOMACH"      // Holding Boost emits 220px gravity pull on mines, shots, & foes
-  | "RIM_WALKER"           // 65% less corrosive rim damage + 45% thrust while in rim
+  | "KINETIC_VAMPIRISM"    // Heavy impacts heal 28% of damage + 1.6s thrust surge
+  | "GRAVITY_STOMACH"      // Holding Boost emits 220px gravity pull on mines, scrap, shots, & foes
+  | "RIM_WALKER"           // Current Rider: +50% thrust in Abyssal Current & +14% open-water speed
   | "MITOSIS_BUD";         // Every 10s on heavy hit / <50% HP, buds a fast mini-clone for 5s
 
-export type SocketIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7; // 8 radial sockets (0 = Front, clockwise)
+export type OrganDepth = 1 | 2 | 3;
 
-export interface OrganMount {
-  socket: SocketIndex;
+export interface OrganNode {
+  nodeId: string;           // Stable deterministic ID (e.g. "n1", "n2")
+  parentId: "CORE" | string;// Attached to CORE or another OrganNode
   organId: OrganId;
-  mountAngleOffsetRad: number; // Allowed steps: -60°, -30°, 0°, +30°, +60°, or 180° (flipped)
+  localX: number;           // Position in creature local space (relative to Core center)
+  localY: number;
+  mountAngleRad: number;    // Outward/aim orientation in creature local space
+  depth: OrganDepth;        // 1 = on Core, 2 = on depth-1 organ, 3 = max branch depth
 }
 
 export interface ActiveSynergy {
   id: SynergyId;
-  socketA: SocketIndex;
-  socketB: SocketIndex;
+  nodeIdA: string;
+  nodeIdB: string;
   organA: OrganId;
   organB: OrganId;
 }
@@ -47,26 +51,29 @@ export interface ActiveSynergy {
 export interface CreatureBlueprint {
   id: string;
   name: string;
-  color: string;        // Bioluminescent accent hue
-  organs: OrganMount[]; // 1 to 8 mounted organs
+  color: string;          // Bioluminescent accent hue
+  organs: OrganNode[];    // Freeform branching organ tree (up to 16 organs, depth <= 3)
   mutations?: MutationId[]; // Up to 2 Rule-Bender Core Mutations
 }
 
-export type ControlScheme = "DIRECTIONAL" | "TANK";
+export type ControlScheme = "MOUSE_AIM" | "KEYBOARD";
 
 export interface ControlInput {
-  moveX: number;        // -1..1 screen-space horizontal intent (DIRECTIONAL mode)
-  moveY: number;        // -1..1 screen-space vertical intent (DIRECTIONAL mode)
-  throttle: number;     // -1 (reverse) to +1 (forward) (TANK mode)
-  turn: number;         // -1 (left) to +1 (right) (Q/E in DIRECTIONAL, A/D in TANK)
-  boost: boolean;       // Space: Jet Flagella burst + Bumper blast + Gravity Stomach pull
-  firePrimary: boolean; // J / Shift / K / Z / X (and E in TANK): Harpoon, Spitter, Blister
-  scheme?: ControlScheme; // Defaults to "DIRECTIONAL"
+  moveX: number;          // -1..1 world-space horizontal intent (WASD)
+  moveY: number;          // -1..1 world-space vertical intent (WASD)
+  throttle: number;       // Optional forward/reverse throttle (used in unit torque tests)
+  turn: number;           // -1 (left) to +1 (right) (Q/E manual rotate)
+  boost: boolean;         // RMB or Space: Jet burst + Bumper blast + Gravity Stomach pull
+  firePrimary: boolean;   // LMB or J/Shift: Harpoon, Spitter, Blister
+  aimWorldX?: number;     // World-space mouse target X (MOUSE_AIM)
+  aimWorldY?: number;     // World-space mouse target Y (MOUSE_AIM)
+  hasAimTarget?: boolean; // True when mouse aim target is active
+  scheme?: ControlScheme | "TANK"; // Defaults to "MOUSE_AIM"
 }
 
 export interface MountedOrganState {
-  mount: OrganMount;
-  localX: number;       // Precomputed offset from creature core center
+  node: OrganNode;
+  localX: number;
   localY: number;
   worldX: number;
   worldY: number;
@@ -74,17 +81,22 @@ export interface MountedOrganState {
   radius: number;
   mass: number;
   restitution: number;
+  hp: number;
+  maxHp: number;
+  severed: boolean;
   cooldownTicks: number;
-  disabledTicks: number; // Used for Volatile Blister regrow timer
+  disabledTicks: number;        // Used for Volatile Blister regrow timer
   flashTicks: number;
   synergyCooldownTicks: number; // Internal cooldown for Slingshot Whip / Reactive Carapace
   superheated: boolean;         // Visual & combat state for Superheated Lance
+  tipSpeed: number;             // Tangential + linear world speed of organ (px/s) for whip trails
 }
 
 export interface ContactPartRef {
   kind: "CORE" | "ORGAN" | "TOY";
   organIndex: number | null;
   organId: OrganId | null;
+  nodeId?: string | null;
   toyId?: number | null;
 }
 
@@ -114,7 +126,7 @@ export interface ToyContactEvent {
   impulseMagnitude: number;
 }
 
-export type ArenaToyKind = "SPORE_MINE" | "CORAL_PILLAR";
+export type ArenaToyKind = "SPORE_MINE" | "REEF_ROCK";
 
 export interface ArenaToyEntity {
   id: number;
@@ -135,11 +147,38 @@ export interface ArenaToyEntity {
   invInertia: number;
   restitution: number;
   isStatic: boolean;
-  disabledTicks: number; // Used for Spore Mine 8s respawn timer
+  disabledTicks: number; // Used for Spore Mine respawn timer
   flashTicks: number;
   pulsePhase: number;
   homeX: number;
   homeY: number;
+}
+
+export interface EdibleScrapEntity {
+  id: number;
+  organId: OrganId;
+  sourceCreatureId: number;
+  color: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  angle: number;
+  angularVelocity: number;
+  forceX: number;
+  forceY: number;
+  radius: number;
+  ticksRemaining: number;
+  pickupImmunityTicks: number; // Prevents severed owner from re-eating on frame 0
+}
+
+export interface BiomassBloomEntity {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  isApex: boolean;
+  pulsePhase: number;
 }
 
 export interface CreatureEntity {
@@ -161,6 +200,7 @@ export interface CreatureEntity {
   forceY: number;
   torque: number;
   coreRadius: number;
+  boundingRadius: number; // Broad-phase bounding sphere around core + active branching organs
   coreRestitution: number;
   totalMass: number;
   invMass: number;
@@ -174,12 +214,14 @@ export interface CreatureEntity {
   chainReactionCooldownTicks: number;
   mitosisCooldownTicks: number;
   vampirismSurgeTicks: number;
-  recentBlastHitTicks: number; // Tracks 20-tick AoE blast dampening window
+  superchargeTicks: number;     // 5s Bloom Supercharge (+30% thrust & cooldown speed)
+  apexSurgeTicks: number;       // 10s Apex Bloom Surge (+45% damage + +30% thrust)
+  recentBlastHitTicks: number;  // Tracks 20-tick AoE blast dampening window
   hitFlashTicks: number;
   wobblePhase: number;
   wobbleAmp: number;
   alive: boolean;
-  inCorrosiveRim: boolean;
+  inAbyssalCurrent: boolean;    // True when outside soft outer current boundary
   lastThrottle: number;
   lastBoost: boolean;
 }
@@ -187,7 +229,7 @@ export interface CreatureEntity {
 export interface TetherConstraint {
   id: number;
   sourceCreatureId: number;
-  sourceSocket: SocketIndex;
+  sourceNodeId: string;
   targetCreatureId: number; // >0 if latched onto creature, 0 if latched onto arena toy
   targetToyId?: number;     // >0 if latched onto drifting Spore Mine
   restLength: number;
@@ -202,7 +244,7 @@ export interface ProjectileEntity {
   id: number;
   ownerCreatureId: number;
   kind: ProjectileKind;
-  sourceSocket?: SocketIndex;
+  sourceNodeId?: string;
   x: number;
   y: number;
   vx: number;
@@ -234,13 +276,17 @@ export type SimEventCueKind =
   | "BLISTER_EXPLODE"
   | "REACTIVE_BLAST"
   | "MINE_EXPLODE"
-  | "CORAL_BOUNCE"
+  | "REEF_BOUNCE"
   | "CHITIN_BLOCK"
   | "GRAVITY_PULL"
   | "CHAIN_TRIGGER"
   | "MITOSIS_SPAWN"
   | "VAMPIRISM_HEAL"
-  | "CORROSIVE_TICK"
+  | "LIMB_SEVER"
+  | "LIMB_REGROW"
+  | "SCRAP_EAT"
+  | "BLOOM_SPAWN"
+  | "BLOOM_CONSUME"
   | "CREATURE_KO"
   | "CALLOUT";
 
@@ -253,16 +299,18 @@ export interface SimEventCue {
   intensity: number; // 0..1.5+
   radius?: number;
   color?: string;
-  label?: string;    // Floating combat callout text (e.g. "-34", "MEGA LAUNCH!", "BOMB LOB!")
+  label?: string;    // Floating combat callout text (e.g. "-34", "SEVERED!", "APEX SURGE!")
 }
 
 export interface SimSnapshot {
   tick: number;
   seed: number;
   arenaRadius: number;
-  safeRadius: number;
+  currentStartRadius: number;
   creatures: CreatureEntity[];
   arenaToys: ArenaToyEntity[];
+  edibleScrap: EdibleScrapEntity[];
+  biomassBlooms: BiomassBloomEntity[];
   projectiles: ProjectileEntity[];
   tethers: TetherConstraint[];
   winnerId: string | null;
@@ -275,7 +323,6 @@ export type GameMode = "GAUNTLET" | "CHAOS_PIT" | "SANDBOX";
 
 export interface PhysicsStepOptions {
   dragEnabled?: boolean;
-  corrosiveRimEnabled?: boolean;
   arenaContainmentEnabled?: boolean;
   knockbackScalingEnabled?: boolean;
   testDriveContainmentRadius?: number;

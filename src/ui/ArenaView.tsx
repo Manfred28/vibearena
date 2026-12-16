@@ -1,8 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { RotateCcw, ArrowLeft, Trophy, Skull, Pause, Play, MessageSquare } from "lucide-react";
+import {
+  RotateCcw,
+  ArrowLeft,
+  Trophy,
+  Skull,
+  Pause,
+  Play,
+  MessageSquare,
+  Sparkles,
+  Crosshair,
+  Keyboard,
+} from "lucide-react";
 import { MUTATION_SPECS, ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS } from "../config.ts";
 import { soundEngine } from "../audio/soundEngine.ts";
-import { renderArenaSnapshot } from "../render/canvasRenderer.ts";
+import {
+  renderArenaSnapshot,
+  screenToWorld,
+  updateFollowCamera,
+  type CameraState,
+} from "../render/canvasRenderer.ts";
 import { ParticlePool } from "../render/particles.ts";
 import { computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation } from "../sim/engine.ts";
@@ -31,14 +47,18 @@ interface ArenaViewProps {
 
 interface HudState {
   tick: number;
-  safeRadius: number;
   winnerId: string | null;
   playerHp: number;
   playerMaxHp: number;
   playerAlive: boolean;
-  playerInRim: boolean;
+  playerIntactLimbs: number;
+  playerTotalLimbs: number;
+  playerSuperchargeSec: number;
+  playerApexSurgeSec: number;
   playerSpeed: number;
   playerSpin: number;
+  activeBloomCount: number;
+  apexBloomActive: boolean;
   opponents: Array<{
     id: number;
     name: string;
@@ -46,7 +66,10 @@ interface HudState {
     hp: number;
     maxHp: number;
     alive: boolean;
-    inRim: boolean;
+    intactLimbs: number;
+    totalLimbs: number;
+    supercharged: boolean;
+    apexSurged: boolean;
   }>;
   koCause: string | null;
 }
@@ -70,10 +93,25 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   pausedRef.current = paused;
   const showCalloutsRef = useRef(true);
   showCalloutsRef.current = showCallouts;
+  const controlSchemeRef = useRef<ControlScheme>(controlScheme);
+  controlSchemeRef.current = controlScheme;
 
-  const { inputRef, activeKeys } = useKeyboardInput(!paused, controlScheme, () =>
-    soundEngine.unlock()
-  );
+  // Screen-space cursor & dynamic follow-camera refs (re-projected every frame so aim stays locked!)
+  const pointerScreenRef = useRef<{ x: number; y: number } | null>(null);
+  const aimWorldRef = useRef<{ x: number; y: number } | null>(null);
+  const cameraRef = useRef<CameraState>({
+    x: -SIM_CONFIG.duelSpawnDistance,
+    y: 0,
+    zoom: 0.9,
+  });
+
+  const {
+    inputRef,
+    activeKeys,
+    setMouseWorldAim,
+    setMouseButtons,
+    clearMouseButtons,
+  } = useKeyboardInput(!paused, controlScheme, () => soundEngine.unlock());
 
   const playerSynergies = useMemo(
     () => computeActiveSynergies(playerBlueprint.organs),
@@ -82,14 +120,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   const [hud, setHud] = useState<HudState>(() => ({
     tick: 0,
-    safeRadius: SIM_CONFIG.safeRadiusStart,
     winnerId: null,
     playerHp: SIM_CONFIG.coreMaxHp,
     playerMaxHp: SIM_CONFIG.coreMaxHp,
     playerAlive: true,
-    playerInRim: false,
+    playerIntactLimbs: playerBlueprint.organs.length,
+    playerTotalLimbs: playerBlueprint.organs.length,
+    playerSuperchargeSec: 0,
+    playerApexSurgeSec: 0,
     playerSpeed: 0,
     playerSpin: 0,
+    activeBloomCount: 0,
+    apexBloomActive: false,
     opponents: opponentBlueprints.map((bp, i) => ({
       id: i + 2,
       name: bp.name,
@@ -97,7 +139,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       hp: SIM_CONFIG.coreMaxHp,
       maxHp: SIM_CONFIG.coreMaxHp,
       alive: true,
-      inRim: false,
+      intactLimbs: bp.organs.length,
+      totalLimbs: bp.organs.length,
+      supercharged: false,
+      apexSurged: false,
     })),
     koCause: null,
   }));
@@ -110,6 +155,21 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     [seed, playerBlueprint, opponentBlueprints]
   );
 
+  // Window-level pointerup / blur safety so LMB/RMB never get stuck if released off-canvas
+  useEffect(() => {
+    const onGlobalPointerUp = (e: PointerEvent) => {
+      if (e.button === 0) setMouseButtons(false, undefined);
+      if (e.button === 2) setMouseButtons(undefined, false);
+    };
+    const onWindowBlur = () => clearMouseButtons();
+    window.addEventListener("pointerup", onGlobalPointerUp);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      window.removeEventListener("pointerup", onGlobalPointerUp);
+      window.removeEventListener("blur", onWindowBlur);
+    };
+  }, [setMouseButtons, clearMouseButtons]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -121,7 +181,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         { blueprint: playerBlueprint, isPlayer: true },
         ...opponentBlueprints.map((bp) => ({ blueprint: bp, isPlayer: false })),
       ],
-      { seed, enableShrink: true, enableArenaToys: true }
+      { seed, enableArenaToys: true, enableBlooms: true }
     );
 
     const particles = new ParticlePool();
@@ -136,8 +196,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     let koCause: string | null = null;
     let latestSnap: SimSnapshot = sim.getSnapshot();
 
+    const p0 = latestSnap.creatures[0];
+    cameraRef.current = {
+      x: p0?.x ?? -SIM_CONFIG.duelSpawnDistance,
+      y: p0?.y ?? 0,
+      zoom: 0.9,
+    };
+
     const syncHud = (snap: SimSnapshot) => {
       const player = snap.creatures[0];
+      const playerIntact = player
+        ? player.organs.filter((o) => !o.severed).length
+        : 0;
       const opps = snap.creatures
         .slice(1)
         .filter((o) => !o.isClone)
@@ -148,18 +218,26 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           hp: o.hp,
           maxHp: o.maxHp,
           alive: o.alive,
-          inRim: o.inCorrosiveRim,
+          intactLimbs: o.organs.filter((org) => !org.severed).length,
+          totalLimbs: o.organs.length,
+          supercharged: o.superchargeTicks > 0,
+          apexSurged: o.apexSurgeTicks > 0,
         }));
+      const activeBlooms = snap.biomassBlooms;
       setHud({
         tick: snap.tick,
-        safeRadius: snap.safeRadius,
         winnerId: snap.winnerId,
         playerHp: player?.hp ?? 0,
         playerMaxHp: player?.maxHp ?? SIM_CONFIG.coreMaxHp,
         playerAlive: player?.alive ?? false,
-        playerInRim: player?.inCorrosiveRim ?? false,
+        playerIntactLimbs: playerIntact,
+        playerTotalLimbs: player?.organs.length ?? 0,
+        playerSuperchargeSec: player ? player.superchargeTicks / SIM_CONFIG.tickRate : 0,
+        playerApexSurgeSec: player ? player.apexSurgeTicks / SIM_CONFIG.tickRate : 0,
         playerSpeed: player ? Math.hypot(player.vx, player.vy) : 0,
         playerSpin: player ? Math.abs(player.angularVelocity) : 0,
+        activeBloomCount: activeBlooms.length,
+        apexBloomActive: activeBlooms.some((b) => b.isApex),
         opponents: opps,
         koCause,
       });
@@ -170,6 +248,30 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     const loop = (now: number) => {
       const frameDt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
+
+      const rect = canvas.getBoundingClientRect();
+
+      // Re-project mouse screen position into world space against current follow-camera
+      if (
+        controlSchemeRef.current === "MOUSE_AIM" &&
+        pointerScreenRef.current &&
+        rect.width > 0 &&
+        rect.height > 0
+      ) {
+        const worldPt = screenToWorld(
+          pointerScreenRef.current.x,
+          pointerScreenRef.current.y,
+          rect.width,
+          rect.height,
+          latestSnap.arenaRadius,
+          false,
+          cameraRef.current
+        );
+        aimWorldRef.current = worldPt;
+        setMouseWorldAim(worldPt.x, worldPt.y);
+      } else if (controlSchemeRef.current !== "MOUSE_AIM") {
+        aimWorldRef.current = null;
+      }
 
       if (!pausedRef.current) {
         acc += frameDt;
@@ -190,7 +292,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             // Visceral damped camera shake scaled by impact drama
             for (const cue of latestSnap.cues) {
               if (cue.kind === "BLISTER_EXPLODE" || cue.kind === "MINE_EXPLODE") {
-                shakeAmp = Math.max(shakeAmp, 16);
+                shakeAmp = Math.max(shakeAmp, 15);
               } else if (
                 cue.kind === "BOMB_EXPLODE" ||
                 cue.kind === "SLINGSHOT_BLAST" ||
@@ -198,36 +300,33 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 cue.kind === "CREATURE_KO"
               ) {
                 shakeAmp = Math.max(shakeAmp, 12);
+              } else if (cue.kind === "LIMB_SEVER") {
+                shakeAmp = Math.max(shakeAmp, 10);
               } else if (
                 cue.kind === "SUPERHEATED_HIT" ||
                 cue.kind === "REACTIVE_BLAST" ||
                 cue.kind === "SIEGE_HIT"
               ) {
                 shakeAmp = Math.max(shakeAmp, 9);
+              } else if (cue.kind === "BLOOM_CONSUME") {
+                shakeAmp = Math.max(shakeAmp, 7);
               } else if (
                 cue.kind === "SPIKE_HIT" ||
                 cue.kind === "BUMPER_BOING" ||
-                cue.kind === "CORAL_BOUNCE"
+                cue.kind === "REEF_BOUNCE"
               ) {
-                shakeAmp = Math.max(shakeAmp, 6 * cue.intensity);
+                shakeAmp = Math.max(shakeAmp, 5.5 * cue.intensity);
               }
             }
 
             if (latestSnap.winnerId !== null && !koCause) {
-              const player = latestSnap.creatures[0];
-              const loser = latestSnap.creatures.find((c) => !c.isClone && !c.alive);
-              if (loser?.inCorrosiveRim) {
-                koCause =
-                  loser.id === player.id
-                    ? "Dissolved in the Corrosive Rim"
-                    : "Ring-Out into the Corrosive Rim";
-              } else if (latestSnap.winnerId === "DRAW") {
+              if (latestSnap.winnerId === "DRAW") {
                 koCause = "Mutual Abyssal Annihilation";
               } else {
                 koCause =
                   latestSnap.winnerId === playerBlueprint.id
-                    ? "Opponent Hull Breached"
-                    : "Your Organism Hull Breached";
+                    ? "Rival Organism Neutralized"
+                    : "Your Organism Core Breached";
               }
               syncHud(latestSnap);
             }
@@ -238,6 +337,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         particles.update(frameDt);
         shakeAmp = Math.max(0, shakeAmp * Math.pow(0.84, frameDt * 60));
 
+        // Update dynamic follow-camera with subtle look-ahead toward mouse aim
+        cameraRef.current = updateFollowCamera(
+          cameraRef.current,
+          latestSnap,
+          controlSchemeRef.current === "MOUSE_AIM" ? aimWorldRef.current : null,
+          frameDt,
+          false
+        );
+
         hudSyncCounter++;
         if (hudSyncCounter % 4 === 0 && latestSnap.winnerId === null) {
           syncHud(latestSnap);
@@ -245,7 +353,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       }
 
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const rect = canvas.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         const tw = Math.round(rect.width * dpr);
         const th = Math.round(rect.height * dpr);
@@ -259,8 +366,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           width: rect.width,
           height: rect.height,
           timeSec: (now - startTime) / 1000,
+          camera: cameraRef.current,
           shakeAmp,
           showCallouts: showCalloutsRef.current,
+          aimWorld:
+            controlSchemeRef.current === "MOUSE_AIM" ? aimWorldRef.current : null,
         });
         ctx.restore();
       }
@@ -270,14 +380,52 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [spawnsKey, playerBlueprint, opponentBlueprints, seed, inputRef]);
+  }, [spawnsKey, playerBlueprint, opponentBlueprints, seed, inputRef, setMouseWorldAim]);
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const sx = e.clientX - rect.left;
+    const sy = e.clientY - rect.top;
+    pointerScreenRef.current = { x: sx, y: sy };
+    if (controlScheme === "MOUSE_AIM" && rect.width > 0 && rect.height > 0) {
+      const worldPt = screenToWorld(
+        sx,
+        sy,
+        rect.width,
+        rect.height,
+        SIM_CONFIG.arenaRadius,
+        false,
+        cameraRef.current
+      );
+      aimWorldRef.current = worldPt;
+      setMouseWorldAim(worldPt.x, worldPt.y);
+    }
+  };
+
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    soundEngine.unlock();
+    handleCanvasPointerMove(e);
+    if (e.button === 0) {
+      setMouseButtons(true, undefined);
+    } else if (e.button === 2) {
+      setMouseButtons(undefined, true);
+    }
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.button === 0) {
+      setMouseButtons(false, undefined);
+    } else if (e.button === 2) {
+      setMouseButtons(undefined, false);
+    }
+  };
 
   const elapsedSec = hud.tick / SIM_CONFIG.tickRate;
-  const shrinkStartsIn = Math.max(
+  const apexStartsIn = Math.max(
     0,
-    (SIM_CONFIG.shrinkDelayTicks - hud.tick) / SIM_CONFIG.tickRate
+    (SIM_CONFIG.apexBloomSpawnTick - hud.tick) / SIM_CONFIG.tickRate
   );
-  const isShrinking = hud.tick > SIM_CONFIG.shrinkDelayTicks;
+  const apexPassed = hud.tick >= SIM_CONFIG.apexBloomSpawnTick;
 
   const matchEnded = hud.winnerId !== null;
   const playerWon = hud.winnerId === playerBlueprint.id;
@@ -294,19 +442,30 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       o.organId === "VOLATILE_BLISTER"
   );
 
-  // Smash-style knockback risk multiplier display
   const playerKbRisk =
     1 + Math.max(0, 1 - hud.playerHp / hud.playerMaxHp) * SIM_CONFIG.lowHpKnockbackScale;
 
   return (
-    <div className="relative flex-1 min-h-0 w-full bg-[#071018] overflow-hidden select-none">
-      {/* Full-Viewport 2D Physics Arena Canvas */}
-      <canvas ref={canvasRef} className="w-full h-full block" />
+    <div className="relative flex-1 min-h-0 w-full bg-[#060e16] overflow-hidden select-none">
+      {/* Full-Viewport Open-Water 2D Physics Arena Canvas */}
+      <canvas
+        ref={canvasRef}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerDown={handleCanvasPointerDown}
+        onPointerUp={handleCanvasPointerUp}
+        onPointerLeave={() => {
+          pointerScreenRef.current = null;
+        }}
+        onContextMenu={(e) => e.preventDefault()}
+        className={`w-full h-full block ${
+          controlScheme === "MOUSE_AIM" ? "cursor-crosshair" : "cursor-default"
+        }`}
+      />
 
       {/* Top Non-Obstructive Combat HUD */}
       <div className="absolute top-3 left-4 right-4 flex items-start justify-between gap-4 pointer-events-none">
-        {/* Player Vitals Card (Electric Cyan + White Identity Accent) */}
-        <div className="w-68 bg-[#0b1722]/88 backdrop-blur-sm border border-cyan-400/50 rounded-xl px-3.5 py-2.5">
+        {/* Player Vitals Card */}
+        <div className="w-72 bg-[#0b1722]/88 backdrop-blur-sm border border-cyan-400/50 rounded-xl px-3.5 py-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-xs font-semibold text-cyan-200 truncate">
               {playerBlueprint.name} (You)
@@ -320,20 +479,48 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               className="h-full transition-[width] duration-75"
               style={{
                 width: `${Math.max(0, Math.min(100, (hud.playerHp / hud.playerMaxHp) * 100))}%`,
-                backgroundColor: hud.playerInRim ? "#f43f5e" : playerBlueprint.color,
+                backgroundColor:
+                  hud.playerApexSurgeSec > 0
+                    ? "#facc15"
+                    : hud.playerSuperchargeSec > 0
+                    ? "#38bdf8"
+                    : playerBlueprint.color,
               }}
             />
           </div>
           <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-400">
+            <span
+              className={
+                hud.playerIntactLimbs < hud.playerTotalLimbs
+                  ? "text-amber-300 font-semibold"
+                  : "text-slate-300"
+              }
+            >
+              Limbs {hud.playerIntactLimbs}/{hud.playerTotalLimbs}
+            </span>
             <span>{Math.round(hud.playerSpeed)} px/s</span>
-            <span>{hud.playerSpin.toFixed(1)} rad/s</span>
             <span className={playerKbRisk >= 1.6 ? "text-amber-300 font-semibold" : ""}>
               KB {playerKbRisk.toFixed(1)}x
             </span>
           </div>
+          {(hud.playerApexSurgeSec > 0 || hud.playerSuperchargeSec > 0) && (
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-semibold">
+              {hud.playerApexSurgeSec > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 flex items-center gap-1 font-mono tabular-nums">
+                  <Sparkles className="w-3 h-3" />
+                  APEX SURGE {hud.playerApexSurgeSec.toFixed(1)}s
+                </span>
+              )}
+              {hud.playerSuperchargeSec > 0 && (
+                <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-mono tabular-nums">
+                  SUPERCHARGE {hud.playerSuperchargeSec.toFixed(1)}s
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Center Arena Timer, Callouts Toggle & Pause */}
+        {/* Center Open-Water Timer, Bloom Objective Status, Callouts & Pause */}
         <div className="flex items-center gap-2 pointer-events-auto">
           <div className="bg-[#0b1722]/88 backdrop-blur-sm border border-slate-800/90 rounded-xl px-4 py-2 text-center">
             <div className="text-sm font-mono font-bold tabular-nums text-slate-100">
@@ -341,12 +528,22 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             </div>
             <div
               className={`text-[11px] font-medium whitespace-nowrap ${
-                isShrinking ? "text-rose-400" : "text-slate-400"
+                hud.apexBloomActive
+                  ? "text-amber-300 font-semibold"
+                  : hud.activeBloomCount > 0
+                  ? "text-cyan-300"
+                  : "text-slate-400"
               }`}
             >
-              {isShrinking
-                ? `Rim Closing · ${Math.round(hud.safeRadius)}m`
-                : `Rim Shrinks in ${Math.ceil(shrinkStartsIn)}s`}
+              {hud.apexBloomActive
+                ? "Golden Apex Bloom at Center!"
+                : apexPassed
+                ? hud.activeBloomCount > 0
+                  ? `${hud.activeBloomCount} Biomass Bloom${hud.activeBloomCount > 1 ? "s" : ""} Active`
+                  : "Open Water · Hunt & Sever"
+                : `Apex Bloom in ${Math.ceil(apexStartsIn)}s${
+                    hud.activeBloomCount > 0 ? ` · ${hud.activeBloomCount} Active` : ""
+                  }`}
             </div>
           </div>
 
@@ -380,7 +577,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               className={`bg-[#0b1722]/88 backdrop-blur-sm border rounded-xl px-3.5 py-2 ${
                 !opp.alive ? "opacity-40" : ""
               }`}
-              style={{ borderColor: opp.alive ? `${opp.color}55` : "rgba(30,41,59,0.7)" }}
+              style={{
+                borderColor: opp.alive
+                  ? opp.apexSurged
+                    ? "rgba(250, 204, 21, 0.75)"
+                    : `${opp.color}55`
+                  : "rgba(30,41,59,0.7)",
+              }}
             >
               <div className="flex items-baseline justify-between gap-2">
                 <span
@@ -398,10 +601,22 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   className="h-full transition-[width] duration-75"
                   style={{
                     width: `${Math.max(0, Math.min(100, (opp.hp / opp.maxHp) * 100))}%`,
-                    backgroundColor: opp.inRim ? "#f43f5e" : opp.color,
+                    backgroundColor: opp.apexSurged ? "#facc15" : opp.color,
                   }}
                 />
               </div>
+              {opp.alive && (
+                <div className="mt-1 flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
+                  <span>
+                    Limbs {opp.intactLimbs}/{opp.totalLimbs}
+                  </span>
+                  {opp.apexSurged ? (
+                    <span className="text-amber-300 font-semibold">APEX</span>
+                  ) : opp.supercharged ? (
+                    <span className="text-cyan-300 font-semibold">SUPER</span>
+                  ) : null}
+                </div>
+              )}
             </div>
           ))}
         </div>
@@ -409,23 +624,74 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
       {/* Compact Bottom Keybind Strip */}
       <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-3 bg-[#0b1722]/90 backdrop-blur-sm border border-slate-800/90 rounded-xl px-4 py-2 text-xs pointer-events-none">
-        {controlScheme === "DIRECTIONAL" ? (
+        <div className="flex items-center gap-1.5">
+          <kbd
+            className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
+              activeKeys.up || activeKeys.down || activeKeys.left || activeKeys.right
+                ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                : "bg-slate-900 border-slate-700 text-slate-300"
+            }`}
+          >
+            WASD
+          </kbd>
+          <span className="text-slate-400 whitespace-nowrap">Swim</span>
+        </div>
+
+        <span className="text-slate-700">·</span>
+
+        {controlScheme === "MOUSE_AIM" ? (
           <>
             <div className="flex items-center gap-1.5">
-              <kbd
-                className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
-                  activeKeys.up || activeKeys.down || activeKeys.left || activeKeys.right
-                    ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
-                    : "bg-slate-900 border-slate-700 text-slate-300"
-                }`}
-              >
-                WASD
+              <kbd className="px-1.5 py-0.5 rounded font-mono text-[11px] border bg-slate-900 border-slate-700 text-cyan-200">
+                Mouse
               </kbd>
-              <span className="text-slate-400 whitespace-nowrap">Move & Jets</span>
+              <span className="text-slate-400 whitespace-nowrap">Aim &amp; Whip</span>
             </div>
 
             <span className="text-slate-700">·</span>
 
+            <div className="flex items-center gap-1.5">
+              <kbd
+                className={`px-2 py-0.5 rounded font-mono text-[11px] border whitespace-nowrap ${
+                  activeKeys.fire
+                    ? "bg-lime-500/25 border-lime-400 text-lime-200"
+                    : "bg-slate-900 border-slate-700 text-slate-300"
+                }`}
+              >
+                LMB / J
+              </kbd>
+              <span
+                className={`whitespace-nowrap ${
+                  hasFireOrgan ? "text-lime-300" : "text-slate-500"
+                }`}
+              >
+                Fire
+              </span>
+            </div>
+
+            <span className="text-slate-700">·</span>
+
+            <div className="flex items-center gap-1.5">
+              <kbd
+                className={`px-2 py-0.5 rounded font-mono text-[11px] border whitespace-nowrap ${
+                  activeKeys.boost
+                    ? "bg-amber-500/25 border-amber-400 text-amber-200"
+                    : "bg-slate-900 border-slate-700 text-slate-300"
+                }`}
+              >
+                RMB / Space
+              </kbd>
+              <span
+                className={`whitespace-nowrap ${
+                  hasBoostOrgan ? "text-amber-300" : "text-slate-500"
+                }`}
+              >
+                Boost / Blast
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
             <div className="flex items-center gap-1.5">
               <kbd
                 className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
@@ -438,93 +704,73 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </kbd>
               <span className="text-slate-400 whitespace-nowrap">Rotate</span>
             </div>
-          </>
-        ) : (
-          <>
+
+            <span className="text-slate-700">·</span>
+
             <div className="flex items-center gap-1.5">
               <kbd
-                className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
-                  activeKeys.up || activeKeys.down
-                    ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                className={`px-2 py-0.5 rounded font-mono text-[11px] border ${
+                  activeKeys.boost
+                    ? "bg-amber-500/25 border-amber-400 text-amber-200"
                     : "bg-slate-900 border-slate-700 text-slate-300"
                 }`}
               >
-                W/S
+                Space
               </kbd>
-              <span className="text-slate-400 whitespace-nowrap">Swim & Jets</span>
+              <span
+                className={`whitespace-nowrap ${
+                  hasBoostOrgan ? "text-amber-300" : "text-slate-500"
+                }`}
+              >
+                Boost / Blast
+              </span>
             </div>
 
             <span className="text-slate-700">·</span>
 
             <div className="flex items-center gap-1.5">
               <kbd
-                className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
-                  activeKeys.left || activeKeys.right
-                    ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                className={`px-2 py-0.5 rounded font-mono text-[11px] border whitespace-nowrap ${
+                  activeKeys.fire
+                    ? "bg-lime-500/25 border-lime-400 text-lime-200"
                     : "bg-slate-900 border-slate-700 text-slate-300"
                 }`}
               >
-                A/D
+                J / Shift
               </kbd>
-              <span className="text-slate-400 whitespace-nowrap">Steer</span>
+              <span
+                className={`whitespace-nowrap ${
+                  hasFireOrgan ? "text-lime-300" : "text-slate-500"
+                }`}
+              >
+                Fire
+              </span>
             </div>
           </>
         )}
 
         <span className="text-slate-700">·</span>
 
-        <div className="flex items-center gap-1.5">
-          <kbd
-            className={`px-2 py-0.5 rounded font-mono text-[11px] border ${
-              activeKeys.boost
-                ? "bg-amber-500/25 border-amber-400 text-amber-200"
-                : "bg-slate-900 border-slate-700 text-slate-300"
-            }`}
-          >
-            Space
-          </kbd>
-          <span
-            className={`whitespace-nowrap ${
-              hasBoostOrgan ? "text-amber-300" : "text-slate-500"
-            }`}
-          >
-            Boost / Blast
-          </span>
-        </div>
-
-        <span className="text-slate-700">·</span>
-
-        <div className="flex items-center gap-1.5">
-          <kbd
-            className={`px-2 py-0.5 rounded font-mono text-[11px] border whitespace-nowrap ${
-              activeKeys.fire
-                ? "bg-lime-500/25 border-lime-400 text-lime-200"
-                : "bg-slate-900 border-slate-700 text-slate-300"
-            }`}
-          >
-            {controlScheme === "DIRECTIONAL" ? "J / Shift / K" : "J / E / Shift"}
-          </kbd>
-          <span
-            className={`whitespace-nowrap ${
-              hasFireOrgan ? "text-lime-300" : "text-slate-500"
-            }`}
-          >
-            Fire Active
-          </span>
-        </div>
-
-        <span className="text-slate-700">·</span>
-
         <button
           onClick={() =>
             onChangeControlScheme(
-              controlScheme === "DIRECTIONAL" ? "TANK" : "DIRECTIONAL"
+              controlScheme === "MOUSE_AIM" ? "KEYBOARD" : "MOUSE_AIM"
             )
           }
-          title="Toggle Directional vs Classic Tank steering"
-          className="pointer-events-auto px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-medium text-cyan-200 transition-colors cursor-pointer whitespace-nowrap"
+          title="Switch between Mouse-Aim + WASD and Pure Keyboard controls"
+          className="pointer-events-auto px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-medium text-cyan-200 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1"
         >
-          {controlScheme === "DIRECTIONAL" ? "8-Way" : "Tank"}
+          {controlScheme === "MOUSE_AIM" ? (
+            <>
+              <Crosshair className="w-3 h-3" />
+              Mouse-Aim
+            </>
+          ) : (
+            <>
+              <Keyboard className="w-3 h-3" />
+              Keyboard
+            </>
+          )}
         </button>
       </div>
 
@@ -549,7 +795,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 onClick={() => setPaused(false)}
                 className="w-full py-2.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-sm cursor-pointer"
               >
-                Resume Fight
+                Resume Hunt
               </button>
               <button
                 onClick={onBackToLab}
@@ -578,7 +824,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </div>
               <h2 className="text-2xl font-display font-bold text-slate-50">
                 {isGauntletFinalWin
-                  ? "Gauntlet Champion"
+                  ? "Apex Hunter"
                   : playerWon
                   ? "Victory"
                   : "Eliminated"}
@@ -591,7 +837,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               <span>·</span>
               <span>HP Left: {Math.ceil(hud.playerHp)}</span>
               <span>·</span>
-              <span>Rim: {Math.round(hud.safeRadius)}m</span>
+              <span>
+                Limbs: {hud.playerIntactLimbs}/{hud.playerTotalLimbs}
+              </span>
             </div>
 
             <div className="flex flex-col gap-2">

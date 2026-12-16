@@ -3,47 +3,59 @@ import {
   RotateCcw,
   RotateCw,
   Trash2,
+  Play,
+  Sparkles,
   ChevronLeft,
   ChevronRight,
-  RefreshCw,
-  Sparkles,
+  FlipHorizontal2,
+  Compass,
   Zap,
+  Shield,
+  Crosshair,
+  RefreshCw,
 } from "lucide-react";
 import {
   ALL_MUTATION_IDS,
   ALL_ORGAN_IDS,
-  ALLOWED_MOUNT_ANGLES_DEG,
   MUTATION_SPECS,
   ORGAN_SPECS,
   SIM_CONFIG,
-  SOCKET_INDICES,
-  SOCKET_LABELS,
   SYNERGY_SPECS,
-  getSocketAngleRad,
 } from "../config.ts";
 import { soundEngine } from "../audio/soundEngine.ts";
 import {
   renderArenaSnapshot,
   renderBlueprintPreviewCanvas,
+  screenToWorld,
 } from "../render/canvasRenderer.ts";
 import { ParticlePool } from "../render/particles.ts";
-import { BOT_ARCHETYPES, type BotArchetypeMeta } from "../sim/botAI.ts";
+import { BOT_ARCHETYPES, PLAYER_STARTER_BLUEPRINT } from "../sim/botAI.ts";
 import { ArenaSimulation, EMPTY_INPUT } from "../sim/engine.ts";
-import { computeBlueprintPhysicsPreview } from "../sim/organs.ts";
+import {
+  buildAttachedNode,
+  computeBlueprintPhysicsPreview,
+  computeTotalBiomass,
+  generateNextNodeId,
+  getDescendantNodeIds,
+  snapOrganToSurface,
+  validateOrganPlacement,
+} from "../sim/organs.ts";
+import { isSpinJetNode, wrapAngleRad } from "../sim/physics.ts";
 import {
   computeActiveSynergies,
   getPossibleSynergiesForOrgan,
-  previewSynergiesAtSocket,
+  previewSynergiesForCandidate,
 } from "../sim/synergies.ts";
 import type {
+  ControlInput,
   ControlScheme,
   CreatureBlueprint,
   GameMode,
   MutationId,
+  OrganDepth,
   OrganId,
-  SocketIndex,
+  OrganNode,
 } from "../sim/types.ts";
-import { OrganIcon } from "./OrganIcons.tsx";
 import { useKeyboardInput } from "./useKeyboardInput.ts";
 
 export type DraftOffer =
@@ -60,46 +72,472 @@ interface CreatureLabProps {
   mode: GameMode;
   controlScheme: ControlScheme;
   roundIndex: number;
+  biomassBudget: number;
   blueprint: CreatureBlueprint;
   ownedBench: OrganId[];
   draftBatch: DraftBatch | null;
   opponentIndex: number;
-  onChangeOpponentIndex: (idx: number) => void;
-  onUpdateBlueprint: (next: CreatureBlueprint) => void;
-  onUpdateBench: (next: OrganId[]) => void;
+  onChangeOpponentIndex: (next: number) => void;
+  onUpdateBlueprint: (bp: CreatureBlueprint) => void;
+  onUpdateBench: (bench: OrganId[]) => void;
   onClaimDraft: (offer: DraftOffer) => void;
   onEnterArena: () => void;
 }
 
-interface PointerDragState {
-  organId: OrganId;
-  fromSocket?: SocketIndex;
-  fromBenchIndex?: number;
-  startX: number;
-  startY: number;
-  curX: number;
-  curY: number;
-  isDragging: boolean;
-  hoveredSocket: SocketIndex | null;
-  overBenchZone: boolean;
+type DragSource =
+  | { kind: "PALETTE"; organId: OrganId; benchIndex?: number }
+  | { kind: "NODE"; nodeId: string };
+
+interface DragPreview {
+  source: DragSource;
+  node: OrganNode;
+  shiftedDescendants: OrganNode[];
+  mirrorNode: OrganNode | null;
+  valid: boolean;
+  reason?: string;
 }
 
-const DEG_TO_RAD = Math.PI / 180;
+const DEG = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+const ROTATE_STEP_RAD = 15 * DEG;
 
-const TEST_DUMMY_BLUEPRINT: CreatureBlueprint = {
-  id: "test-dummy",
-  name: "Target Buoy",
-  color: "#94a3b8",
-  organs: [
-    { socket: 0, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-    { socket: 4, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-  ],
-};
+function buildTestDummyBlueprint(): CreatureBlueprint {
+  const plate = buildAttachedNode({
+    nodeId: "d1",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: Math.PI,
+  });
+  const spike = buildAttachedNode({
+    nodeId: "d2",
+    parent: "CORE",
+    organId: "BONE_SPIKE",
+    attachAngleRad: 110 * DEG,
+  });
+  const tip = buildAttachedNode({
+    nodeId: "d3",
+    parent: spike,
+    organId: "BUMPER_SAC",
+    attachAngleRad: 110 * DEG,
+  });
+  return {
+    id: "test-dummy",
+    name: "Target Dummy",
+    color: "#64748b",
+    organs: [plate, spike, tip],
+  };
+}
+
+const TEST_DUMMY_BLUEPRINT: CreatureBlueprint = buildTestDummyBlueprint();
+
+function buildLabPresets(): Array<{ label: string; bp: CreatureBlueprint }> {
+  const whip = BOT_ARCHETYPES[0].blueprint;
+  const squid = BOT_ARCHETYPES[3].blueprint;
+  const manta = BOT_ARCHETYPES[1].blueprint;
+
+  const beyOrgans: OrganNode[] = [
+    buildAttachedNode({
+      nodeId: "n1",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: 0,
+      mountAngleRad: 90 * DEG,
+    }),
+    buildAttachedNode({
+      nodeId: "n2",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: 120 * DEG,
+      mountAngleRad: 210 * DEG,
+    }),
+    buildAttachedNode({
+      nodeId: "n3",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: -120 * DEG,
+      mountAngleRad: -30 * DEG,
+    }),
+    buildAttachedNode({
+      nodeId: "n4",
+      parent: "CORE",
+      organId: "BONE_SPIKE",
+      attachAngleRad: 60 * DEG,
+    }),
+    buildAttachedNode({
+      nodeId: "n5",
+      parent: "CORE",
+      organId: "BONE_SPIKE",
+      attachAngleRad: 180 * DEG,
+    }),
+    buildAttachedNode({
+      nodeId: "n6",
+      parent: "CORE",
+      organId: "BONE_SPIKE",
+      attachAngleRad: -60 * DEG,
+    }),
+  ];
+
+  return [
+    { label: "Hunter", bp: PLAYER_STARTER_BLUEPRINT },
+    {
+      label: "Scorpion Whip",
+      bp: {
+        ...whip,
+        id: "player-whip",
+        name: "Scorpion Hunter",
+        color: "#22d3ee",
+      },
+    },
+    {
+      label: "Spin Blade",
+      bp: {
+        id: "player-spin",
+        name: "Abyssal Cyclone",
+        color: "#22d3ee",
+        organs: beyOrgans,
+        mutations: [],
+      },
+    },
+    {
+      label: "Manta Ram",
+      bp: {
+        ...manta,
+        id: "player-manta",
+        name: "Manta Hunter",
+        color: "#22d3ee",
+      },
+    },
+    {
+      label: "Rocket Squid",
+      bp: {
+        ...squid,
+        id: "player-squid",
+        name: "Rocket Hunter",
+        color: "#22d3ee",
+      },
+    },
+  ];
+}
+
+const LAB_PRESETS = buildLabPresets();
+
+function clonePresetForPlayer(bp: CreatureBlueprint, budget: number): CreatureBlueprint {
+  // Trim highest-depth nodes if preset exceeds Gauntlet round budget
+  const organs = bp.organs.map((o) => ({ ...o }));
+  while (computeTotalBiomass(organs) > budget && organs.length > 1) {
+    // Remove leaf node with highest depth first
+    let removeIdx = organs.length - 1;
+    let bestDepth = -1;
+    for (let i = organs.length - 1; i >= 0; i--) {
+      const id = organs[i].nodeId;
+      const hasChild = organs.some((c) => c.parentId === id);
+      if (!hasChild && organs[i].depth > bestDepth) {
+        bestDepth = organs[i].depth;
+        removeIdx = i;
+      }
+    }
+    organs.splice(removeIdx, 1);
+  }
+  return {
+    id: "player-custom",
+    name: bp.name,
+    color: "#22d3ee",
+    organs,
+    mutations: (bp.mutations ?? []).slice(0, 2),
+  };
+}
+
+/**
+ * Finds the mirrored twin across the X-axis (y = 0) if one exists.
+ */
+function findSymmetricTwin(
+  nodes: readonly OrganNode[],
+  node: OrganNode
+): OrganNode | null {
+  if (Math.abs(node.localY) < 6) return null;
+  for (let i = 0; i < nodes.length; i++) {
+    const other = nodes[i];
+    if (other.nodeId === node.nodeId) continue;
+    if (other.organId !== node.organId) continue;
+    if (
+      Math.abs(other.localX - node.localX) < 3.5 &&
+      Math.abs(other.localY + node.localY) < 3.5
+    ) {
+      return other;
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds a mirrored twin candidate across y = 0 when Mirror X Symmetry is enabled.
+ */
+function buildMirroredCandidate(
+  existingWithPrimary: readonly OrganNode[],
+  primary: OrganNode,
+  biomassBudget: number
+): OrganNode | null {
+  if (Math.abs(primary.localY) < 8) return null;
+
+  let mirrorParentId: "CORE" | string = "CORE";
+  let mirrorDepth: OrganDepth = 1;
+
+  if (primary.parentId !== "CORE") {
+    const parentNode = existingWithPrimary.find((n) => n.nodeId === primary.parentId);
+    if (!parentNode) return null;
+    if (Math.abs(parentNode.localY) < 6) {
+      mirrorParentId = parentNode.nodeId;
+      mirrorDepth = primary.depth;
+    } else {
+      const parentTwin = findSymmetricTwin(existingWithPrimary, parentNode);
+      if (!parentTwin) return null;
+      mirrorParentId = parentTwin.nodeId;
+      mirrorDepth = (parentTwin.depth + 1) as OrganDepth;
+    }
+  }
+
+  const mirrorNode: OrganNode = {
+    nodeId: generateNextNodeId(existingWithPrimary),
+    parentId: mirrorParentId,
+    organId: primary.organId,
+    localX: primary.localX,
+    localY: Math.round(-primary.localY * 10) / 10,
+    mountAngleRad: wrapAngleRad(-primary.mountAngleRad),
+    depth: mirrorDepth,
+  };
+
+  const check = validateOrganPlacement(
+    existingWithPrimary,
+    mirrorNode,
+    biomassBudget
+  );
+  return check.valid ? mirrorNode : null;
+}
+
+/**
+ * Computes the shifted subtree when dragging an existing node (moving children rigidly with parent).
+ */
+function buildMovedSubtree(
+  allNodes: readonly OrganNode[],
+  dragNodeId: string,
+  snappedRoot: OrganNode,
+  biomassBudget: number
+): { shiftedDescendants: OrganNode[]; valid: boolean; reason?: string } {
+  const originalRoot = allNodes.find((n) => n.nodeId === dragNodeId);
+  if (!originalRoot) {
+    return { shiftedDescendants: [], valid: false, reason: "Missing organ" };
+  }
+  const descIds = getDescendantNodeIds(allNodes, dragNodeId);
+  if (descIds.size === 0) {
+    return { shiftedDescendants: [], valid: true };
+  }
+
+  const dx = snappedRoot.localX - originalRoot.localX;
+  const dy = snappedRoot.localY - originalRoot.localY;
+  const depthDelta = snappedRoot.depth - originalRoot.depth;
+
+  const descendants = allNodes
+    .filter((n) => descIds.has(n.nodeId))
+    .sort((a, b) => a.depth - b.depth);
+
+  const shifted: OrganNode[] = [];
+  const staticNodes = allNodes.filter(
+    (n) => n.nodeId !== dragNodeId && !descIds.has(n.nodeId)
+  );
+  const runningNodes: OrganNode[] = [...staticNodes, snappedRoot];
+
+  for (const child of descendants) {
+    const newDepth = child.depth + depthDelta;
+    if (newDepth > SIM_CONFIG.maxBranchDepth) {
+      return {
+        shiftedDescendants: shifted,
+        valid: false,
+        reason: "Child exceeds max depth 3",
+      };
+    }
+    const movedChild: OrganNode = {
+      ...child,
+      localX: Math.round((child.localX + dx) * 10) / 10,
+      localY: Math.round((child.localY + dy) * 10) / 10,
+      depth: newDepth as OrganDepth,
+    };
+    const res = validateOrganPlacement(runningNodes, movedChild, biomassBudget);
+    if (!res.valid) {
+      return {
+        shiftedDescendants: shifted,
+        valid: false,
+        reason: `Branch: ${res.reason ?? "Invalid"}`,
+      };
+    }
+    shifted.push(movedChild);
+    runningNodes.push(movedChild);
+  }
+
+  return { shiftedDescendants: shifted, valid: true };
+}
+
+/**
+ * Clean vector glyph for each organ inside the SVG Blueprint Editor.
+ */
+function renderOrganGlyphSvg(organId: OrganId, r: number, accent: string): React.ReactNode {
+  switch (organId) {
+    case "JET_FLAGELLA":
+      return (
+        <g>
+          <path
+            d={`M ${-r * 0.55} ${-r * 0.45} L ${r * 0.72} ${-r * 0.62} L ${r * 0.72} ${r * 0.62} L ${-r * 0.55} ${r * 0.45} Z`}
+            fill="#0c2638"
+            stroke={accent}
+            strokeWidth={1.8}
+          />
+          <path
+            d={`M ${r * 0.72} ${-r * 0.3} Q ${r * 1.2} ${-r * 0.6} ${r * 1.5} ${-r * 0.25}`}
+            fill="none"
+            stroke={accent}
+            strokeWidth={2}
+            strokeLinecap="round"
+          />
+          <path
+            d={`M ${r * 0.72} ${r * 0.3} Q ${r * 1.2} ${r * 0.6} ${r * 1.5} ${r * 0.25}`}
+            fill="none"
+            stroke={accent}
+            strokeWidth={2}
+            strokeLinecap="round"
+          />
+        </g>
+      );
+    case "BONE_SPIKE":
+      return (
+        <g>
+          <polygon
+            points={`${-r * 0.5},${-r * 0.56} ${r * 1.48},0 ${-r * 0.5},${r * 0.56}`}
+            fill="#e2e8f0"
+            stroke="#475569"
+            strokeWidth={1.4}
+          />
+          <line
+            x1={-r * 0.3}
+            y1={0}
+            x2={r * 1.25}
+            y2={0}
+            stroke="#ffffff"
+            strokeWidth={1.2}
+          />
+        </g>
+      );
+    case "BUMPER_SAC":
+      return (
+        <g>
+          <circle
+            cx={0}
+            cy={0}
+            r={r * 0.92}
+            fill="#78350f"
+            stroke={accent}
+            strokeWidth={2.2}
+          />
+          <circle cx={0} cy={0} r={r * 0.48} fill={accent} fillOpacity={0.5} />
+        </g>
+      );
+    case "HARPOON_TENDRIL":
+      return (
+        <g>
+          <circle
+            cx={-r * 0.15}
+            cy={0}
+            r={r * 0.68}
+            fill="#0d2c36"
+            stroke={accent}
+            strokeWidth={1.8}
+          />
+          <line
+            x1={0}
+            y1={0}
+            x2={r * 1.15}
+            y2={0}
+            stroke="#99f6e4"
+            strokeWidth={2}
+          />
+          <polygon
+            points={`${r * 1.38},0 ${r * 0.78},${-r * 0.42} ${r * 0.78},${r * 0.42}`}
+            fill={accent}
+          />
+        </g>
+      );
+    case "RECOIL_SPITTER":
+      return (
+        <g>
+          <ellipse
+            cx={-r * 0.1}
+            cy={0}
+            rx={r * 0.78}
+            ry={r * 0.62}
+            fill="#1a2e05"
+            stroke={accent}
+            strokeWidth={1.8}
+          />
+          <rect
+            x={r * 0.25}
+            y={-r * 0.34}
+            width={r * 0.85}
+            height={r * 0.68}
+            rx={3}
+            fill="#365314"
+            stroke={accent}
+            strokeWidth={1.5}
+          />
+        </g>
+      );
+    case "GRINDER_MAW":
+      return (
+        <g>
+          <path
+            d={`M ${-r * 0.45} ${-r * 0.68} Q ${r * 0.55} ${-r * 0.88} ${r * 1.12} ${-r * 0.18} L ${r * 0.22} ${-r * 0.15} Z`}
+            fill="#4c0519"
+            stroke={accent}
+            strokeWidth={1.6}
+          />
+          <path
+            d={`M ${-r * 0.45} ${r * 0.68} Q ${r * 0.55} ${r * 0.88} ${r * 1.12} ${r * 0.18} L ${r * 0.22} ${r * 0.15} Z`}
+            fill="#4c0519"
+            stroke={accent}
+            strokeWidth={1.6}
+          />
+        </g>
+      );
+    case "VOLATILE_BLISTER":
+      return (
+        <g>
+          <circle
+            cx={0}
+            cy={0}
+            r={r * 0.88}
+            fill="#4c0519"
+            stroke={accent}
+            strokeWidth={2}
+          />
+          <circle cx={0} cy={0} r={r * 0.44} fill={accent} fillOpacity={0.65} />
+        </g>
+      );
+    case "CHITIN_PLATE":
+      return (
+        <g>
+          <path
+            d={`M ${-r * 0.2} ${-r * 0.92} A ${r * 0.95} ${r * 0.95} 0 0 1 ${-r * 0.2} ${r * 0.92} L ${r * 0.32} ${r * 0.65} A ${r * 0.65} ${r * 0.65} 0 0 0 ${r * 0.32} ${-r * 0.65} Z`}
+            fill="#334155"
+            stroke={accent}
+            strokeWidth={2}
+          />
+        </g>
+      );
+  }
+}
 
 export const CreatureLab: React.FC<CreatureLabProps> = ({
   mode,
   controlScheme,
   roundIndex,
+  biomassBudget,
   blueprint,
   ownedBench,
   draftBatch,
@@ -110,255 +548,499 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
   onClaimDraft,
   onEnterArena,
 }) => {
-  const [leftTab, setLeftTab] = useState<"ORGANS" | "MUTATIONS">("ORGANS");
-  const [selectedSocket, setSelectedSocket] = useState<SocketIndex>(0);
-  const [inspectedOrganId, setInspectedOrganId] = useState<OrganId | null>(null);
-  const [hoveredMutationId, setHoveredMutationId] = useState<MutationId | null>(null);
-  const [hoveredSynergyBadge, setHoveredSynergyBadge] = useState<string | null>(null);
-  const [dragState, setDragState] = useState<PointerDragState | null>(null);
-  const [testDriveResetNonce, setTestDriveResetNonce] = useState(0);
-  const [testTelemetry, setTestTelemetry] = useState<{ speed: number; spin: number }>({
-    speed: 0,
-    spin: 0,
-  });
-
-  const { inputRef, activeKeys } = useKeyboardInput(true, controlScheme, () =>
-    soundEngine.unlock()
-  );
-
+  const svgRef = useRef<SVGSVGElement | null>(null);
   const testCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const scoutCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const benchZoneRef = useRef<HTMLElement | null>(null);
-  const socketNodeRefs = useRef<Record<number, SVGGElement | null>>({});
+  const rivalCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const physicsPreview = useMemo(
-    () => computeBlueprintPhysicsPreview(blueprint),
-    [blueprint]
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
+    () => blueprint.organs[0]?.nodeId ?? null
   );
+  const [mirrorX, setMirrorX] = useState(true);
+  const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
+  const [testDriveResetNonce, setTestDriveResetNonce] = useState(0);
+
+  // Refs for smooth pointer dragging without re-binding listeners
+  const dragSourceRef = useRef<DragSource | null>(null);
+  const dragMovedRef = useRef(false);
+  const dragStartClientRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragPreviewRef = useRef<DragPreview | null>(null);
+  dragPreviewRef.current = dragPreview;
+
+  // Test-Drive Mouse Aim ref
+  const testAimWorldRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Ensure selectedNodeId stays valid when blueprint changes
+  useEffect(() => {
+    if (
+      selectedNodeId &&
+      !blueprint.organs.some((o) => o.nodeId === selectedNodeId)
+    ) {
+      setSelectedNodeId(blueprint.organs[0]?.nodeId ?? null);
+    }
+  }, [blueprint.organs, selectedNodeId]);
+
+  const selectedNode = useMemo(
+    () => blueprint.organs.find((o) => o.nodeId === selectedNodeId) ?? null,
+    [blueprint.organs, selectedNodeId]
+  );
+
+  // Live physics & synergy stats via the real simulation preview calculator!
+  const physicsStats = useMemo(() => {
+    const preview = computeBlueprintPhysicsPreview(blueprint);
+    const hasSpinJet = blueprint.organs.some((n) => isSpinJetNode(n));
+    return {
+      mass: preview.totalMass,
+      inertia: preview.momentOfInertia,
+      boundingRadius: preview.boundingRadius,
+      turnAccelDeg: Math.round(preview.turnAgilityDegPerSecSq),
+      biomassUsed: preview.totalBiomass,
+      hasSpinJet,
+    };
+  }, [blueprint]);
 
   const activeSynergies = useMemo(
     () => computeActiveSynergies(blueprint.organs),
     [blueprint.organs]
   );
 
-  const equippedMutations = blueprint.mutations ?? [];
-
-  const selectedMount = useMemo(
-    () => blueprint.organs.find((o) => o.socket === selectedSocket) ?? null,
-    [blueprint.organs, selectedSocket]
-  );
-
-  const activeOpponent: BotArchetypeMeta =
-    BOT_ARCHETYPES[opponentIndex % BOT_ARCHETYPES.length];
-
-  const placeOrganAtSocket = useCallback(
-    (
-      organId: OrganId,
-      targetSocket: SocketIndex,
-      fromSocket?: SocketIndex,
-      fromBenchIndex?: number
-    ) => {
-      soundEngine.unlock();
-      const nextOrgans = blueprint.organs.map((o) => ({ ...o }));
-      const nextBench = ownedBench.slice();
-      const existingAtTargetIdx = nextOrgans.findIndex((o) => o.socket === targetSocket);
-
-      if (fromSocket !== undefined) {
-        if (fromSocket === targetSocket) return;
-        const fromIdx = nextOrgans.findIndex((o) => o.socket === fromSocket);
-        if (fromIdx === -1) return;
-        if (existingAtTargetIdx !== -1) {
-          nextOrgans[existingAtTargetIdx].socket = fromSocket;
-        }
-        nextOrgans[fromIdx].socket = targetSocket;
-        onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
-        setSelectedSocket(targetSocket);
-        setInspectedOrganId(organId);
-        setHoveredMutationId(null);
-        return;
-      }
-
-      if (mode === "GAUNTLET") {
-        if (
-          fromBenchIndex === undefined ||
-          fromBenchIndex < 0 ||
-          fromBenchIndex >= nextBench.length
-        ) {
-          return;
-        }
-        const picked = nextBench.splice(fromBenchIndex, 1)[0];
-        if (existingAtTargetIdx !== -1) {
-          nextBench.push(nextOrgans[existingAtTargetIdx].organId);
-          nextOrgans[existingAtTargetIdx] = {
-            socket: targetSocket,
-            organId: picked,
-            mountAngleOffsetRad: 0,
-          };
-        } else {
-          nextOrgans.push({
-            socket: targetSocket,
-            organId: picked,
-            mountAngleOffsetRad: 0,
-          });
-        }
-        onUpdateBench(nextBench);
-        onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
-        setSelectedSocket(targetSocket);
-        setInspectedOrganId(picked);
-        setHoveredMutationId(null);
-      } else {
-        if (existingAtTargetIdx !== -1) {
-          nextOrgans[existingAtTargetIdx] = {
-            socket: targetSocket,
-            organId,
-            mountAngleOffsetRad: 0,
-          };
-        } else if (nextOrgans.length < 8) {
-          nextOrgans.push({
-            socket: targetSocket,
-            organId,
-            mountAngleOffsetRad: 0,
-          });
-        }
-        onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
-        setSelectedSocket(targetSocket);
-        setInspectedOrganId(organId);
-        setHoveredMutationId(null);
-      }
-    },
-    [blueprint, mode, onUpdateBench, onUpdateBlueprint, ownedBench]
-  );
-
-  const removeOrganAtSocket = useCallback(
-    (socket: SocketIndex) => {
-      const mount = blueprint.organs.find((o) => o.socket === socket);
-      if (!mount || blueprint.organs.length <= 1) return;
-      const nextOrgans = blueprint.organs.filter((o) => o.socket !== socket);
-      if (mode === "GAUNTLET") {
-        onUpdateBench([...ownedBench, mount.organId]);
-      }
-      onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
-    },
-    [blueprint, mode, onUpdateBench, onUpdateBlueprint, ownedBench]
-  );
-
-  const handlePaletteClick = useCallback(
-    (organId: OrganId, benchIdx?: number) => {
-      const isOccupied = blueprint.organs.some((o) => o.socket === selectedSocket);
-      let target: SocketIndex = selectedSocket;
-      if (isOccupied) {
-        const empty = SOCKET_INDICES.find(
-          (s) => !blueprint.organs.some((o) => o.socket === s)
-        );
-        if (empty !== undefined) target = empty;
-      }
-      placeOrganAtSocket(organId, target, undefined, benchIdx);
-    },
-    [blueprint.organs, placeOrganAtSocket, selectedSocket]
-  );
-
-  // Unified Pointer Drag-and-Drop across Bench, Catalog, and SVG Sockets!
-  const hitTestSocket = useCallback((clientX: number, clientY: number): SocketIndex | null => {
-    let best: SocketIndex | null = null;
-    let bestDist = 42; // Generous drop radius in CSS px
-    for (const s of SOCKET_INDICES) {
-      const el = socketNodeRefs.current[s];
-      if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width * 0.5;
-      const cy = rect.top + rect.height * 0.5;
-      const d = Math.hypot(clientX - cx, clientY - cy);
-      if (d < bestDist) {
-        bestDist = d;
-        best = s;
+  const previewSynergies = useMemo(() => {
+    if (!dragPreview) return [];
+    const ignore = new Set<string>();
+    if (dragPreview.source.kind === "NODE") {
+      ignore.add(dragPreview.source.nodeId);
+      for (const id of getDescendantNodeIds(
+        blueprint.organs,
+        dragPreview.source.nodeId
+      )) {
+        ignore.add(id);
       }
     }
-    return best;
-  }, []);
+    return previewSynergiesForCandidate(blueprint.organs, dragPreview.node, ignore);
+  }, [dragPreview, blueprint.organs]);
 
-  const isOverBenchZone = useCallback((clientX: number, clientY: number): boolean => {
-    const el = benchZoneRef.current;
-    if (!el) return false;
-    const r = el.getBoundingClientRect();
-    return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
-  }, []);
+  // Convert pointer client coords to SVG blueprint local space
+  const clientToSvgLocal = useCallback(
+    (clientX: number, clientY: number): { x: number; y: number } | null => {
+      const svg = svgRef.current;
+      if (!svg) return null;
+      const ctm = svg.getScreenCTM();
+      if (!ctm) return null;
+      const pt = svg.createSVGPoint();
+      pt.x = clientX;
+      pt.y = clientY;
+      const local = pt.matrixTransform(ctm.inverse());
+      return { x: local.x, y: local.y };
+    },
+    []
+  );
 
-  useEffect(() => {
-    if (!dragState) return;
+  // Compute drag preview at a given local coordinate
+  const computeDragPreviewAt = useCallback(
+    (source: DragSource, lx: number, ly: number): DragPreview => {
+      if (source.kind === "PALETTE") {
+        const snap = snapOrganToSurface({
+          existingNodes: blueprint.organs,
+          organId: source.organId,
+          cursorLocalX: lx,
+          cursorLocalY: ly,
+          biomassBudget,
+        });
 
-    const onPointerMove = (e: PointerEvent) => {
-      const moved = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
-      const isDragging = dragState.isDragging || moved > 6;
-      const hoveredSocket = isDragging ? hitTestSocket(e.clientX, e.clientY) : null;
-      const overBenchZone =
-        isDragging && dragState.fromSocket !== undefined
-          ? isOverBenchZone(e.clientX, e.clientY)
-          : false;
+        let mirrorNode: OrganNode | null = null;
+        if (mirrorX && snap.valid) {
+          const canAffordSecondBenchCopy =
+            mode !== "GAUNTLET" ||
+            ownedBench.filter((id) => id === source.organId).length >= 2;
+          if (canAffordSecondBenchCopy) {
+            mirrorNode = buildMirroredCandidate(
+              [...blueprint.organs, snap.node],
+              snap.node,
+              biomassBudget
+            );
+          }
+        }
 
-      setDragState((prev) =>
-        prev
-          ? {
-              ...prev,
-              curX: e.clientX,
-              curY: e.clientY,
-              isDragging,
-              hoveredSocket,
-              overBenchZone,
-            }
-          : null
+        return {
+          source,
+          node: snap.node,
+          shiftedDescendants: [],
+          mirrorNode,
+          valid: snap.valid,
+          reason: snap.reason,
+        };
+      }
+
+      // Dragging an existing node (preserve its orientation offset & carry descendants!)
+      const existing = blueprint.organs.find((n) => n.nodeId === source.nodeId);
+      if (!existing) {
+        const fallback = snapOrganToSurface({
+          existingNodes: blueprint.organs,
+          organId: "BONE_SPIKE",
+          cursorLocalX: lx,
+          cursorLocalY: ly,
+          biomassBudget,
+        });
+        return {
+          source,
+          node: fallback.node,
+          shiftedDescendants: [],
+          mirrorNode: null,
+          valid: false,
+          reason: "Node missing",
+        };
+      }
+
+      const descIds = getDescendantNodeIds(blueprint.organs, existing.nodeId);
+      const ignore = new Set<string>([existing.nodeId, ...descIds]);
+      const oldParent =
+        existing.parentId === "CORE"
+          ? { localX: 0, localY: 0 }
+          : blueprint.organs.find((n) => n.nodeId === existing.parentId) ?? {
+              localX: 0,
+              localY: 0,
+            };
+      const oldOutAngle = Math.atan2(
+        existing.localY - oldParent.localY,
+        existing.localX - oldParent.localX
       );
+      const preservedOffset = wrapAngleRad(existing.mountAngleRad - oldOutAngle);
+
+      const snap = snapOrganToSurface({
+        existingNodes: blueprint.organs,
+        organId: existing.organId,
+        cursorLocalX: lx,
+        cursorLocalY: ly,
+        biomassBudget,
+        nodeId: existing.nodeId,
+        preservedAngleOffsetFromOutward: preservedOffset,
+        ignoreNodeIds: ignore,
+      });
+
+      if (!snap.valid) {
+        return {
+          source,
+          node: snap.node,
+          shiftedDescendants: [],
+          mirrorNode: null,
+          valid: false,
+          reason: snap.reason,
+        };
+      }
+
+      const subtree = buildMovedSubtree(
+        blueprint.organs,
+        existing.nodeId,
+        snap.node,
+        biomassBudget
+      );
+
+      return {
+        source,
+        node: snap.node,
+        shiftedDescendants: subtree.shiftedDescendants,
+        mirrorNode: null,
+        valid: subtree.valid,
+        reason: subtree.reason,
+      };
+    },
+    [blueprint.organs, biomassBudget, mirrorX, mode, ownedBench]
+  );
+
+  // Quick click-to-attach an organ from Palette or Bench
+  const quickAttachOrgan = useCallback(
+    (organId: OrganId, benchIndex?: number) => {
+      const probeRadii = [52, 86, 120];
+      const probeAngles = [
+        0,
+        55 * DEG,
+        -55 * DEG,
+        115 * DEG,
+        -115 * DEG,
+        180 * DEG,
+        28 * DEG,
+        -28 * DEG,
+        85 * DEG,
+        -85 * DEG,
+        148 * DEG,
+        -148 * DEG,
+      ];
+      let chosen: OrganNode | null = null;
+      for (const r of probeRadii) {
+        for (const a of probeAngles) {
+          const snap = snapOrganToSurface({
+            existingNodes: blueprint.organs,
+            organId,
+            cursorLocalX: Math.cos(a) * r,
+            cursorLocalY: Math.sin(a) * r,
+            biomassBudget,
+          });
+          if (snap.valid) {
+            chosen = snap.node;
+            break;
+          }
+        }
+        if (chosen) break;
+      }
+      if (!chosen) return;
+
+      const nextOrgans = [...blueprint.organs, chosen];
+      let nextBench = ownedBench.slice();
+      if (mode === "GAUNTLET" && benchIndex !== undefined) {
+        nextBench.splice(benchIndex, 1);
+      }
+
+      if (mirrorX) {
+        const secondBenchIdx =
+          mode === "GAUNTLET" ? nextBench.indexOf(organId) : 0;
+        if (mode !== "GAUNTLET" || secondBenchIdx >= 0) {
+          const twin = buildMirroredCandidate(nextOrgans, chosen, biomassBudget);
+          if (twin) {
+            nextOrgans.push(twin);
+            if (mode === "GAUNTLET" && secondBenchIdx >= 0) {
+              nextBench.splice(secondBenchIdx, 1);
+            }
+          }
+        }
+      }
+
+      onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
+      if (mode === "GAUNTLET") {
+        onUpdateBench(nextBench);
+      }
+      setSelectedNodeId(chosen.nodeId);
+    },
+    [blueprint, biomassBudget, mirrorX, mode, ownedBench, onUpdateBlueprint, onUpdateBench]
+  );
+
+  // Commit a drag drop onto the blueprint canvas
+  const commitDragDrop = useCallback(
+    (preview: DragPreview) => {
+      if (!preview.valid) return;
+      if (preview.source.kind === "PALETTE") {
+        const nextOrgans = [...blueprint.organs, preview.node];
+        const nextBench = ownedBench.slice();
+        if (
+          mode === "GAUNTLET" &&
+          preview.source.benchIndex !== undefined
+        ) {
+          nextBench.splice(preview.source.benchIndex, 1);
+        }
+        if (preview.mirrorNode) {
+          nextOrgans.push(preview.mirrorNode);
+          if (mode === "GAUNTLET") {
+            const idx2 = nextBench.indexOf(preview.source.organId);
+            if (idx2 >= 0) nextBench.splice(idx2, 1);
+          }
+        }
+        onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
+        if (mode === "GAUNTLET") {
+          onUpdateBench(nextBench);
+        }
+        setSelectedNodeId(preview.node.nodeId);
+      } else {
+        const draggedNodeId = preview.source.nodeId;
+        const descIds = getDescendantNodeIds(blueprint.organs, draggedNodeId);
+        const kept = blueprint.organs.filter(
+          (n) => n.nodeId !== draggedNodeId && !descIds.has(n.nodeId)
+        );
+        onUpdateBlueprint({
+          ...blueprint,
+          organs: [...kept, preview.node, ...preview.shiftedDescendants],
+        });
+        setSelectedNodeId(preview.node.nodeId);
+      }
+    },
+    [blueprint, mode, ownedBench, onUpdateBlueprint, onUpdateBench]
+  );
+
+  // Global pointer tracking while dragging
+  useEffect(() => {
+    const onPointerMove = (e: PointerEvent) => {
+      const source = dragSourceRef.current;
+      if (!source) return;
+      const distMoved = Math.hypot(
+        e.clientX - dragStartClientRef.current.x,
+        e.clientY - dragStartClientRef.current.y
+      );
+      if (distMoved > 5) {
+        dragMovedRef.current = true;
+      }
+      if (!dragMovedRef.current) return;
+      const local = clientToSvgLocal(e.clientX, e.clientY);
+      if (!local) return;
+      setDragPreview(computeDragPreviewAt(source, local.x, local.y));
     };
 
     const onPointerUp = (e: PointerEvent) => {
-      const moved = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
-      const wasDragging = dragState.isDragging || moved > 6;
+      const source = dragSourceRef.current;
+      if (!source) return;
+      const moved = dragMovedRef.current;
+      const preview = dragPreviewRef.current;
+      dragSourceRef.current = null;
+      dragMovedRef.current = false;
+      setDragPreview(null);
 
-      if (wasDragging) {
-        const dropSocket = hitTestSocket(e.clientX, e.clientY);
-        if (dropSocket !== null) {
-          placeOrganAtSocket(
-            dragState.organId,
-            dropSocket,
-            dragState.fromSocket,
-            dragState.fromBenchIndex
-          );
-        } else if (
-          dragState.fromSocket !== undefined &&
-          isOverBenchZone(e.clientX, e.clientY)
-        ) {
-          removeOrganAtSocket(dragState.fromSocket);
-        }
-      } else {
-        // Clean Click behavior!
-        if (dragState.fromSocket !== undefined) {
-          setSelectedSocket(dragState.fromSocket);
-          setInspectedOrganId(dragState.organId);
+      if (!moved) {
+        if (source.kind === "PALETTE") {
+          quickAttachOrgan(source.organId, source.benchIndex);
         } else {
-          handlePaletteClick(dragState.organId, dragState.fromBenchIndex);
-          setInspectedOrganId(dragState.organId);
+          setSelectedNodeId(source.nodeId);
+        }
+        return;
+      }
+
+      // Only commit drop if pointer ended inside the SVG canvas bounding box
+      const svg = svgRef.current;
+      if (svg && preview && preview.valid) {
+        const rect = svg.getBoundingClientRect();
+        const insideSvg =
+          e.clientX >= rect.left - 24 &&
+          e.clientX <= rect.right + 24 &&
+          e.clientY >= rect.top - 24 &&
+          e.clientY <= rect.bottom + 24;
+        if (insideSvg) {
+          commitDragDrop(preview);
         }
       }
-      setDragState(null);
     };
 
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
     };
-  }, [
-    dragState,
-    handlePaletteClick,
-    hitTestSocket,
-    isOverBenchZone,
-    placeOrganAtSocket,
-    removeOrganAtSocket,
-  ]);
+  }, [clientToSvgLocal, computeDragPreviewAt, commitDragDrop, quickAttachOrgan]);
 
-  // Embedded Live Test-Drive simulation (includes a Target Buoy + 1 Spore Mine + 1 Coral Pillar!)
+  // Rotate selected organ (and symmetric twin if Mirror X is ON!)
+  const rotateSelectedOrgan = useCallback(
+    (deltaRad: number | "OUTWARD" | "FLIP") => {
+      if (!selectedNode) return;
+      const parent =
+        selectedNode.parentId === "CORE"
+          ? { localX: 0, localY: 0 }
+          : blueprint.organs.find((n) => n.nodeId === selectedNode.parentId) ?? {
+              localX: 0,
+              localY: 0,
+            };
+      const outAngle = Math.atan2(
+        selectedNode.localY - parent.localY,
+        selectedNode.localX - parent.localX
+      );
+      const nextAngle =
+        deltaRad === "OUTWARD"
+          ? wrapAngleRad(outAngle)
+          : deltaRad === "FLIP"
+          ? wrapAngleRad(selectedNode.mountAngleRad + Math.PI)
+          : wrapAngleRad(selectedNode.mountAngleRad + deltaRad);
+
+      const twin = mirrorX ? findSymmetricTwin(blueprint.organs, selectedNode) : null;
+
+      onUpdateBlueprint({
+        ...blueprint,
+        organs: blueprint.organs.map((n) => {
+          if (n.nodeId === selectedNode.nodeId) {
+            return { ...n, mountAngleRad: nextAngle };
+          }
+          if (twin && n.nodeId === twin.nodeId) {
+            return { ...n, mountAngleRad: wrapAngleRad(-nextAngle) };
+          }
+          return n;
+        }),
+      });
+    },
+    [selectedNode, blueprint, mirrorX, onUpdateBlueprint]
+  );
+
+  // Remove selected organ AND any attached children (returning all to bench in Gauntlet)
+  const removeSelectedOrgan = useCallback(() => {
+    if (!selectedNode) return;
+    const descIds = getDescendantNodeIds(blueprint.organs, selectedNode.nodeId);
+    const removeSet = new Set<string>([selectedNode.nodeId, ...descIds]);
+    const remaining = blueprint.organs.filter((n) => !removeSet.has(n.nodeId));
+    if (remaining.length === 0) return; // Always keep at least 1 organ
+
+    const removedOrgans = blueprint.organs
+      .filter((n) => removeSet.has(n.nodeId))
+      .map((n) => n.organId);
+
+    onUpdateBlueprint({ ...blueprint, organs: remaining });
+    if (mode === "GAUNTLET") {
+      onUpdateBench([...ownedBench, ...removedOrgans]);
+    }
+    setSelectedNodeId(remaining[0]?.nodeId ?? null);
+  }, [selectedNode, blueprint, mode, ownedBench, onUpdateBlueprint, onUpdateBench]);
+
+  // Keyboard shortcuts inside Lab: R / Shift+R to rotate selected organ, Delete/Backspace to remove
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.code === "KeyR" && selectedNode) {
+        e.preventDefault();
+        rotateSelectedOrgan(e.shiftKey ? -ROTATE_STEP_RAD : ROTATE_STEP_RAD);
+      } else if (
+        (e.code === "Delete" || e.code === "Backspace") &&
+        selectedNode
+      ) {
+        e.preventDefault();
+        removeSelectedOrgan();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedNode, rotateSelectedOrgan, removeSelectedOrgan]);
+
+  const handleToggleMutation = (mutationId: MutationId) => {
+    if (mode === "GAUNTLET") return;
+    const cur = blueprint.mutations ?? [];
+    if (cur.includes(mutationId)) {
+      onUpdateBlueprint({
+        ...blueprint,
+        mutations: cur.filter((m) => m !== mutationId),
+      });
+    } else {
+      const next = cur.length < 2 ? [...cur, mutationId] : [cur[1], mutationId];
+      onUpdateBlueprint({ ...blueprint, mutations: next });
+    }
+  };
+
+  // ============================================================================
+  // Live Embedded Test-Drive Tank (with full Mouse-Aim + Body-Whip + LMB/RMB!)
+  // ============================================================================
+  const {
+    inputRef,
+    activeKeys,
+    setMouseWorldAim,
+    setMouseButtons,
+    clearMouseButtons,
+  } = useKeyboardInput(true, controlScheme, () => soundEngine.unlock());
+
+  useEffect(() => {
+    const onGlobalUp = (e: PointerEvent) => {
+      if (e.button === 0) setMouseButtons(false, undefined);
+      if (e.button === 2) setMouseButtons(undefined, false);
+    };
+    const onBlur = () => clearMouseButtons();
+    window.addEventListener("pointerup", onGlobalUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("pointerup", onGlobalUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [setMouseButtons, clearMouseButtons]);
+
+  const blueprintKey = useMemo(
+    () =>
+      `${testDriveResetNonce}|${blueprint.organs
+        .map(
+          (o) =>
+            `${o.nodeId}:${o.parentId}:${o.organId}:${o.localX}:${o.localY}:${o.mountAngleRad.toFixed(2)}`
+        )
+        .join(",")}|${(blueprint.mutations ?? []).join(",")}`,
+    [blueprint, testDriveResetNonce]
+  );
+
   useEffect(() => {
     const canvas = testCanvasRef.current;
     if (!canvas) return;
@@ -367,106 +1049,77 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
 
     const sim = new ArenaSimulation(
       [
-        { blueprint, isPlayer: true, x: -95, y: 0, angle: 0 },
-        { blueprint: TEST_DUMMY_BLUEPRINT, isPlayer: false, x: 95, y: -25, angle: Math.PI },
+        {
+          blueprint,
+          isPlayer: true,
+          x: -115,
+          y: 0,
+          angle: 0,
+        },
+        {
+          blueprint: TEST_DUMMY_BLUEPRINT,
+          isPlayer: false,
+          x: 118,
+          y: 0,
+          angle: Math.PI,
+        },
       ],
       {
-        seed: 777 + testDriveResetNonce,
+        seed: 7001 + testDriveResetNonce,
         arenaRadius: SIM_CONFIG.testDriveArenaRadius,
-        safeRadiusStart: SIM_CONFIG.testDriveArenaRadius - 12,
-        enableShrink: false,
-        enableArenaToys: false,
         testDriveMode: true,
-        physicsOptions: { corrosiveRimEnabled: false },
+        enableArenaToys: false,
+        enableBlooms: false,
       }
     );
-    // Drop a live Spore Mine & Coral Pillar right in the test tank so combos are instantly playable!
-    sim.addArenaToy("SPORE_MINE", 15, 78);
-    sim.addArenaToy("CORAL_PILLAR", 15, -92);
+
+    // Add 1 Reef Rock cover + 1 Spore Mine inside the Test-Drive Tank
+    sim.addArenaToy("REEF_ROCK", 18, -108);
+    sim.addArenaToy("SPORE_MINE", 18, 102);
 
     const particles = new ParticlePool();
     let rafId = 0;
     let lastTime = performance.now();
-    let acc = 0;
-    let shakeAmp = 0;
-    let telemetryTick = 0;
     const startTime = lastTime;
+    let acc = 0;
+    let snap = sim.getSnapshot();
 
     const loop = (now: number) => {
       const frameDt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
       acc += frameDt;
 
-      let snap = sim.getSnapshot();
       while (acc >= SIM_CONFIG.dt) {
-        snap = sim.step({
+        const inputs: Record<number, ControlInput> = {
           [sim.creatures[0].id]: inputRef.current,
           [sim.creatures[1].id]: EMPTY_INPUT,
-        });
+        };
+        snap = sim.step(inputs);
         particles.ingestSnapshot(snap);
         soundEngine.processSnapshot(snap);
-        for (const cue of snap.cues) {
-          if (cue.kind === "BLISTER_EXPLODE" || cue.kind === "MINE_EXPLODE")
-            shakeAmp = Math.max(shakeAmp, 9);
-          else if (cue.kind === "BUMPER_BLAST" || cue.kind === "BOMB_EXPLODE")
-            shakeAmp = Math.max(shakeAmp, 6);
+
+        // Keep both test-drive creatures alive & reset dummy if it dies so players can practice endlessly
+        const player = sim.creatures[0];
+        const dummy = sim.creatures[1];
+        if (!player.alive) {
+          player.alive = true;
+          player.hp = player.maxHp;
+        } else if (player.hp < player.maxHp * 0.4) {
+          player.hp = Math.min(player.maxHp, player.hp + 0.35);
+        }
+        if (!dummy.alive) {
+          dummy.alive = true;
+          dummy.hp = dummy.maxHp;
+          for (const org of dummy.organs) {
+            org.severed = false;
+            org.hp = org.maxHp;
+          }
         }
         acc -= SIM_CONFIG.dt;
       }
 
-      telemetryTick++;
-      if (telemetryTick % 5 === 0) {
-        const player = sim.creatures[0];
-        if (player) {
-          setTestTelemetry({
-            speed: Math.hypot(player.vx, player.vy),
-            spin: Math.abs(player.angularVelocity),
-          });
-        }
-      }
-
       particles.update(frameDt);
-      shakeAmp = Math.max(0, shakeAmp * Math.pow(0.84, frameDt * 60));
 
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        const targetW = Math.round(rect.width * dpr);
-        const targetH = Math.round(rect.height * dpr);
-        if (canvas.width !== targetW || canvas.height !== targetH) {
-          canvas.width = targetW;
-          canvas.height = targetH;
-        }
-        ctx.save();
-        ctx.scale(dpr, dpr);
-        renderArenaSnapshot(ctx, snap, particles, {
-          width: rect.width,
-          height: rect.height,
-          timeSec: (now - startTime) / 1000,
-          isTestDrive: true,
-          shakeAmp,
-          showCallouts: true,
-        });
-        ctx.restore();
-      }
-
-      rafId = requestAnimationFrame(loop);
-    };
-
-    rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
-  }, [blueprint, inputRef, testDriveResetNonce]);
-
-  // Animated Opponent Scouting Silhouette
-  useEffect(() => {
-    const canvas = scoutCanvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    let rafId = 0;
-    const t0 = performance.now();
-    const render = (now: number) => {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const rect = canvas.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
@@ -478,1171 +1131,1186 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
         }
         ctx.save();
         ctx.scale(dpr, dpr);
-        renderBlueprintPreviewCanvas(
-          ctx,
-          activeOpponent.blueprint,
-          rect.width,
-          rect.height,
-          (now - t0) / 1000
-        );
+        renderArenaSnapshot(ctx, snap, particles, {
+          width: rect.width,
+          height: rect.height,
+          timeSec: (now - startTime) / 1000,
+          isTestDrive: true,
+          camera: { x: 0, y: 0, zoom: 1 },
+          showCallouts: true,
+          aimWorld: controlScheme === "MOUSE_AIM" ? testAimWorldRef.current : null,
+        });
         ctx.restore();
       }
-      rafId = requestAnimationFrame(render);
+      rafId = requestAnimationFrame(loop);
     };
-    rafId = requestAnimationFrame(render);
+
+    rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [activeOpponent]);
+  }, [blueprintKey, blueprint, inputRef, controlScheme, testDriveResetNonce]);
 
-  const setSelectedSocketAngleDeg = (deg: number) => {
-    const idx = blueprint.organs.findIndex((o) => o.socket === selectedSocket);
-    if (idx === -1) return;
-    const nextOrgans = blueprint.organs.map((o, i) =>
-      i === idx ? { ...o, mountAngleOffsetRad: deg * DEG_TO_RAD } : o
+  const handleTestDrivePointerMove = (
+    e: React.PointerEvent<HTMLCanvasElement>
+  ) => {
+    if (controlScheme !== "MOUSE_AIM") return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const pt = screenToWorld(
+      e.clientX - rect.left,
+      e.clientY - rect.top,
+      rect.width,
+      rect.height,
+      SIM_CONFIG.testDriveArenaRadius,
+      true,
+      { x: 0, y: 0, zoom: 1 }
     );
-    onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
+    testAimWorldRef.current = pt;
+    setMouseWorldAim(pt.x, pt.y);
   };
 
-  const stepSelectedSocketAngle = (dir: -1 | 1) => {
-    if (!selectedMount) return;
-    const curDeg = Math.round(selectedMount.mountAngleOffsetRad / DEG_TO_RAD);
-    const curIdx = ALLOWED_MOUNT_ANGLES_DEG.indexOf(
-      curDeg as (typeof ALLOWED_MOUNT_ANGLES_DEG)[number]
-    );
-    const nextIdx =
-      curIdx === -1
-        ? 2
-        : (curIdx + dir + ALLOWED_MOUNT_ANGLES_DEG.length) %
-          ALLOWED_MOUNT_ANGLES_DEG.length;
-    setSelectedSocketAngleDeg(ALLOWED_MOUNT_ANGLES_DEG[nextIdx]);
-  };
-
-  const toggleMutation = (mutId: MutationId) => {
-    if (mode === "GAUNTLET") return; // In Gauntlet, mutations come from Drafts
+  const handleTestDrivePointerDown = (
+    e: React.PointerEvent<HTMLCanvasElement>
+  ) => {
     soundEngine.unlock();
-    const has = equippedMutations.includes(mutId);
-    let next: MutationId[];
-    if (has) {
-      next = equippedMutations.filter((m) => m !== mutId);
-    } else if (equippedMutations.length < 2) {
-      next = [...equippedMutations, mutId];
-    } else {
-      next = [equippedMutations[1], mutId];
-    }
-    onUpdateBlueprint({ ...blueprint, mutations: next });
+    handleTestDrivePointerMove(e);
+    if (e.button === 0) setMouseButtons(true, undefined);
+    if (e.button === 2) setMouseButtons(undefined, true);
   };
 
-  // Drag / Hover "Would Synergize!" live preview on the blueprint
-  const dragSynergyPreview = useMemo(() => {
-    if (dragState?.isDragging && dragState.hoveredSocket !== null) {
-      return previewSynergiesAtSocket(
-        blueprint.organs,
-        dragState.organId,
-        dragState.hoveredSocket,
-        dragState.fromSocket
-      );
+  const handleTestDrivePointerUp = (
+    e: React.PointerEvent<HTMLCanvasElement>
+  ) => {
+    if (e.button === 0) setMouseButtons(false, undefined);
+    if (e.button === 2) setMouseButtons(undefined, false);
+  };
+
+  // ============================================================================
+  // Upcoming Opponent Blueprint Preview Canvas
+  // ============================================================================
+  const activeRivalIdx =
+    mode === "GAUNTLET"
+      ? roundIndex % BOT_ARCHETYPES.length
+      : opponentIndex % BOT_ARCHETYPES.length;
+  const activeRival = BOT_ARCHETYPES[activeRivalIdx];
+
+  useEffect(() => {
+    const canvas = rivalCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = 104;
+    const h = 104;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    renderBlueprintPreviewCanvas(ctx, activeRival.blueprint, w, h, 0);
+    ctx.restore();
+  }, [activeRival]);
+
+  // Helper map to locate nodes by nodeId for SVG stalk & synergy arc drawing
+  const nodeById = useMemo(() => {
+    const map = new Map<string, OrganNode>();
+    for (const n of blueprint.organs) map.set(n.nodeId, n);
+    return map;
+  }, [blueprint.organs]);
+
+  const hiddenDragIds = useMemo(() => {
+    if (!dragPreview || dragPreview.source.kind !== "NODE") {
+      return new Set<string>();
     }
-    if (inspectedOrganId && !selectedMount) {
-      return previewSynergiesAtSocket(blueprint.organs, inspectedOrganId, selectedSocket);
-    }
-    return [];
-  }, [blueprint.organs, dragState, inspectedOrganId, selectedMount, selectedSocket]);
+    const desc = getDescendantNodeIds(
+      blueprint.organs,
+      dragPreview.source.nodeId
+    );
+    return new Set<string>([dragPreview.source.nodeId, ...desc]);
+  }, [dragPreview, blueprint.organs]);
 
-  // Which organ or mutation is shown in the full untruncated Inspector
-  const inspectorOrganId: OrganId | null =
-    dragState?.organId ?? inspectedOrganId ?? selectedMount?.organId ?? null;
-  const inspectorSpec = inspectorOrganId ? ORGAN_SPECS[inspectorOrganId] : null;
-  const inspectorSynergies = useMemo(
-    () => (inspectorOrganId ? getPossibleSynergiesForOrgan(inspectorOrganId) : []),
-    [inspectorOrganId]
-  );
-
-  const selectedAngleDeg = selectedMount
-    ? Math.round(selectedMount.mountAngleOffsetRad / DEG_TO_RAD)
-    : 0;
-
-  const spinTorqueNormalized = Math.max(
-    -1,
-    Math.min(1, physicsPreview.netSpinTorque / 140000)
-  );
-  const spinLabel =
-    Math.abs(physicsPreview.netSpinTorque) < 12000
-      ? "Balanced"
-      : physicsPreview.netSpinTorque > 0
-      ? "Clockwise Spin"
-      : "Counter-CW Spin";
-
-  const opponentSynergies = useMemo(
-    () => computeActiveSynergies(activeOpponent.blueprint.organs),
-    [activeOpponent]
+  const biomassPct = Math.min(
+    100,
+    (physicsStats.biomassUsed / Math.max(1, biomassBudget)) * 100
   );
 
   return (
-    <div className="grid grid-cols-12 gap-3 flex-1 min-h-0 p-3 max-w-[1600px] w-full mx-auto relative">
-      {/* LEFT COLUMN (3 cols): Drafts + Organ Bench/Palette + Mutations + Full Inspector */}
-      <aside
-        ref={benchZoneRef}
-        className={`col-span-3 flex flex-col min-h-0 bg-[#0b1722]/90 border rounded-xl p-3 gap-2 transition-colors ${
-          dragState?.overBenchZone
-            ? "border-rose-400 bg-rose-950/25"
-            : "border-slate-800/80"
-        }`}
-      >
-        {/* Starter / Between-Round / Milestone Gauntlet Draft */}
-        {mode === "GAUNTLET" && draftBatch && draftBatch.offers.length > 0 ? (
-          <div className="flex flex-col gap-1.5 pb-2 border-b border-slate-800/80 shrink-0">
-            <div className="flex items-baseline justify-between gap-2">
-              <h2 className="text-xs font-semibold text-cyan-300 tracking-tight">
+    <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[#060e16]">
+      {/* Active Gauntlet Draft Banner (Top Strip when a draft pick is ready) */}
+      {draftBatch && mode === "GAUNTLET" && (
+        <div className="shrink-0 px-4 py-2 bg-[#0b1926] border-b border-cyan-500/35 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-display font-bold text-slate-100 truncate">
                 {draftBatch.title}
-              </h2>
-              <span className="text-[11px] text-slate-400 shrink-0">
-                {draftBatch.subtitle}
-              </span>
-            </div>
-            <div className="flex flex-col gap-1.5">
-              {draftBatch.offers.map((offer, idx) => {
-                if (offer.kind === "ORGAN") {
-                  const spec = ORGAN_SPECS[offer.organId];
-                  return (
-                    <button
-                      key={`draft-org-${offer.organId}-${idx}`}
-                      onMouseEnter={() => {
-                        if (dragState?.isDragging) return;
-                        setInspectedOrganId(offer.organId);
-                        setHoveredMutationId(null);
-                      }}
-                      onClick={() => {
-                        soundEngine.unlock();
-                        onClaimDraft(offer);
-                      }}
-                      className="flex items-center gap-2 p-2 rounded-lg bg-cyan-950/40 hover:bg-cyan-900/50 border border-cyan-500/35 hover:border-cyan-400 text-left transition-colors cursor-pointer"
-                    >
-                      <OrganIcon organId={offer.organId} size={22} className="shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-100">
-                            {spec.name}
-                          </span>
-                          <span className="text-[11px] text-cyan-300 shrink-0">Claim</span>
-                        </div>
-                        <p className="text-[11px] text-slate-300 leading-snug">
-                          {spec.role} · {spec.keybindHint}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                } else {
-                  const mSpec = MUTATION_SPECS[offer.mutationId];
-                  return (
-                    <button
-                      key={`draft-mut-${offer.mutationId}-${idx}`}
-                      onMouseEnter={() => setHoveredMutationId(offer.mutationId)}
-                      onMouseLeave={() => setHoveredMutationId(null)}
-                      onClick={() => {
-                        soundEngine.unlock();
-                        onClaimDraft(offer);
-                      }}
-                      className="flex items-center gap-2 p-2 rounded-lg bg-amber-950/35 hover:bg-amber-900/45 border border-amber-500/40 hover:border-amber-300 text-left transition-colors cursor-pointer"
-                    >
-                      <Sparkles
-                        className="w-5 h-5 shrink-0"
-                        style={{ color: mSpec.color }}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-amber-200">
-                            {mSpec.name}
-                          </span>
-                          <span className="text-[11px] text-amber-300 shrink-0">
-                            Mutation
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-300 leading-snug">
-                          {mSpec.shortRule}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                }
-              })}
+              </div>
+              <div className="text-[11px] text-cyan-300/80">
+                {draftBatch.subtitle} · Round {roundIndex + 1} Biomass Cap: {biomassBudget}
+              </div>
             </div>
           </div>
-        ) : null}
 
-        {/* Palette Mode Tabs (Organs vs Core Mutations) */}
-        <div className="flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#071018] border border-slate-800">
-            <button
-              onClick={() => setLeftTab("ORGANS")}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                leftTab === "ORGANS"
-                  ? "bg-slate-800 text-cyan-200"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {mode === "GAUNTLET" ? `Bench (${ownedBench.length})` : "Organs (8)"}
-            </button>
-            <button
-              onClick={() => setLeftTab("MUTATIONS")}
-              className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                leftTab === "MUTATIONS"
-                  ? "bg-slate-800 text-amber-200"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Mutations ({equippedMutations.length}/2)
-            </button>
-          </div>
-          {dragState?.overBenchZone && (
-            <span className="text-[11px] font-semibold text-rose-300 whitespace-nowrap">
-              Drop to Remove
-            </span>
-          )}
-        </div>
-
-        {/* Scrollable Compact Palette List (Zero Truncation on Descriptions — Full Details in Inspector!) */}
-        <div className="flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col gap-1">
-          {leftTab === "ORGANS" ? (
-            mode === "GAUNTLET" ? (
-              ownedBench.length === 0 ? (
-                <div className="flex-1 flex flex-col justify-center items-center text-center px-3 py-4 text-xs text-slate-400 border border-dashed border-slate-800 rounded-lg">
-                  <p className="text-slate-200 font-medium">All owned organs mounted</p>
-                  <p className="mt-1 leading-relaxed">
-                    Drag organs between sockets on the core to trigger glowing Adjacency Synergies, or drag an organ here to bench it.
-                  </p>
-                </div>
-              ) : (
-                ownedBench.map((orgId, idx) => {
-                  const spec = ORGAN_SPECS[orgId];
-                  return (
-                    <div
-                      key={`${orgId}-${idx}`}
-                      onMouseEnter={() => {
-                        if (dragState?.isDragging) return;
-                        setInspectedOrganId(orgId);
-                        setHoveredMutationId(null);
-                      }}
-                      onPointerDown={(e) => {
-                        e.preventDefault();
-                        setDragState({
-                          organId: orgId,
-                          fromBenchIndex: idx,
-                          startX: e.clientX,
-                          startY: e.clientY,
-                          curX: e.clientX,
-                          curY: e.clientY,
-                          isDragging: false,
-                          hoveredSocket: null,
-                          overBenchZone: false,
-                        });
-                      }}
-                      className="flex items-center gap-2.5 px-2.5 py-2 rounded-lg bg-[#0f1f2d] hover:bg-[#162d41] border border-slate-800 hover:border-cyan-500/45 transition-colors cursor-grab active:cursor-grabbing select-none"
-                    >
-                      <OrganIcon organId={orgId} size={22} className="shrink-0" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline justify-between gap-2">
-                          <span className="text-xs font-semibold text-slate-100">
-                            {spec.name}
-                          </span>
-                          <span className="text-[11px] font-mono text-slate-400 shrink-0">
-                            {spec.mass.toFixed(1)}kg
-                          </span>
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          {spec.role} · {spec.keybindHint}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })
-              )
-            ) : (
-              ALL_ORGAN_IDS.map((orgId) => {
-                const spec = ORGAN_SPECS[orgId];
-                const isInspected = inspectorOrganId === orgId;
-                return (
-                  <div
-                    key={orgId}
-                    onMouseEnter={() => {
-                      if (dragState?.isDragging) return;
-                      setInspectedOrganId(orgId);
-                      setHoveredMutationId(null);
-                    }}
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      setDragState({
-                        organId: orgId,
-                        startX: e.clientX,
-                        startY: e.clientY,
-                        curX: e.clientX,
-                        curY: e.clientY,
-                        isDragging: false,
-                        hoveredSocket: null,
-                        overBenchZone: false,
-                      });
-                    }}
-                    className={`flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg border transition-colors cursor-grab active:cursor-grabbing select-none ${
-                      isInspected
-                        ? "bg-[#152b3e] border-cyan-500/50"
-                        : "bg-[#0f1f2d] hover:bg-[#152a3d] border-slate-800"
-                    }`}
-                  >
-                    <OrganIcon organId={orgId} size={22} className="shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-100">
-                          {spec.name}
-                        </span>
-                        <span className="text-[11px] font-mono text-slate-400 shrink-0">
-                          {spec.mass.toFixed(1)}kg
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        {spec.role} · {spec.keybindHint}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })
-            )
-          ) : (
-            ALL_MUTATION_IDS.map((mutId) => {
-              const spec = MUTATION_SPECS[mutId];
-              const equipped = equippedMutations.includes(mutId);
-              const lockedInGauntlet = mode === "GAUNTLET" && !equipped;
-              return (
-                <button
-                  key={mutId}
-                  onMouseEnter={() => setHoveredMutationId(mutId)}
-                  onMouseLeave={() => setHoveredMutationId(null)}
-                  onClick={() => toggleMutation(mutId)}
-                  disabled={lockedInGauntlet}
-                  className={`flex items-start gap-2 px-2.5 py-2 rounded-lg border text-left transition-colors ${
-                    equipped
-                      ? "bg-amber-950/40 border-amber-400/70"
-                      : lockedInGauntlet
-                      ? "bg-[#0c1824] border-slate-800/60 opacity-45 cursor-not-allowed"
-                      : "bg-[#0f1f2d] hover:bg-[#162b3e] border-slate-800 cursor-pointer"
-                  }`}
-                >
-                  <Sparkles
-                    className="w-4 h-4 mt-0.5 shrink-0"
-                    style={{ color: spec.color }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-slate-100">
-                        {spec.name}
-                      </span>
-                      <span
-                        className={`text-[10px] font-mono shrink-0 ${
-                          equipped ? "text-amber-300 font-bold" : "text-slate-500"
-                        }`}
-                      >
-                        {equipped ? "EQUIPPED" : mode === "GAUNTLET" ? "DRAFT" : "EQUIP"}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-300 leading-snug mt-0.5">
-                      {spec.shortRule}
-                    </p>
-                  </div>
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        {/* Always-Visible Full Untruncated Organ / Mutation Inspector */}
-        <div className="shrink-0 bg-[#071018] border border-slate-800 rounded-lg p-2.5 flex flex-col gap-1.5">
-          {hoveredMutationId ? (
-            <>
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className="text-xs font-semibold"
-                  style={{ color: MUTATION_SPECS[hoveredMutationId].color }}
-                >
-                  {MUTATION_SPECS[hoveredMutationId].name}
-                </span>
-                <span className="text-[10px] text-slate-400">Core Mutation</span>
-              </div>
-              <p className="text-[11px] text-slate-200 leading-relaxed">
-                {MUTATION_SPECS[hoveredMutationId].description}
-              </p>
-            </>
-          ) : inspectorSpec ? (
-            <>
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <OrganIcon organId={inspectorSpec.id} size={18} />
-                  <span className="text-xs font-semibold text-slate-100">
-                    {inspectorSpec.name}
-                  </span>
-                </div>
-                <span className="text-[11px] font-mono text-cyan-300">
-                  {inspectorSpec.keybindHint}
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-300 leading-relaxed">
-                {inspectorSpec.description}
-              </p>
-              <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400">
-                <span>Mass {inspectorSpec.mass.toFixed(1)}kg</span>
-                <span>·</span>
-                <span>
-                  CD{" "}
-                  {inspectorSpec.cooldownTicks > 0
-                    ? `${(inspectorSpec.cooldownTicks / 60).toFixed(1)}s`
-                    : "Continuous"}
-                </span>
-                <span>·</span>
-                <span>Bounce {inspectorSpec.restitution.toFixed(2)}</span>
-              </div>
-              {inspectorSynergies.length > 0 && (
-                <div className="pt-1 border-t border-slate-800/80 flex flex-col gap-0.5">
-                  <span className="text-[10px] font-semibold text-amber-300">
-                    Adjacency Synergies:
-                  </span>
-                  {inspectorSynergies.map(({ synergy, partnerOrganId }) => (
-                    <div
-                      key={synergy.id}
-                      className="text-[10.5px] text-slate-300 leading-snug"
-                    >
-                      <span className="text-slate-400">
-                        + {ORGAN_SPECS[partnerOrganId].name} →{" "}
-                      </span>
-                      <span style={{ color: synergy.color }} className="font-semibold">
-                        {synergy.name}
-                      </span>
-                      <span className="text-slate-400">: {synergy.shortRule}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : (
-            <p className="text-xs text-slate-400">
-              Hover or select any organ or mutation to inspect full physics rules and synergies.
-            </p>
-          )}
-        </div>
-      </aside>
-
-      {/* CENTER COLUMN (5 cols): Radial Core Blueprint + Glowing Synergy Arcs + Controls */}
-      <section className="col-span-5 flex flex-col min-h-0 bg-[#0b1722]/90 border border-slate-800/80 rounded-xl p-3 gap-2">
-        <div className="flex items-center justify-between gap-2 shrink-0">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-100 tracking-tight">
-              Creature Blueprint
-            </h2>
-            <p className="text-xs text-slate-400">
-              Drag organs onto or between sockets · Place pairs adjacent for Synergies
-            </p>
-          </div>
-          <div className="text-right text-xs text-slate-300 font-mono tabular-nums shrink-0">
-            <span>{physicsPreview.totalMass.toFixed(1)} kg</span>
-            <span className="mx-1.5 text-slate-600">·</span>
-            <span>I {(physicsPreview.momentOfInertia / 1000).toFixed(1)}k</span>
-          </div>
-        </div>
-
-        {/* Active Build Summary Strip (Synergy & Mutation Pill Badges with Hover Rules) */}
-        <div className="flex flex-wrap items-center gap-1.5 min-h-[26px] shrink-0">
-          {activeSynergies.length === 0 && equippedMutations.length === 0 ? (
-            <span className="text-[11px] text-slate-500">
-              No active combos yet — mount Jet + Spike, Blister + Spitter, or Harpoon + Bumper side by side!
-            </span>
-          ) : (
-            <>
-              {activeSynergies.map((syn, idx) => {
-                const spec = SYNERGY_SPECS[syn.id];
-                return (
-                  <span
-                    key={`${syn.id}-${idx}`}
-                    onMouseEnter={() =>
-                      setHoveredSynergyBadge(`${spec.name}: ${spec.description}`)
-                    }
-                    onMouseLeave={() => setHoveredSynergyBadge(null)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border cursor-help"
-                    style={{
-                      color: spec.color,
-                      borderColor: `${spec.color}66`,
-                      backgroundColor: `${spec.color}18`,
-                    }}
-                  >
-                    <Zap className="w-3 h-3" />
-                    {spec.name}
-                  </span>
-                );
-              })}
-              {equippedMutations.map((mutId) => {
-                const spec = MUTATION_SPECS[mutId];
-                return (
-                  <span
-                    key={mutId}
-                    onMouseEnter={() =>
-                      setHoveredSynergyBadge(`${spec.name}: ${spec.description}`)
-                    }
-                    onMouseLeave={() => setHoveredSynergyBadge(null)}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border cursor-help"
-                    style={{
-                      color: spec.color,
-                      borderColor: `${spec.color}70`,
-                      backgroundColor: `${spec.color}1c`,
-                    }}
-                  >
-                    <Sparkles className="w-3 h-3" />
-                    {spec.name}
-                  </span>
-                );
-              })}
-            </>
-          )}
-        </div>
-
-        {/* Hover Rule Banner OR Live "Would Synergize!" Drag Tooltip */}
-        {(dragSynergyPreview.length > 0 || hoveredSynergyBadge) && (
-          <div className="px-2.5 py-1.5 rounded-lg bg-amber-950/45 border border-amber-400/50 text-[11px] text-amber-100 leading-snug shrink-0">
-            {dragSynergyPreview.length > 0 ? (
-              <div className="flex flex-col gap-0.5">
-                {dragSynergyPreview.map((p) => (
-                  <div key={`${p.neighborSocket}-${p.synergy.id}`}>
-                    <span className="font-bold text-amber-300">⚡ Links with </span>
-                    <span className="font-semibold">
-                      {ORGAN_SPECS[p.neighborOrganId].name}
-                    </span>
-                    <span className="text-amber-300"> → {p.synergy.name}: </span>
-                    <span>{p.synergy.shortRule}</span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <span>{hoveredSynergyBadge}</span>
-            )}
-          </div>
-        )}
-
-        {/* Interactive Radial Socket Blueprint SVG */}
-        <div className="flex-1 min-h-0 flex items-center justify-center relative">
-          <svg
-            viewBox="-162 -140 330 280"
-            className="w-full h-full max-h-[345px] select-none"
-          >
-            <defs>
-              <radialGradient id="labCoreGrad" cx="40%" cy="35%" r="65%">
-                <stop offset="0%" stopColor="#22d3ee" stopOpacity="0.62" />
-                <stop offset="65%" stopColor="#0284c7" stopOpacity="0.24" />
-                <stop offset="100%" stopColor="#082f49" stopOpacity="0.92" />
-              </radialGradient>
-              <marker
-                id="arrowThrust"
-                viewBox="0 0 10 10"
-                refX="7"
-                refY="5"
-                markerWidth="5"
-                markerHeight="5"
-                orient="auto-start-reverse"
-              >
-                <path d="M0 1L10 5L0 9Z" fill="#38bdf8" />
-              </marker>
-              <marker
-                id="arrowRecoil"
-                viewBox="0 0 10 10"
-                refX="7"
-                refY="5"
-                markerWidth="5"
-                markerHeight="5"
-                orient="auto-start-reverse"
-              >
-                <path d="M0 1L10 5L0 9Z" fill="#a3e635" />
-              </marker>
-              <marker
-                id="arrowSpin"
-                viewBox="0 0 10 10"
-                refX="7"
-                refY="5"
-                markerWidth="5"
-                markerHeight="5"
-                orient="auto"
-              >
-                <path d="M0 1L10 5L0 9Z" fill="#f59e0b" />
-              </marker>
-            </defs>
-
-            {/* Depth rings & forward heading axis (FRONT positioned cleanly outside socket 0!) */}
-            <circle
-              cx="0"
-              cy="0"
-              r="116"
-              fill="none"
-              stroke="rgba(56,189,248,0.08)"
-              strokeDasharray="4 6"
-            />
-            <circle
-              cx="0"
-              cy="0"
-              r="76"
-              fill="none"
-              stroke="rgba(148,163,184,0.16)"
-            />
-            <line
-              x1="-126"
-              y1="0"
-              x2="132"
-              y2="0"
-              stroke="rgba(148,163,184,0.12)"
-              strokeDasharray="3 5"
-            />
-            <text
-              x="156"
-              y="4"
-              textAnchor="end"
-              fill="#94a3b8"
-              fontSize="9"
-              fontWeight="700"
-              letterSpacing="0.06em"
-            >
-              FRONT
-            </text>
-
-            {/* Net Spin Torque Preview Arc */}
-            {Math.abs(spinTorqueNormalized) > 0.1 && (
-              <path
-                d={
-                  spinTorqueNormalized > 0
-                    ? "M 0 -106 A 106 106 0 0 1 82 -67"
-                    : "M 0 106 A 106 106 0 0 0 82 67"
-                }
-                fill="none"
-                stroke="#f59e0b"
-                strokeWidth={2 + Math.abs(spinTorqueNormalized) * 2.2}
-                strokeLinecap="round"
-                markerEnd="url(#arrowSpin)"
-                opacity="0.88"
-              />
-            )}
-
-            {/* LIVE GLOWING SYNERGY ARCS connecting neighboring sockets */}
-            {activeSynergies.map((syn, idx) => {
-              const spec = SYNERGY_SPECS[syn.id];
-              const a1 = getSocketAngleRad(syn.socketA);
-              const a2 = getSocketAngleRad(syn.socketB);
-              const x1 = Math.cos(a1) * 76;
-              const y1 = Math.sin(a1) * 76;
-              const x2 = Math.cos(a2) * 76;
-              const y2 = Math.sin(a2) * 76;
-              // Midpoint slightly pushed outward to form a sleek curved arc
-              const mx = (x1 + x2) * 0.56;
-              const my = (y1 + y2) * 0.56;
-
-              return (
-                <g key={`arc-${syn.id}-${idx}`}>
-                  <path
-                    d={`M ${x1} ${y1} Q ${mx * 1.12} ${my * 1.12} ${x2} ${y2}`}
-                    fill="none"
-                    stroke={spec.color}
-                    strokeWidth="7"
-                    opacity="0.24"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d={`M ${x1} ${y1} Q ${mx * 1.12} ${my * 1.12} ${x2} ${y2}`}
-                    fill="none"
-                    stroke={spec.color}
-                    strokeWidth="2.8"
-                    strokeLinecap="round"
-                  />
-                  <circle
-                    cx={mx * 1.06}
-                    cy={my * 1.06}
-                    r="8"
-                    fill="#071018"
-                    stroke={spec.color}
-                    strokeWidth="1.8"
-                  />
-                  <text
-                    x={mx * 1.06}
-                    y={my * 1.06 + 3}
-                    textAnchor="middle"
-                    fill={spec.color}
-                    fontSize="8.5"
-                    fontWeight="800"
-                  >
-                    ⚡
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* DRAG PREVIEW "WOULD SYNERGIZE!" GOLD ARCS */}
-            {dragState?.isDragging &&
-              dragState.hoveredSocket !== null &&
-              dragSynergyPreview.map((p) => {
-                const a1 = getSocketAngleRad(dragState.hoveredSocket!);
-                const a2 = getSocketAngleRad(p.neighborSocket);
-                const x1 = Math.cos(a1) * 76;
-                const y1 = Math.sin(a1) * 76;
-                const x2 = Math.cos(a2) * 76;
-                const y2 = Math.sin(a2) * 76;
-                const mx = (x1 + x2) * 0.58;
-                const my = (y1 + y2) * 0.58;
-                return (
-                  <path
-                    key={`preview-${p.neighborSocket}`}
-                    d={`M ${x1} ${y1} Q ${mx * 1.14} ${my * 1.14} ${x2} ${y2}`}
-                    fill="none"
-                    stroke="#fde047"
-                    strokeWidth="3.5"
-                    strokeDasharray="5 4"
-                    strokeLinecap="round"
-                  />
-                );
-              })}
-
-            {/* Central Organism Core (with exclusive Player white inner ring) */}
-            <circle
-              cx="0"
-              cy="0"
-              r="52"
-              fill="url(#labCoreGrad)"
-              stroke="#22d3ee"
-              strokeWidth="2.8"
-            />
-            <circle
-              cx="0"
-              cy="0"
-              r="41"
-              fill="none"
-              stroke="rgba(255,255,255,0.65)"
-              strokeWidth="1.2"
-            />
-            <circle cx="-8" cy="0" r="16" fill="rgba(56,189,248,0.28)" />
-            <circle cx="21" cy="-13" r="5.6" fill="#040a10" />
-            <circle cx="23" cy="-13" r="2.4" fill="#f8fafc" />
-            <circle cx="21" cy="13" r="5.6" fill="#040a10" />
-            <circle cx="23" cy="13" r="2.4" fill="#f8fafc" />
-
-            {/* 8 Interactive Radial Sockets */}
-            {SOCKET_INDICES.map((socketIdx) => {
-              const ang = getSocketAngleRad(socketIdx);
-              const sx = Math.cos(ang) * 76;
-              const sy = Math.sin(ang) * 76;
-              const mount = blueprint.organs.find((o) => o.socket === socketIdx);
-              const isSelected = selectedSocket === socketIdx;
-              const isDragOrigin =
-                dragState?.isDragging && dragState.fromSocket === socketIdx;
-              const isDropTarget =
-                dragState?.isDragging && dragState.hoveredSocket === socketIdx;
-              const isSynergyNeighborHighlight = dragSynergyPreview.some(
-                (p) => p.neighborSocket === socketIdx
-              );
-              const spec = mount ? ORGAN_SPECS[mount.organId] : null;
-              const totalAngleDeg = mount
-                ? ((ang + mount.mountAngleOffsetRad) * 180) / Math.PI
-                : (ang * 180) / Math.PI;
-              const vec = physicsPreview.organVectors.find((v) => v.socket === socketIdx);
-
-              return (
-                <g
-                  key={socketIdx}
-                  ref={(el) => {
-                    socketNodeRefs.current[socketIdx] = el;
-                  }}
-                  transform={`translate(${sx}, ${sy})`}
-                  onMouseEnter={() => {
-                    if (dragState?.isDragging) return;
-                    if (mount) {
-                      setInspectedOrganId(mount.organId);
-                      setHoveredMutationId(null);
-                    }
-                  }}
-                  onPointerDown={(e) => {
-                    e.preventDefault();
-                    setSelectedSocket(socketIdx);
-                    if (mount) {
-                      setInspectedOrganId(mount.organId);
-                      setDragState({
-                        organId: mount.organId,
-                        fromSocket: socketIdx,
-                        startX: e.clientX,
-                        startY: e.clientY,
-                        curX: e.clientX,
-                        curY: e.clientY,
-                        isDragging: false,
-                        hoveredSocket: null,
-                        overBenchZone: false,
-                      });
-                    }
-                  }}
-                  className={mount ? "cursor-grab active:cursor-grabbing" : "cursor-pointer"}
-                >
-                  {/* Gold "Would Synergize!" Neighbor Ring */}
-                  {isSynergyNeighborHighlight && (
-                    <circle
-                      cx="0"
-                      cy="0"
-                      r="27"
-                      fill="rgba(250, 204, 21, 0.18)"
-                      stroke="#fde047"
-                      strokeWidth="2.4"
-                    />
-                  )}
-
-                  {/* Selection / Drop Target Halo */}
-                  {(isSelected || isDropTarget) && (
-                    <circle
-                      cx="0"
-                      cy="0"
-                      r="24.5"
-                      fill={
-                        isDropTarget
-                          ? "rgba(56, 189, 248, 0.22)"
-                          : "rgba(56, 189, 248, 0.1)"
-                      }
-                      stroke={isDropTarget ? "#fde047" : "#38bdf8"}
-                      strokeWidth={isDropTarget ? 2.4 : 1.8}
-                      strokeDasharray={isDropTarget ? undefined : "4 3"}
-                    />
-                  )}
-
-                  {/* Socket Base Circle */}
-                  <circle
-                    cx="0"
-                    cy="0"
-                    r="20"
-                    fill={mount ? "#0e2233" : "rgba(15, 23, 42, 0.72)"}
-                    stroke={
-                      isSelected
-                        ? "#7dd3fc"
-                        : spec
-                        ? spec.accentColor
-                        : "rgba(100, 116, 139, 0.45)"
-                    }
-                    strokeWidth={mount ? 2 : 1.3}
-                    opacity={isDragOrigin ? 0.35 : 1}
-                  />
-
-                  {mount && spec ? (
-                    <g opacity={isDragOrigin ? 0.35 : 1}>
-                      <g transform={`rotate(${totalAngleDeg})`}>
-                        <line
-                          x1="0"
-                          y1="0"
-                          x2="24"
-                          y2="0"
-                          stroke={spec.accentColor}
-                          strokeWidth="2.4"
-                          strokeLinecap="round"
-                        />
-                        <circle cx="24" cy="0" r="3" fill={spec.accentColor} />
-                      </g>
-                      <circle cx="0" cy="0" r="11" fill={spec.accentColor} opacity="0.22" />
-                      <text
-                        x="0"
-                        y="3.5"
-                        textAnchor="middle"
-                        fill="#f8fafc"
-                        fontSize="8.5"
-                        fontWeight="700"
-                      >
-                        {spec.shortLabel}
-                      </text>
-                    </g>
-                  ) : (
-                    <text
-                      x="0"
-                      y="3.5"
-                      textAnchor="middle"
-                      fill="#475569"
-                      fontSize="11"
-                      fontWeight="600"
-                    >
-                      +
-                    </text>
-                  )}
-
-                  {/* Live Thrust / Recoil Force Preview Vector Arrow */}
-                  {vec && vec.kind !== "NONE" && !isDragOrigin && (
-                    <line
-                      x1="0"
-                      y1="0"
-                      x2={vec.vx * 40}
-                      y2={vec.vy * 40}
-                      stroke={vec.kind === "THRUST" ? "#38bdf8" : "#a3e635"}
-                      strokeWidth="2.2"
-                      markerEnd={
-                        vec.kind === "THRUST" ? "url(#arrowThrust)" : "url(#arrowRecoil)"
-                      }
-                      opacity="0.92"
-                    />
-                  )}
-                </g>
-              );
-            })}
-          </svg>
-        </div>
-
-        {/* Selected Socket Orientation & Move Strip */}
-        <div className="bg-[#0f1f2d] border border-slate-800 rounded-lg p-2.5 flex flex-col gap-2 shrink-0">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              {selectedMount ? (
-                <>
-                  <OrganIcon organId={selectedMount.organId} size={18} className="shrink-0" />
-                  <span className="text-xs font-semibold text-slate-100">
-                    {ORGAN_SPECS[selectedMount.organId].name}
-                  </span>
-                  <span className="text-xs text-slate-500">·</span>
-                  <span className="text-xs text-slate-400 whitespace-nowrap">
-                    {SOCKET_LABELS[selectedSocket]}
-                  </span>
-                </>
-              ) : (
-                <span className="text-xs text-slate-400">
-                  Empty Socket ({SOCKET_LABELS[selectedSocket]}) — drag or click any organ to mount
-                </span>
-              )}
-            </div>
-
-            {selectedMount && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  onClick={() => stepSelectedSocketAngle(-1)}
-                  title="Rotate -30°"
-                  className="p-1.5 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => stepSelectedSocketAngle(1)}
-                  title="Rotate +30°"
-                  className="p-1.5 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-200 transition-colors cursor-pointer"
-                >
-                  <RotateCw className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => removeOrganAtSocket(selectedSocket)}
-                  disabled={blueprint.organs.length <= 1}
-                  title="Remove Organ"
-                  className="p-1.5 rounded-md bg-slate-800/80 hover:bg-rose-900/70 disabled:opacity-35 text-rose-300 transition-colors cursor-pointer disabled:cursor-not-allowed"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1">
-              {ALLOWED_MOUNT_ANGLES_DEG.map((deg) => {
-                const active = selectedMount !== null && selectedAngleDeg === deg;
+          <div className="flex items-center gap-2 shrink-0">
+            {draftBatch.offers.map((offer, idx) => {
+              if (offer.kind === "ORGAN") {
+                const spec = ORGAN_SPECS[offer.organId];
                 return (
                   <button
-                    key={deg}
-                    disabled={!selectedMount}
-                    onClick={() => setSelectedSocketAngleDeg(deg)}
-                    className={`px-2 py-1 text-[11px] font-mono rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-                      active
-                        ? "bg-cyan-500/25 text-cyan-200 border border-cyan-400/60"
-                        : "bg-slate-900/80 text-slate-400 hover:text-slate-100 border border-slate-800"
-                    }`}
+                    key={`offer-${idx}-${offer.organId}`}
+                    onClick={() => onClaimDraft(offer)}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 hover:border-cyan-400/70 text-left transition-colors cursor-pointer flex items-center gap-2"
                   >
-                    {deg === 180 ? "Flip" : `${deg > 0 ? "+" : ""}${deg}°`}
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: spec.accentColor }}
+                    />
+                    <div>
+                      <div className="text-xs font-semibold text-slate-100 whitespace-nowrap">
+                        {spec.name}
+                      </div>
+                      <div className="text-[10px] text-slate-400 whitespace-nowrap font-mono tabular-nums">
+                        {spec.biomassCost} Bio · {spec.limbMaxHp} HP · {spec.role}
+                      </div>
+                    </div>
                   </button>
                 );
-              })}
-            </div>
+              }
+              const mSpec = MUTATION_SPECS[offer.mutationId];
+              return (
+                <button
+                  key={`offer-${idx}-${offer.mutationId}`}
+                  onClick={() => onClaimDraft(offer)}
+                  className="px-3 py-1.5 rounded-lg bg-violet-950/60 hover:bg-violet-900/60 border border-violet-500/50 hover:border-amber-300 text-left transition-colors cursor-pointer flex items-center gap-2"
+                >
+                  <Sparkles
+                    className="w-3.5 h-3.5 shrink-0"
+                    style={{ color: mSpec.color }}
+                  />
+                  <div>
+                    <div className="text-xs font-semibold text-amber-200 whitespace-nowrap">
+                      {mSpec.name}
+                    </div>
+                    <div className="text-[10px] text-violet-200/80 whitespace-nowrap">
+                      {mSpec.shortRule}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
-            <span className="text-[11px] text-amber-300 font-medium whitespace-nowrap">
-              {spinLabel}
-            </span>
+      {/* Main 3-Column Lab Workspace */}
+      <div className="flex-1 min-h-0 grid grid-cols-[276px_1fr_328px] overflow-hidden">
+        {/* LEFT COLUMN: Organ Palette / Bench + Core Mutations + Synergies */}
+        <aside className="min-h-0 border-r border-slate-800/80 bg-[#08121c] flex flex-col overflow-hidden">
+          <div className="p-3 border-b border-slate-800/80 flex items-center justify-between">
+            <div>
+              <h2 className="text-xs font-display font-bold uppercase tracking-wider text-slate-200">
+                {mode === "GAUNTLET" ? "Drafted Organ Bench" : "Modular Organs"}
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                Drag onto Core or limbs (up to depth 3), or click to snap
+              </p>
+            </div>
           </div>
 
-          {selectedMount && (
-            <div className="flex items-center gap-1 pt-1 border-t border-slate-800/70">
-              <span className="text-[11px] text-slate-500 mr-1 whitespace-nowrap">
-                Move to:
-              </span>
-              {SOCKET_INDICES.map((s) => (
-                <button
-                  key={s}
-                  disabled={s === selectedSocket}
-                  onClick={() => placeOrganAtSocket(selectedMount.organId, s, selectedSocket)}
-                  className={`flex-1 py-0.5 text-[10px] font-mono rounded transition-colors cursor-pointer ${
-                    s === selectedSocket
-                      ? "bg-cyan-500/20 text-cyan-300 font-semibold"
-                      : "bg-slate-900/70 hover:bg-slate-800 text-slate-400 hover:text-slate-100"
-                  }`}
-                >
-                  {s === 0 ? "F" : s === 2 ? "R" : s === 4 ? "B" : s === 6 ? "L" : s}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-      </section>
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
+            {/* Organ Palette (Sandbox / Chaos Pit) or Bench (Gauntlet) */}
+            {mode === "GAUNTLET" ? (
+              ownedBench.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-3 text-center text-xs text-slate-400">
+                  {draftBatch
+                    ? "Pick a draft offer above to add an organ or mutation."
+                    : "Bench empty — detach any mounted limb or win this round to draft more."}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {ownedBench.map((organId, benchIndex) => {
+                    const spec = ORGAN_SPECS[organId];
+                    const canAfford =
+                      physicsStats.biomassUsed + spec.biomassCost <= biomassBudget;
+                    return (
+                      <div
+                        key={`bench-${benchIndex}-${organId}`}
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          dragSourceRef.current = {
+                            kind: "PALETTE",
+                            organId,
+                            benchIndex,
+                          };
+                          dragMovedRef.current = false;
+                          dragStartClientRef.current = {
+                            x: e.clientX,
+                            y: e.clientY,
+                          };
+                        }}
+                        className={`p-2 rounded-lg border transition-colors select-none cursor-grab active:cursor-grabbing ${
+                          canAfford
+                            ? "bg-slate-900/80 border-slate-800 hover:border-cyan-400/60"
+                            : "bg-slate-900/40 border-slate-800/60 opacity-55"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: spec.accentColor }}
+                            />
+                            <span className="text-xs font-semibold text-slate-100 truncate">
+                              {spec.name}
+                            </span>
+                          </div>
+                          <span className="text-[10px] font-mono tabular-nums text-cyan-300 shrink-0">
+                            {spec.biomassCost} Bio
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
+                          <span>{spec.role}</span>
+                          <span className="font-mono tabular-nums">
+                            {spec.limbMaxHp} HP
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                {ALL_ORGAN_IDS.map((organId) => {
+                  const spec = ORGAN_SPECS[organId];
+                  const canAfford =
+                    physicsStats.biomassUsed + spec.biomassCost <= biomassBudget &&
+                    blueprint.organs.length < SIM_CONFIG.maxOrgansPerCreature;
+                  return (
+                    <div
+                      key={organId}
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        dragSourceRef.current = { kind: "PALETTE", organId };
+                        dragMovedRef.current = false;
+                        dragStartClientRef.current = {
+                          x: e.clientX,
+                          y: e.clientY,
+                        };
+                      }}
+                      className={`p-2 rounded-lg border transition-colors select-none cursor-grab active:cursor-grabbing ${
+                        canAfford
+                          ? "bg-slate-900/80 border-slate-800 hover:border-cyan-400/60"
+                          : "bg-slate-900/40 border-slate-800/60 opacity-55"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: spec.accentColor }}
+                          />
+                          <span className="text-xs font-semibold text-slate-100 truncate">
+                            {spec.name}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono tabular-nums text-cyan-300 shrink-0">
+                          {spec.biomassCost} Bio
+                        </span>
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
+                        <span className="truncate">{spec.role}</span>
+                        <span className="font-mono tabular-nums shrink-0">
+                          {spec.limbMaxHp} HP · {spec.mass}kg
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
-      {/* RIGHT COLUMN (4 cols): Embedded Live Test-Drive (with Mine + Coral Pillar!) + Opponent Scouting */}
-      <aside className="col-span-4 flex flex-col min-h-0 gap-3">
-        <div className="flex-[1.45] min-h-0 flex flex-col bg-[#0b1722]/90 border border-slate-800/80 rounded-xl overflow-hidden">
-          <div className="flex items-center justify-between px-3 py-2 border-b border-slate-800/80 shrink-0">
-            <div className="flex items-baseline gap-2">
-              <h2 className="text-sm font-semibold text-slate-100 tracking-tight">
-                Live Test-Drive
+            {/* Core Mutations Section */}
+            <div className="pt-2 border-t border-slate-800/80">
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[11px] font-display font-bold uppercase tracking-wider text-slate-300">
+                  Core Mutations ({(blueprint.mutations ?? []).length}/2)
+                </span>
+                {mode === "GAUNTLET" && (
+                  <span className="text-[10px] text-slate-500">Drafted</span>
+                )}
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {ALL_MUTATION_IDS.map((mId) => {
+                  const spec = MUTATION_SPECS[mId];
+                  const active = (blueprint.mutations ?? []).includes(mId);
+                  return (
+                    <button
+                      key={mId}
+                      onClick={() => handleToggleMutation(mId)}
+                      disabled={mode === "GAUNTLET"}
+                      className={`p-2 rounded-lg border text-left transition-colors ${
+                        active
+                          ? "bg-violet-950/50 border-violet-400/60 text-slate-100"
+                          : "bg-slate-900/50 border-slate-800/80 text-slate-400 hover:text-slate-200"
+                      } ${
+                        mode === "GAUNTLET" ? "cursor-default" : "cursor-pointer"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className="text-xs font-semibold"
+                          style={{ color: active ? spec.color : undefined }}
+                        >
+                          {spec.name}
+                        </span>
+                        {active && (
+                          <span className="text-[10px] font-mono text-amber-300">
+                            ACTIVE
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">
+                        {spec.shortRule}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Active Proximity / Graph Synergies Summary */}
+            <div className="pt-2 border-t border-slate-800/80">
+              <div className="text-[11px] font-display font-bold uppercase tracking-wider text-slate-300 mb-1.5">
+                Active Synergies ({activeSynergies.length})
+              </div>
+              {activeSynergies.length === 0 ? (
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Attach compatible organs to each other or within 12px proximity to ignite graph synergies.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {activeSynergies.map((syn, i) => {
+                    const spec = SYNERGY_SPECS[syn.id];
+                    return (
+                      <div
+                        key={`${syn.id}-${syn.nodeIdA}-${syn.nodeIdB}-${i}`}
+                        className="p-2 rounded-lg bg-slate-900/80 border"
+                        style={{ borderColor: `${spec.color}55` }}
+                      >
+                        <div
+                          className="text-xs font-semibold"
+                          style={{ color: spec.color }}
+                        >
+                          {spec.name}
+                        </div>
+                        <div className="text-[10px] text-slate-300 mt-0.5">
+                          {spec.shortRule}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </aside>
+
+        {/* CENTER COLUMN: Freeform Branching Blueprint SVG + Biomass & Organ Controls */}
+        <main className="min-h-0 flex flex-col overflow-hidden bg-[#060f18]">
+          {/* Top Biomass & Mirror Symmetry Bar */}
+          <div className="shrink-0 px-4 py-2.5 border-b border-slate-800/80 bg-[#08131d] flex items-center justify-between gap-4">
+            <div className="flex items-center gap-4 min-w-0">
+              {/* Biomass Budget Bar */}
+              <div className="w-44 shrink-0">
+                <div className="flex items-baseline justify-between text-[11px] font-mono tabular-nums">
+                  <span className="text-slate-300 font-semibold">Biomass</span>
+                  <span
+                    className={
+                      physicsStats.biomassUsed >= biomassBudget
+                        ? "text-amber-300 font-bold"
+                        : "text-cyan-300 font-bold"
+                    }
+                  >
+                    {physicsStats.biomassUsed} / {biomassBudget}
+                  </span>
+                </div>
+                <div className="mt-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                  <div
+                    className="h-full transition-[width] duration-150"
+                    style={{
+                      width: `${biomassPct}%`,
+                      backgroundColor:
+                        physicsStats.biomassUsed >= biomassBudget
+                          ? "#f59e0b"
+                          : "#22d3ee",
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Compact Physics Telemetry */}
+              <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-slate-400">
+                <span>
+                  Mass <strong className="text-slate-200">{physicsStats.mass.toFixed(1)}</strong>
+                </span>
+                <span>
+                  Inertia <strong className="text-slate-200">{Math.round(physicsStats.inertia)}</strong>
+                </span>
+                <span>
+                  Agility <strong className="text-cyan-300">{physicsStats.turnAccelDeg}°/s²</strong>
+                </span>
+                <span>
+                  Limbs{" "}
+                  <strong className="text-slate-200">
+                    {blueprint.organs.length}/{SIM_CONFIG.maxOrgansPerCreature}
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => setMirrorX((m) => !m)}
+                title="Mirror newly placed organs & rotations across the forward centerline"
+                className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                  mirrorX
+                    ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
+                    : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                <FlipHorizontal2 className="w-3.5 h-3.5" />
+                Mirror X: {mirrorX ? "ON" : "OFF"}
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive Freeform Blueprint Canvas */}
+          <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+            <svg
+              ref={svgRef}
+              viewBox="-185 -148 370 296"
+              preserveAspectRatio="xMidYMid meet"
+              onWheel={(e) => {
+                if (!selectedNode) return;
+                e.preventDefault();
+                rotateSelectedOrgan(e.deltaY > 0 ? ROTATE_STEP_RAD : -ROTATE_STEP_RAD);
+              }}
+              className="w-full h-full select-none touch-none"
+            >
+              <defs>
+                <radialGradient id="labCoreGrad" cx="42%" cy="38%" r="65%">
+                  <stop offset="0%" stopColor="#67e8f9" stopOpacity="0.95" />
+                  <stop offset="65%" stopColor="#0891b2" stopOpacity="0.92" />
+                  <stop offset="100%" stopColor="#0c4a6e" stopOpacity="0.98" />
+                </radialGradient>
+                <radialGradient id="labBgGlow" cx="50%" cy="50%" r="55%">
+                  <stop offset="0%" stopColor="#0d2536" stopOpacity="0.55" />
+                  <stop offset="100%" stopColor="#060f18" stopOpacity="0" />
+                </radialGradient>
+              </defs>
+
+              {/* Soft ambient radial depth glow */}
+              <circle cx={0} cy={0} r={145} fill="url(#labBgGlow)" />
+
+              {/* Concentric branch depth guides */}
+              <circle
+                cx={0}
+                cy={0}
+                r={52}
+                fill="none"
+                stroke="#1e3a4c"
+                strokeWidth={0.9}
+                strokeDasharray="3 5"
+              />
+              <circle
+                cx={0}
+                cy={0}
+                r={88}
+                fill="none"
+                stroke="#172d3d"
+                strokeWidth={0.85}
+                strokeDasharray="3 6"
+              />
+              <circle
+                cx={0}
+                cy={0}
+                r={124}
+                fill="none"
+                stroke="#122432"
+                strokeWidth={0.8}
+                strokeDasharray="2 7"
+              />
+
+              {/* Forward axis / Mirror X Symmetry centerline */}
+              <line
+                x1={-168}
+                y1={0}
+                x2={168}
+                y2={0}
+                stroke={mirrorX ? "#22d3ee" : "#1e293b"}
+                strokeOpacity={mirrorX ? 0.32 : 0.45}
+                strokeWidth={mirrorX ? 1.1 : 0.8}
+                strokeDasharray={mirrorX ? "5 4" : "2 6"}
+              />
+              <g transform="translate(152, 0)" opacity={0.75}>
+                <polygon points="10,0 2,-4.5 2,4.5" fill="#22d3ee" />
+                <text
+                  x={-2}
+                  y={-8}
+                  textAnchor="end"
+                  fill="#67e8f9"
+                  fontSize="8"
+                  fontFamily="JetBrains Mono, monospace"
+                  fontWeight={600}
+                >
+                  FRONT
+                </text>
+              </g>
+
+              {/* Organic Connective Branch Stalks */}
+              {blueprint.organs.map((node) => {
+                if (hiddenDragIds.has(node.nodeId)) return null;
+                const parent =
+                  node.parentId === "CORE"
+                    ? { localX: 0, localY: 0 }
+                    : nodeById.get(node.parentId);
+                if (!parent) return null;
+                return (
+                  <g key={`stalk-${node.nodeId}`}>
+                    <line
+                      x1={parent.localX}
+                      y1={parent.localY}
+                      x2={node.localX}
+                      y2={node.localY}
+                      stroke="#0e3a52"
+                      strokeWidth={node.depth === 1 ? 8.5 : node.depth === 2 ? 6.5 : 5}
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={parent.localX}
+                      y1={parent.localY}
+                      x2={node.localX}
+                      y2={node.localY}
+                      stroke="#22d3ee"
+                      strokeOpacity={0.42}
+                      strokeWidth={1.6}
+                      strokeLinecap="round"
+                    />
+                  </g>
+                );
+              })}
+
+              {/* Active Proximity & Graph Synergy Arcs */}
+              {activeSynergies.map((syn, idx) => {
+                if (
+                  hiddenDragIds.has(syn.nodeIdA) ||
+                  hiddenDragIds.has(syn.nodeIdB)
+                ) {
+                  return null;
+                }
+                const a = nodeById.get(syn.nodeIdA);
+                const b = nodeById.get(syn.nodeIdB);
+                if (!a || !b) return null;
+                const spec = SYNERGY_SPECS[syn.id];
+                const mx = (a.localX + b.localX) * 0.5;
+                const my = (a.localY + b.localY) * 0.5;
+                return (
+                  <g key={`syn-arc-${idx}`} pointerEvents="none">
+                    <line
+                      x1={a.localX}
+                      y1={a.localY}
+                      x2={b.localX}
+                      y2={b.localY}
+                      stroke={spec.color}
+                      strokeOpacity={0.28}
+                      strokeWidth={5.5}
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1={a.localX}
+                      y1={a.localY}
+                      x2={b.localX}
+                      y2={b.localY}
+                      stroke={spec.color}
+                      strokeWidth={1.6}
+                      strokeDasharray="4 3"
+                    />
+                    <circle
+                      cx={mx}
+                      cy={my}
+                      r={3.5}
+                      fill={spec.color}
+                      stroke="#060e16"
+                      strokeWidth={1}
+                    />
+                  </g>
+                );
+              })}
+
+              {/* Core Organism Body */}
+              <g pointerEvents="none">
+                <circle
+                  cx={0}
+                  cy={0}
+                  r={SIM_CONFIG.coreRadius}
+                  fill="url(#labCoreGrad)"
+                  stroke="#a5f3fc"
+                  strokeWidth={2}
+                />
+                <circle
+                  cx={0}
+                  cy={0}
+                  r={SIM_CONFIG.coreRadius - 5}
+                  fill="none"
+                  stroke="#ffffff"
+                  strokeOpacity={0.5}
+                  strokeWidth={1.2}
+                />
+                <circle cx={-3} cy={-2} r={9} fill="#cffafe" fillOpacity={0.28} />
+                {/* Twin Eyes */}
+                <circle cx={12} cy={-8.5} r={4.2} fill="#f8fafc" />
+                <circle cx={13.5} cy={-8.5} r={2} fill="#082f49" />
+                <circle cx={12} cy={8.5} r={4.2} fill="#f8fafc" />
+                <circle cx={13.5} cy={8.5} r={2} fill="#082f49" />
+              </g>
+
+              {/* Mounted OrganNodes (Draggable & Selectable) */}
+              {blueprint.organs.map((node) => {
+                if (hiddenDragIds.has(node.nodeId)) return null;
+                const spec = ORGAN_SPECS[node.organId];
+                const isSelected = node.nodeId === selectedNodeId;
+                const isSpinJet = isSpinJetNode(node);
+                const angleDeg = node.mountAngleRad * RAD_TO_DEG;
+
+                // Force direction preview arrow for Jets / Spitters
+                const showThrustArrow = node.organId === "JET_FLAGELLA";
+                const thrustAngle = node.mountAngleRad + Math.PI;
+                const arrowLen = 22;
+
+                return (
+                  <g
+                    key={node.nodeId}
+                    transform={`translate(${node.localX}, ${node.localY})`}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      setSelectedNodeId(node.nodeId);
+                      dragSourceRef.current = {
+                        kind: "NODE",
+                        nodeId: node.nodeId,
+                      };
+                      dragMovedRef.current = false;
+                      dragStartClientRef.current = {
+                        x: e.clientX,
+                        y: e.clientY,
+                      };
+                    }}
+                    className="cursor-grab active:cursor-grabbing"
+                  >
+                    {/* Selection halo */}
+                    {isSelected && (
+                      <circle
+                        cx={0}
+                        cy={0}
+                        r={spec.radius + 5}
+                        fill="none"
+                        stroke="#22d3ee"
+                        strokeWidth={1.8}
+                        strokeDasharray="4 3"
+                      />
+                    )}
+
+                    {/* Subtle hit & depth badge ring */}
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={spec.radius}
+                      fill="#0b1722"
+                      fillOpacity={0.65}
+                      stroke={isSelected ? "#67e8f9" : spec.accentColor}
+                      strokeOpacity={isSelected ? 0.95 : 0.45}
+                      strokeWidth={isSelected ? 1.6 : 1}
+                    />
+
+                    {/* Oriented organ glyph */}
+                    <g transform={`rotate(${angleDeg})`}>
+                      {renderOrganGlyphSvg(node.organId, spec.radius, spec.accentColor)}
+                    </g>
+
+                    {/* Thrust force vector indicator for Jet Flagella */}
+                    {showThrustArrow && (
+                      <g pointerEvents="none" opacity={0.85}>
+                        <line
+                          x1={Math.cos(thrustAngle) * (spec.radius + 2)}
+                          y1={Math.sin(thrustAngle) * (spec.radius + 2)}
+                          x2={Math.cos(thrustAngle) * (spec.radius + arrowLen)}
+                          y2={Math.sin(thrustAngle) * (spec.radius + arrowLen)}
+                          stroke={isSpinJet ? "#fbbf24" : "#38bdf8"}
+                          strokeWidth={1.8}
+                          strokeLinecap="round"
+                        />
+                        <circle
+                          cx={Math.cos(thrustAngle) * (spec.radius + arrowLen)}
+                          cy={Math.sin(thrustAngle) * (spec.radius + arrowLen)}
+                          r={2.4}
+                          fill={isSpinJet ? "#fbbf24" : "#38bdf8"}
+                        />
+                      </g>
+                    )}
+
+                    {/* Depth indicator dot for depth 2 / 3 branches */}
+                    {node.depth > 1 && (
+                      <text
+                        x={0}
+                        y={spec.radius + 9}
+                        textAnchor="middle"
+                        fill="#94a3b8"
+                        fontSize="7"
+                        fontFamily="JetBrains Mono, monospace"
+                        pointerEvents="none"
+                      >
+                        D{node.depth}
+                      </text>
+                    )}
+                  </g>
+                );
+              })}
+
+              {/* Drag-and-Drop Ghost Silhouette, Validity Ring, Mirrored Twin & Live Synergy Previews */}
+              {dragPreview && (
+                <g pointerEvents="none">
+                  {/* Parent stalk preview */}
+                  {(() => {
+                    const p =
+                      dragPreview.node.parentId === "CORE"
+                        ? { localX: 0, localY: 0 }
+                        : nodeById.get(dragPreview.node.parentId);
+                    if (!p) return null;
+                    return (
+                      <line
+                        x1={p.localX}
+                        y1={p.localY}
+                        x2={dragPreview.node.localX}
+                        y2={dragPreview.node.localY}
+                        stroke={dragPreview.valid ? "#34d399" : "#fb7185"}
+                        strokeWidth={4}
+                        strokeOpacity={0.55}
+                        strokeDasharray="3 3"
+                      />
+                    );
+                  })()}
+
+                  {/* Gold Dashed Proximity-Synergy Preview Arcs */}
+                  {dragPreview.valid &&
+                    previewSynergies.map((item, idx) => (
+                      <g key={`preview-syn-${idx}`}>
+                        <line
+                          x1={dragPreview.node.localX}
+                          y1={dragPreview.node.localY}
+                          x2={item.neighborNode.localX}
+                          y2={item.neighborNode.localY}
+                          stroke="#facc15"
+                          strokeWidth={2.4}
+                          strokeDasharray="4 3"
+                        />
+                        <circle
+                          cx={item.neighborNode.localX}
+                          cy={item.neighborNode.localY}
+                          r={ORGAN_SPECS[item.neighborNode.organId].radius + 4}
+                          fill="none"
+                          stroke="#facc15"
+                          strokeWidth={1.6}
+                        />
+                      </g>
+                    ))}
+
+                  {/* Shifted Descendant Ghosts (when dragging a parent branch) */}
+                  {dragPreview.shiftedDescendants.map((child) => {
+                    const cSpec = ORGAN_SPECS[child.organId];
+                    return (
+                      <g
+                        key={`ghost-child-${child.nodeId}`}
+                        transform={`translate(${child.localX}, ${child.localY})`}
+                        opacity={0.7}
+                      >
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={cSpec.radius + 2}
+                          fill="none"
+                          stroke={dragPreview.valid ? "#34d399" : "#fb7185"}
+                          strokeWidth={1.4}
+                          strokeDasharray="3 3"
+                        />
+                        <g transform={`rotate(${child.mountAngleRad * RAD_TO_DEG})`}>
+                          {renderOrganGlyphSvg(
+                            child.organId,
+                            cSpec.radius,
+                            cSpec.accentColor
+                          )}
+                        </g>
+                      </g>
+                    );
+                  })}
+
+                  {/* Mirrored Twin Ghost Preview */}
+                  {dragPreview.mirrorNode && (
+                    <g
+                      transform={`translate(${dragPreview.mirrorNode.localX}, ${dragPreview.mirrorNode.localY})`}
+                      opacity={0.58}
+                    >
+                      <circle
+                        cx={0}
+                        cy={0}
+                        r={ORGAN_SPECS[dragPreview.mirrorNode.organId].radius + 4}
+                        fill="none"
+                        stroke="#22d3ee"
+                        strokeWidth={1.5}
+                        strokeDasharray="3 3"
+                      />
+                      <g
+                        transform={`rotate(${
+                          dragPreview.mirrorNode.mountAngleRad * RAD_TO_DEG
+                        })`}
+                      >
+                        {renderOrganGlyphSvg(
+                          dragPreview.mirrorNode.organId,
+                          ORGAN_SPECS[dragPreview.mirrorNode.organId].radius,
+                          ORGAN_SPECS[dragPreview.mirrorNode.organId].accentColor
+                        )}
+                      </g>
+                    </g>
+                  )}
+
+                  {/* Primary Snapped Ghost Node */}
+                  <g
+                    transform={`translate(${dragPreview.node.localX}, ${dragPreview.node.localY})`}
+                  >
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={ORGAN_SPECS[dragPreview.node.organId].radius + 5}
+                      fill={
+                        dragPreview.valid
+                          ? "rgba(52, 211, 153, 0.14)"
+                          : "rgba(251, 113, 133, 0.16)"
+                      }
+                      stroke={dragPreview.valid ? "#34d399" : "#fb7185"}
+                      strokeWidth={2.2}
+                    />
+                    <g
+                      opacity={0.85}
+                      transform={`rotate(${
+                        dragPreview.node.mountAngleRad * RAD_TO_DEG
+                      })`}
+                    >
+                      {renderOrganGlyphSvg(
+                        dragPreview.node.organId,
+                        ORGAN_SPECS[dragPreview.node.organId].radius,
+                        ORGAN_SPECS[dragPreview.node.organId].accentColor
+                      )}
+                    </g>
+                  </g>
+                </g>
+              )}
+            </svg>
+
+            {/* Floating Live Drag Feedback Pill (Synergy Preview or Invalid Reason) */}
+            {dragPreview && (
+              <div className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-none">
+                {!dragPreview.valid ? (
+                  <div className="px-3 py-1 rounded-lg bg-rose-950/90 border border-rose-500/60 text-xs font-medium text-rose-200 whitespace-nowrap">
+                    {dragPreview.reason ?? "Cannot place here"}
+                  </div>
+                ) : previewSynergies.length > 0 ? (
+                  <div className="px-3 py-1 rounded-lg bg-amber-950/90 border border-amber-400/70 text-xs font-semibold text-amber-200 whitespace-nowrap flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+                    Synergy:{" "}
+                    {previewSynergies
+                      .map((p) => p.synergy.name)
+                      .join(" + ")}
+                  </div>
+                ) : (
+                  <div className="px-3 py-1 rounded-lg bg-emerald-950/85 border border-emerald-400/50 text-xs font-medium text-emerald-200 whitespace-nowrap">
+                    Depth {dragPreview.node.depth} · Release to attach
+                    {dragPreview.mirrorNode ? " (+ Mirror Twin)" : ""}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Spin-Jet Detection Badge */}
+            {physicsStats.hasSpinJet && (
+              <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[11px] font-medium text-amber-200 flex items-center gap-1.5">
+                <Zap className="w-3.5 h-3.5 text-amber-300" />
+                Spin-Jet Mode Active
+              </div>
+            )}
+
+            {/* Quick Sandbox Presets (Bottom-Left of Blueprint) */}
+            {mode !== "GAUNTLET" && (
+              <div className="absolute bottom-3 left-3 flex items-center gap-1.5 bg-[#08131d]/90 border border-slate-800/90 rounded-lg p-1">
+                <span className="text-[10px] text-slate-400 px-1.5 font-medium">
+                  Presets
+                </span>
+                {LAB_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    onClick={() => {
+                      const next = clonePresetForPlayer(preset.bp, biomassBudget);
+                      onUpdateBlueprint(next);
+                      setSelectedNodeId(next.organs[0]?.nodeId ?? null);
+                    }}
+                    className="px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-cyan-200 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Bottom Selected Organ Inspector & Rotation Controls */}
+          <div className="shrink-0 px-4 py-2.5 border-t border-slate-800/80 bg-[#08131d] flex items-center justify-between gap-4">
+            {selectedNode ? (
+              <>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{
+                        backgroundColor:
+                          ORGAN_SPECS[selectedNode.organId].accentColor,
+                      }}
+                    />
+                    <span className="text-xs font-display font-bold text-slate-100 truncate">
+                      {ORGAN_SPECS[selectedNode.organId].name}
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      Depth {selectedNode.depth} ·{" "}
+                      {ORGAN_SPECS[selectedNode.organId].biomassCost} Bio ·{" "}
+                      {ORGAN_SPECS[selectedNode.organId].limbMaxHp} HP
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                    {ORGAN_SPECS[selectedNode.organId].description}
+                  </p>
+                  <div className="text-[10px] text-amber-300/85 truncate mt-0.5">
+                    Synergizes with:{" "}
+                    {getPossibleSynergiesForOrgan(selectedNode.organId)
+                      .map(
+                        (s) =>
+                          `${ORGAN_SPECS[s.partnerOrganId].shortLabel} (${s.synergy.name})`
+                      )
+                      .join(" · ")}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    onClick={() => rotateSelectedOrgan(-ROTATE_STEP_RAD)}
+                    title="Rotate -15° (Shift+R or Scroll Up)"
+                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    -15°
+                  </button>
+                  <button
+                    onClick={() => rotateSelectedOrgan(ROTATE_STEP_RAD)}
+                    title="Rotate +15° (R or Scroll Down)"
+                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    +15°
+                  </button>
+                  <button
+                    onClick={() => rotateSelectedOrgan("OUTWARD")}
+                    title="Point Outward"
+                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    Out
+                  </button>
+                  <button
+                    onClick={() => rotateSelectedOrgan("FLIP")}
+                    title="Flip 180°"
+                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 cursor-pointer whitespace-nowrap"
+                  >
+                    180°
+                  </button>
+                  <button
+                    onClick={removeSelectedOrgan}
+                    disabled={blueprint.organs.length <= 1}
+                    title="Detach limb (and child organs) — Delete/Backspace"
+                    className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-35 border border-rose-500/40 text-rose-300 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="text-xs text-slate-400">
+                Click any mounted organ to inspect, rotate (Scroll / R), or detach.
+              </div>
+            )}
+          </div>
+        </main>
+
+        {/* RIGHT COLUMN: Live Mouse-Aim Test-Drive Tank + Upcoming Rival Card */}
+        <aside className="min-h-0 border-l border-slate-800/80 bg-[#08121c] flex flex-col overflow-hidden">
+          {/* Embedded Test-Drive Tank */}
+          <div className="p-3 border-b border-slate-800/80 flex items-center justify-between">
+            <div>
+              <h2 className="text-xs font-display font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+                <Crosshair className="w-3.5 h-3.5 text-cyan-400" />
+                Live Test-Drive Tank
               </h2>
-              <span className="text-xs text-slate-400">
-                {controlScheme === "DIRECTIONAL"
-                  ? "WASD · Q/E · Space · J"
-                  : "W/S · A/D · Space · J/E"}
-              </span>
+              <p className="text-[11px] text-slate-400">
+                {controlScheme === "MOUSE_AIM"
+                  ? "WASD swim · Mouse whip · LMB fire · RMB boost"
+                  : "WASD swim · Q/E turn · Space boost · J fire"}
+              </p>
             </div>
             <button
               onClick={() => setTestDriveResetNonce((n) => n + 1)}
               title="Reset Test-Drive Tank"
-              className="flex items-center gap-1 px-2 py-1 text-xs text-slate-300 hover:text-white bg-slate-800/70 hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
             >
-              <RefreshCw className="w-3 h-3" />
-              Reset
+              <RefreshCw className="w-3.5 h-3.5" />
             </button>
           </div>
-          <div className="flex-1 min-h-0 relative bg-[#071018]">
-            <canvas ref={testCanvasRef} className="w-full h-full block" />
-            {/* Live Test-Drive Speed & Spin Telemetry Badge */}
-            <div className="absolute top-2 right-2 flex items-center gap-2 pointer-events-none text-[11px] font-mono tabular-nums bg-[#071018]/85 border border-slate-800/90 rounded-md px-2.5 py-1 text-slate-300">
-              <span className={testTelemetry.speed >= 320 ? "text-cyan-300 font-semibold" : ""}>
-                {Math.round(testTelemetry.speed)} px/s
-              </span>
-              <span className="text-slate-700">·</span>
-              <span className={testTelemetry.spin >= 6 ? "text-amber-300 font-semibold" : ""}>
-                {testTelemetry.spin.toFixed(1)} rad/s
-              </span>
-            </div>
-            <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between pointer-events-none text-[11px] font-mono">
-              <div className="flex items-center gap-1 bg-[#071018]/85 border border-slate-800/90 rounded-md px-2 py-1">
-                <span className={activeKeys.up ? "text-cyan-300 font-bold" : "text-slate-500"}>W</span>
-                <span className={activeKeys.left ? "text-cyan-300 font-bold" : "text-slate-500"}>A</span>
-                <span className={activeKeys.down ? "text-cyan-300 font-bold" : "text-slate-500"}>S</span>
-                <span className={activeKeys.right ? "text-cyan-300 font-bold" : "text-slate-500"}>D</span>
-                {controlScheme === "DIRECTIONAL" && (
-                  <>
-                    <span className="mx-0.5 text-slate-700">·</span>
-                    <span className={activeKeys.rotLeft ? "text-cyan-300 font-bold" : "text-slate-500"}>Q</span>
-                    <span className={activeKeys.rotRight ? "text-cyan-300 font-bold" : "text-slate-500"}>E</span>
-                  </>
-                )}
-                <span className="mx-0.5 text-slate-700">·</span>
-                <span className={activeKeys.boost ? "text-amber-300 font-bold" : "text-slate-500"}>SPACE</span>
-                <span className="mx-0.5 text-slate-700">·</span>
-                <span className={activeKeys.fire ? "text-lime-300 font-bold" : "text-slate-500"}>
-                  {controlScheme === "DIRECTIONAL" ? "J/SHF" : "J/E"}
+
+          <div className="p-3 flex flex-col gap-2">
+            <div className="relative aspect-square w-full rounded-xl overflow-hidden border border-slate-800 bg-[#060e16]">
+              <canvas
+                ref={testCanvasRef}
+                onPointerMove={handleTestDrivePointerMove}
+                onPointerDown={handleTestDrivePointerDown}
+                onPointerUp={handleTestDrivePointerUp}
+                onPointerLeave={() => {
+                  testAimWorldRef.current = null;
+                }}
+                onContextMenu={(e) => e.preventDefault()}
+                className={`w-full h-full block ${
+                  controlScheme === "MOUSE_AIM" ? "cursor-crosshair" : "cursor-default"
+                }`}
+              />
+              {/* Compact live key indicator inside Test-Drive */}
+              <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between pointer-events-none text-[10px] font-mono">
+                <span
+                  className={`px-1.5 py-0.5 rounded border ${
+                    activeKeys.up || activeKeys.down || activeKeys.left || activeKeys.right
+                      ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                      : "bg-[#08121c]/80 border-slate-700/80 text-slate-400"
+                  }`}
+                >
+                  WASD
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded border ${
+                    activeKeys.fire
+                      ? "bg-lime-500/25 border-lime-400 text-lime-200"
+                      : "bg-[#08121c]/80 border-slate-700/80 text-slate-400"
+                  }`}
+                >
+                  {controlScheme === "MOUSE_AIM" ? "LMB / J" : "J / Shift"}
+                </span>
+                <span
+                  className={`px-1.5 py-0.5 rounded border ${
+                    activeKeys.boost
+                      ? "bg-amber-500/25 border-amber-400 text-amber-200"
+                      : "bg-[#08121c]/80 border-slate-700/80 text-slate-400"
+                  }`}
+                >
+                  {controlScheme === "MOUSE_AIM" ? "RMB / Space" : "Space"}
                 </span>
               </div>
-              <span className="text-slate-400 bg-[#071018]/85 px-2 py-1 rounded-md border border-slate-800/70">
-                Elastic Tank
-              </span>
             </div>
           </div>
-        </div>
 
-        {/* Opponent Scouting Card */}
-        <div className="flex-1 min-h-0 flex flex-col bg-[#0b1722]/90 border border-slate-800/80 rounded-xl p-3 gap-2">
-          <div className="flex items-center justify-between gap-2 shrink-0">
-            <div className="min-w-0">
-              <h3 className="text-xs font-medium text-slate-400">
-                {mode === "GAUNTLET"
-                  ? `Next Opponent · Round ${roundIndex + 1} of 5`
-                  : mode === "CHAOS_PIT"
-                  ? "Chaos Pit Rival Preview (4-Way FFA)"
-                  : "Sandbox Duel Opponent"}
-              </h3>
-              <p
-                className="text-sm font-semibold truncate"
-                style={{ color: activeOpponent.blueprint.color }}
-              >
-                {activeOpponent.title}
-              </p>
-            </div>
-            {mode !== "GAUNTLET" && (
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  onClick={() =>
-                    onChangeOpponentIndex(
-                      (opponentIndex - 1 + BOT_ARCHETYPES.length) % BOT_ARCHETYPES.length
-                    )
-                  }
-                  className="p-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                  aria-label="Previous Opponent"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={() =>
-                    onChangeOpponentIndex((opponentIndex + 1) % BOT_ARCHETYPES.length)
-                  }
-                  className="p-1 rounded-md bg-slate-800/80 hover:bg-slate-700 text-slate-200 cursor-pointer"
-                  aria-label="Next Opponent"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
+          {/* Upcoming Rival Preview Card */}
+          <div className="flex-1 min-h-0 px-3 pb-3 flex flex-col justify-between gap-3 overflow-y-auto">
+            <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11px] font-display font-bold uppercase tracking-wider text-slate-400">
+                  {mode === "GAUNTLET"
+                    ? `Round ${roundIndex + 1} / 5 Rival`
+                    : mode === "CHAOS_PIT"
+                    ? "Lead FFA Rival (+2 more)"
+                    : "Sparring Opponent"}
+                </div>
+                {mode !== "GAUNTLET" && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() =>
+                        onChangeOpponentIndex(
+                          (opponentIndex - 1 + BOT_ARCHETYPES.length) %
+                            BOT_ARCHETYPES.length
+                        )
+                      }
+                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() =>
+                        onChangeOpponentIndex(
+                          (opponentIndex + 1) % BOT_ARCHETYPES.length
+                        )
+                      }
+                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          <div className="flex-1 min-h-0 flex items-center gap-3">
-            <div className="w-24 h-24 shrink-0 rounded-lg bg-[#071018] border border-slate-800/80 overflow-hidden">
-              <canvas ref={scoutCanvasRef} className="w-full h-full block" />
-            </div>
-            <div className="min-w-0 flex-1 flex flex-col gap-1">
-              <p className="text-xs text-slate-200 leading-snug">
-                {activeOpponent.tagline}
-              </p>
-              <div className="text-[11px] text-amber-300 font-medium leading-snug">
-                {opponentSynergies.map((s) => SYNERGY_SPECS[s.id].name).join(" · ")}
-                {activeOpponent.blueprint.mutations?.length ? (
-                  <>
-                    {" · "}
-                    <span className="text-cyan-300">
-                      {activeOpponent.blueprint.mutations
-                        .map((m) => MUTATION_SPECS[m].name)
-                        .join(", ")}
+              <div className="flex items-center gap-3">
+                <canvas
+                  ref={rivalCanvasRef}
+                  className="w-[104px] h-[104px] rounded-lg bg-[#060e16] border border-slate-800 shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <div
+                    className="text-sm font-display font-bold truncate"
+                    style={{ color: activeRival.blueprint.color }}
+                  >
+                    {activeRival.blueprint.name}
+                  </div>
+                  <div className="text-[11px] font-medium text-slate-300">
+                    {activeRival.title}
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                    {activeRival.tagline}
+                  </p>
+                  <div className="mt-1.5 flex items-center gap-2 text-[10px] font-mono tabular-nums text-slate-400">
+                    <span className="flex items-center gap-1">
+                      <Shield className="w-3 h-3 text-slate-500" />
+                      {activeRival.blueprint.organs.length} Limbs
                     </span>
-                  </>
-                ) : null}
+                    <span>·</span>
+                    <span>
+                      {computeTotalBiomass(activeRival.blueprint.organs)} Bio
+                    </span>
+                  </div>
+                </div>
               </div>
-              <p className="text-[11px] text-slate-400 leading-snug">
-                {activeOpponent.blueprint.organs
-                  .map((o) => ORGAN_SPECS[o.organId].shortLabel)
-                  .join(" · ")}
-              </p>
             </div>
+
+            <button
+              onClick={onEnterArena}
+              className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              {mode === "GAUNTLET"
+                ? `Launch Round ${roundIndex + 1} Hunt`
+                : mode === "CHAOS_PIT"
+                ? "Enter Open-Water FFA"
+                : "Enter Open-Water Duel"}
+            </button>
           </div>
-
-          <button
-            onClick={() => {
-              soundEngine.unlock();
-              onEnterArena();
-            }}
-            className="w-full py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 active:bg-cyan-500 text-slate-950 font-display font-bold text-sm tracking-wide transition-colors cursor-pointer shrink-0 whitespace-nowrap"
-          >
-            {mode === "GAUNTLET"
-              ? `Enter Arena — Round ${roundIndex + 1}`
-              : mode === "CHAOS_PIT"
-              ? "Enter 4-Creature Chaos Pit"
-              : "Enter Sandbox Duel"}
-          </button>
-        </div>
-      </aside>
-
-      {/* Floating Pointer Drag Ghost */}
-      {dragState?.isDragging && (
-        <div
-          className="fixed pointer-events-none z-50 -translate-x-1/2 -translate-y-1/2 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#0c1d2c]/95 border border-cyan-400 shadow-2xl"
-          style={{ left: dragState.curX, top: dragState.curY }}
-        >
-          <OrganIcon organId={dragState.organId} size={22} />
-          <span className="text-xs font-semibold text-slate-100 whitespace-nowrap">
-            {ORGAN_SPECS[dragState.organId].name}
-          </span>
-        </div>
-      )}
+        </aside>
+      </div>
     </div>
   );
 };

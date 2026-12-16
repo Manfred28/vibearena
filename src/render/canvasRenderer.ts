@@ -1,26 +1,140 @@
-import { ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS, getSocketAngleRad } from "../config.ts";
+import { ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS } from "../config.ts";
+import { computeActiveSynergies } from "../sim/synergies.ts";
 import type {
   ArenaToyEntity,
+  BiomassBloomEntity,
   CreatureBlueprint,
   CreatureEntity,
+  EdibleScrapEntity,
   MountedOrganState,
   OrganId,
   SimSnapshot,
 } from "../sim/types.ts";
 import type { ParticlePool } from "./particles.ts";
 
+export interface CameraState {
+  x: number;
+  y: number;
+  zoom: number; // world-to-screen scale factor (0.72..1.0 in open water)
+}
+
 export interface RenderOptions {
   width: number;
   height: number;
   timeSec: number;
   isTestDrive?: boolean;
-  cameraZoom?: number;
+  camera?: CameraState;
   shakeAmp?: number;
   showCallouts?: boolean;
+  aimWorld?: { x: number; y: number } | null;
 }
 
 /**
- * Stateless L2 Procedural Abyssal Canvas 2D Renderer.
+ * Computes the effective pixels-per-world-unit scale for a given viewport and camera.
+ */
+export function getEffectiveWorldScale(
+  width: number,
+  height: number,
+  arenaRadius: number,
+  isTestDrive: boolean,
+  camera?: CameraState
+): number {
+  if (isTestDrive) {
+    const worldSpan = arenaRadius * 2 + 70;
+    return (Math.min(width, height) / worldSpan) * (camera?.zoom ?? 1);
+  }
+  // Open-water dynamic follow-camera: crisp framing ~960px tall base sightline scaled by zoom (0.72..1.0)
+  const baseScale = Math.min(width, height) / 760;
+  return baseScale * (camera?.zoom ?? 0.9);
+}
+
+/**
+ * Converts canvas-local CSS pixels into world-space coordinates using the active camera.
+ */
+export function screenToWorld(
+  screenX: number,
+  screenY: number,
+  width: number,
+  height: number,
+  arenaRadius: number,
+  isTestDrive: boolean,
+  camera: CameraState
+): { x: number; y: number } {
+  const scale = getEffectiveWorldScale(width, height, arenaRadius, isTestDrive, camera);
+  const wx = (screenX - width * 0.5) / scale + camera.x;
+  const wy = (screenY - height * 0.5) / scale + camera.y;
+  return { x: wx, y: wy };
+}
+
+/**
+ * Smoothly updates the dynamic follow-camera:
+ * - Tracks the player creature (or centroid of living fighters if spectating)
+ * - Adds subtle ~70px look-ahead toward the mouse cursor
+ * - Dynamically adjusts zoom (0.72..1.0) based on creature boundingRadius & speed
+ */
+export function updateFollowCamera(
+  prev: CameraState,
+  snapshot: SimSnapshot,
+  aimWorld: { x: number; y: number } | null,
+  dt: number,
+  isTestDrive = false
+): CameraState {
+  if (isTestDrive) {
+    return { x: 0, y: 0, zoom: 1 };
+  }
+
+  const player = snapshot.creatures.find((c) => c.isPlayer && c.alive);
+  let targetX = prev.x;
+  let targetY = prev.y;
+  let targetZoom = 0.88;
+
+  if (player) {
+    let lookX = 0;
+    let lookY = 0;
+    if (aimWorld) {
+      const dx = aimWorld.x - player.x;
+      const dy = aimWorld.y - player.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 20) {
+        const pull = Math.min(72, dist * 0.22);
+        lookX = (dx / dist) * pull;
+        lookY = (dy / dist) * pull;
+      }
+    }
+    targetX = player.x + lookX;
+    targetY = player.y + lookY;
+
+    const speed = Math.hypot(player.vx, player.vy);
+    const sizePenalty = Math.max(0, (player.boundingRadius - 55) * 0.0018);
+    const speedPenalty = Math.min(0.11, (speed / SIM_CONFIG.maxSpeed) * 0.11);
+    targetZoom = Math.max(0.72, Math.min(1.0, 0.96 - sizePenalty - speedPenalty));
+  } else {
+    // Follow centroid of living fighters after KO
+    const alive = snapshot.creatures.filter((c) => c.alive && !c.isClone);
+    if (alive.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      for (const c of alive) {
+        sx += c.x;
+        sy += c.y;
+      }
+      targetX = sx / alive.length;
+      targetY = sy / alive.length;
+      targetZoom = 0.8;
+    }
+  }
+
+  const posLerp = 1 - Math.exp(-7.5 * dt);
+  const zoomLerp = 1 - Math.exp(-3.8 * dt);
+  return {
+    x: prev.x + (targetX - prev.x) * posLerp,
+    y: prev.y + (targetY - prev.y) * posLerp,
+    zoom: prev.zoom + (targetZoom - prev.zoom) * zoomLerp,
+  };
+}
+
+/**
+ * Stateless L2 Procedural Abyssal Hunter Open-Water Canvas 2D Renderer.
  * Strictly reads `SimSnapshot` and renders; never mutates simulation state.
  */
 export function renderArenaSnapshot(
@@ -35,45 +149,119 @@ export function renderArenaSnapshot(
     timeSec,
     isTestDrive = false,
     showCallouts = true,
+    aimWorld = null,
   } = opts;
+  const camera = opts.camera ?? { x: 0, y: 0, zoom: 1 };
 
   ctx.save();
-  ctx.fillStyle = "#071018";
+  ctx.fillStyle = "#060e16";
   ctx.fillRect(0, 0, width, height);
 
-  const worldSpan = snapshot.arenaRadius * 2 + (isTestDrive ? 70 : 120);
-  const scale = (Math.min(width, height) / worldSpan) * (opts.cameraZoom ?? 1);
+  // 0. Subtle screen-space parallax abyssal dust/current motes (makes open-water speed unmistakable!)
+  if (!isTestDrive) {
+    drawParallaxAbyssalMotes(ctx, width, height, camera, timeSec);
+  }
+
+  const scale = getEffectiveWorldScale(
+    width,
+    height,
+    snapshot.arenaRadius,
+    isTestDrive,
+    camera
+  );
 
   const shake = opts.shakeAmp ?? 0;
   const shakeX = shake > 0.25 ? Math.sin(timeSec * 92) * shake : 0;
   const shakeY = shake > 0.25 ? Math.cos(timeSec * 107) * shake : 0;
 
+  ctx.save();
   ctx.translate(width * 0.5 + shakeX, height * 0.5 + shakeY);
   ctx.scale(scale, scale);
+  ctx.translate(-camera.x, -camera.y);
 
-  // 1. Abyssal Basin & Caustic Depth Rings
+  // 1. Open-Water Abyssal Basin, Soft Abyssal Current Arcs & Coordinate Grid
   drawAbyssalStage(ctx, snapshot, timeSec, isTestDrive);
 
-  // 2. Physical Arena Toys (Bouncy Coral Pillars & Drifting Spore Mines)
+  // 2. Biomass Blooms (Regular Emerald + Golden Apex Bloom)
+  drawBiomassBlooms(ctx, snapshot.biomassBlooms, timeSec);
+
+  // 3. Edible Scrap (Drifting Severed Limbs)
+  drawEdibleScrap(ctx, snapshot.edibleScrap, timeSec);
+
+  // 4. Physical Arena Toys (Abyssal Reef Rocks & Drifting Spore Mines)
   drawArenaToys(ctx, snapshot.arenaToys, timeSec);
 
-  // 3. Active Elastic Harpoon Tethers (Creatures & Spore Mines!)
+  // 5. Active Elastic Harpoon Tethers
   drawTethers(ctx, snapshot, timeSec);
 
-  // 4. Creatures (Synergy Links + Organs + Soft-Body Membrane + Core + Status)
+  // 6. Glowing Whip-Arc Motion Smears (behind creatures)
+  particles.renderWhipTrails(ctx);
+
+  // 7. Branching Creatures (Stalks + Synergy Arcs + Organs + Soft-Body Membrane + Core)
   for (let i = 0; i < snapshot.creatures.length; i++) {
     const c = snapshot.creatures[i];
     if (!c.alive) continue;
     drawCreature(ctx, c, timeSec, isTestDrive);
   }
 
-  // 5. Projectiles (Acid Globs, Bomb Globs, Siege Slugs, & Harpoon Lances)
+  // 8. Projectiles (Acid Globs, Bomb Globs, Siege Slugs, Harpoons)
   drawProjectiles(ctx, snapshot, timeSec);
 
-  // 6. Object-Pooled Particles & Floating Combat Callouts
+  // 9. World-Space Aim Sightline & Reticle (MOUSE_AIM mode)
+  if (aimWorld) {
+    const player = snapshot.creatures.find((c) => c.isPlayer && c.alive);
+    if (player) {
+      drawAimReticle(ctx, player, aimWorld, timeSec);
+    }
+  }
+
+  // 10. Object-Pooled Particles & Floating Combat Callouts
   particles.render(ctx, showCallouts);
 
   ctx.restore();
+
+  // 11. Screen-Space Off-Screen Edge Chevrons (Enemies & Biomass Blooms)
+  if (!isTestDrive) {
+    drawOffscreenPointers(ctx, snapshot, width, height, camera, scale, timeSec);
+  }
+
+  ctx.restore();
+}
+
+function drawParallaxAbyssalMotes(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  camera: CameraState,
+  timeSec: number
+): void {
+  const layers = [
+    { parallax: 0.22, count: 32, size: 1.5, alpha: 0.22, color: "#7dd3fc" },
+    { parallax: 0.48, count: 24, size: 2.2, alpha: 0.3, color: "#38bdf8" },
+  ];
+  const pad = 40;
+  const spanX = width + pad * 2;
+  const spanY = height + pad * 2;
+
+  for (let l = 0; l < layers.length; l++) {
+    const layer = layers[l];
+    ctx.fillStyle = layer.color;
+    for (let i = 0; i < layer.count; i++) {
+      const seedX = ((i * 317 + l * 997) % 1000) / 1000;
+      const seedY = ((i * 613 + l * 431) % 1000) / 1000;
+      const driftX = Math.sin(timeSec * 0.4 + i) * 14;
+      const driftY = Math.cos(timeSec * 0.35 + i * 1.3) * 14;
+      const rawX = seedX * spanX - camera.x * layer.parallax + driftX;
+      const rawY = seedY * spanY - camera.y * layer.parallax + driftY;
+      const sx = (((rawX % spanX) + spanX) % spanX) - pad;
+      const sy = (((rawY % spanY) + spanY) % spanY) - pad;
+      ctx.globalAlpha = layer.alpha * (0.65 + 0.35 * Math.sin(timeSec * 2 + i));
+      ctx.beginPath();
+      ctx.arc(sx, sy, layer.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
 }
 
 function drawAbyssalStage(
@@ -83,99 +271,249 @@ function drawAbyssalStage(
   isTestDrive: boolean
 ): void {
   const arenaR = snapshot.arenaRadius;
-  const safeR = snapshot.safeRadius;
+  const currentR = snapshot.currentStartRadius;
 
-  if (!isTestDrive) {
-    const outerGrad = ctx.createRadialGradient(0, 0, safeR * 0.85, 0, 0, arenaR + 140);
-    outerGrad.addColorStop(0, "rgba(7, 16, 24, 0)");
-    outerGrad.addColorStop(0.22, "rgba(190, 18, 60, 0.18)");
-    outerGrad.addColorStop(0.65, "rgba(159, 18, 57, 0.36)");
-    outerGrad.addColorStop(1, "rgba(76, 5, 25, 0.68)");
-    ctx.fillStyle = outerGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, arenaR + 140, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const basinGrad = ctx.createRadialGradient(0, 0, 20, 0, 0, safeR);
-  basinGrad.addColorStop(0, "#0e2230");
-  basinGrad.addColorStop(0.62, "#091824");
-  basinGrad.addColorStop(1, "#07111a");
+  // Deep pelagic water basin
+  const basinGrad = ctx.createRadialGradient(0, 0, 30, 0, 0, arenaR + 120);
+  basinGrad.addColorStop(0, "#0e2536");
+  basinGrad.addColorStop(0.55, "#091926");
+  basinGrad.addColorStop(0.88, "#07131e");
+  basinGrad.addColorStop(1, "#040a11");
   ctx.fillStyle = basinGrad;
   ctx.beginPath();
-  ctx.arc(0, 0, safeR, 0, Math.PI * 2);
+  ctx.arc(0, 0, arenaR + 120, 0, Math.PI * 2);
   ctx.fill();
 
+  // Subtle pelagic coordinate grid so movement & chasing read crisply
   ctx.save();
   ctx.beginPath();
-  ctx.arc(0, 0, safeR, 0, Math.PI * 2);
+  ctx.arc(0, 0, arenaR, 0, Math.PI * 2);
   ctx.clip();
 
-  for (let i = 1; i <= 4; i++) {
-    const ringR = (safeR * i) / 4.2 + Math.sin(timeSec * 0.9 + i) * 6;
-    ctx.strokeStyle = `rgba(56, 189, 248, ${0.06 - i * 0.008})`;
-    ctx.lineWidth = 1.4;
-    ctx.setLineDash([14, 18]);
+  const gridStep = isTestDrive ? 100 : 180;
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.055)";
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  for (let g = -arenaR; g <= arenaR; g += gridStep) {
+    ctx.moveTo(g, -arenaR);
+    ctx.lineTo(g, arenaR);
+    ctx.moveTo(-arenaR, g);
+    ctx.lineTo(arenaR, g);
+  }
+  ctx.stroke();
+
+  // Concentric depth sonar rings
+  const ringCount = isTestDrive ? 3 : 5;
+  for (let i = 1; i <= ringCount; i++) {
+    const ringR = (currentR * i) / (ringCount + 0.3);
+    ctx.strokeStyle = `rgba(56, 189, 248, ${(0.075 - i * 0.008).toFixed(3)})`;
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([16, 22]);
     ctx.lineDashOffset = (i % 2 === 0 ? 1 : -1) * timeSec * 14;
     ctx.beginPath();
-    ctx.arc(0, 0, Math.max(12, ringR), 0, Math.PI * 2);
+    ctx.arc(0, 0, Math.max(16, ringR), 0, Math.PI * 2);
     ctx.stroke();
   }
   ctx.setLineDash([]);
 
-  ctx.strokeStyle = "rgba(148, 163, 184, 0.07)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  ctx.moveTo(-arenaR, 0);
-  ctx.lineTo(arenaR, 0);
-  ctx.moveTo(0, -arenaR);
-  ctx.lineTo(0, arenaR);
-  ctx.stroke();
-
-  for (let m = 0; m < 28; m++) {
-    const baseAngle = m * 2.39996 + timeSec * (0.025 + (m % 3) * 0.012);
-    const dist = ((m * 97) % Math.max(40, Math.floor(safeR - 20))) + 18;
-    const mx = Math.cos(baseAngle) * dist;
-    const my = Math.sin(baseAngle) * dist;
-    const pulse = 0.14 + 0.1 * Math.sin(timeSec * 2 + m);
-    ctx.fillStyle = `rgba(125, 211, 252, ${pulse.toFixed(3)})`;
+  // Center Apex Bloom landmark medallion at (0, 0)
+  if (!isTestDrive) {
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.14)";
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.arc(mx, my, 1.8 + (m % 3) * 0.8, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.arc(0, 0, 52, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.09)";
+    ctx.beginPath();
+    ctx.moveTo(-22, 0);
+    ctx.lineTo(22, 0);
+    ctx.moveTo(0, -22);
+    ctx.lineTo(0, 22);
+    ctx.stroke();
   }
   ctx.restore();
 
-  const pulse = 0.5 + 0.5 * Math.sin(timeSec * 5.2);
   if (isTestDrive) {
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.35)";
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.38)";
     ctx.lineWidth = 2.5;
     ctx.setLineDash([8, 8]);
     ctx.beginPath();
-    ctx.arc(0, 0, safeR, 0, Math.PI * 2);
+    ctx.arc(0, 0, arenaR - 12, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
-  } else {
-    ctx.strokeStyle = `rgba(244, 63, 94, ${(0.24 + pulse * 0.2).toFixed(3)})`;
-    ctx.lineWidth = 15;
-    ctx.beginPath();
-    ctx.arc(0, 0, safeR + 4, 0, Math.PI * 2);
-    ctx.stroke();
+    return;
+  }
 
-    ctx.strokeStyle = `rgba(251, 113, 133, ${(0.75 + pulse * 0.25).toFixed(3)})`;
-    ctx.lineWidth = 3.5;
-    ctx.beginPath();
-    ctx.arc(0, 0, safeR, 0, Math.PI * 2);
-    ctx.stroke();
+  // Soft Inward Abyssal Current band (between currentR = 1040 and arenaR = 1150) — NO lethal lava!
+  const currentBand = ctx.createRadialGradient(0, 0, currentR - 15, 0, 0, arenaR + 40);
+  currentBand.addColorStop(0, "rgba(20, 184, 166, 0)");
+  currentBand.addColorStop(0.55, "rgba(20, 184, 166, 0.12)");
+  currentBand.addColorStop(1, "rgba(13, 148, 136, 0.28)");
+  ctx.fillStyle = currentBand;
+  ctx.beginPath();
+  ctx.arc(0, 0, arenaR + 40, 0, Math.PI * 2);
+  ctx.fill();
 
-    if (safeR < SIM_CONFIG.safeRadiusStart - 4) {
-      ctx.strokeStyle = "rgba(244, 63, 94, 0.22)";
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([10, 14]);
-      ctx.beginPath();
-      ctx.arc(0, 0, SIM_CONFIG.safeRadiusStart, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
+  // Flowing teal current stream arcs sweeping gently around the outer basin
+  ctx.save();
+  ctx.lineCap = "round";
+  for (let band = 0; band < 3; band++) {
+    const r = currentR + 18 + band * 34;
+    const speed = (band % 2 === 0 ? 1 : -1) * (0.09 + band * 0.03);
+    ctx.strokeStyle = `rgba(45, 212, 191, ${(0.22 + band * 0.08).toFixed(2)})`;
+    ctx.lineWidth = 2.4 + band * 0.6;
+    ctx.setLineDash([42, 68]);
+    ctx.lineDashOffset = -timeSec * speed * r;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  // Subtle inward-pointing current chevron markers around the perimeter
+  const markerCount = 24;
+  ctx.strokeStyle = "rgba(94, 234, 212, 0.34)";
+  ctx.lineWidth = 2.2;
+  const waveShift = ((timeSec * 18) % 24);
+  for (let m = 0; m < markerCount; m++) {
+    const ang = (m / markerCount) * Math.PI * 2;
+    const mr = currentR + 54 - waveShift;
+    const cx = Math.cos(ang) * mr;
+    const cy = Math.sin(ang) * mr;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(ang + Math.PI); // Point inward
+    ctx.beginPath();
+    ctx.moveTo(-7, -7);
+    ctx.lineTo(4, 0);
+    ctx.lineTo(-7, 7);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawBiomassBlooms(
+  ctx: CanvasRenderingContext2D,
+  blooms: readonly BiomassBloomEntity[],
+  timeSec: number
+): void {
+  for (let i = 0; i < blooms.length; i++) {
+    const b = blooms[i];
+    const pulse = 1 + Math.sin(timeSec * 5.2 + b.pulsePhase) * 0.1;
+    const r = b.radius * pulse;
+    const primary = b.isApex ? "#fbbf24" : "#34d399";
+    const coreCol = b.isApex ? "#fef9c3" : "#d1fae5";
+
+    ctx.save();
+    ctx.translate(b.x, b.y);
+
+    // Radiant water glow
+    const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, r * 2.4);
+    halo.addColorStop(0, hexToRgba(primary, b.isApex ? 0.55 : 0.4));
+    halo.addColorStop(1, hexToRgba(primary, 0));
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 2.4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotating outer pollen ring
+    ctx.save();
+    ctx.rotate(timeSec * (b.isApex ? 1.2 : 0.7) + b.pulsePhase);
+    ctx.strokeStyle = hexToRgba(primary, 0.65);
+    ctx.lineWidth = 2;
+    ctx.setLineDash([8, 8]);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 1.32, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Blooming organic petals
+    const petals = b.isApex ? 8 : 6;
+    ctx.fillStyle = hexToRgba(primary, 0.78);
+    ctx.strokeStyle = coreCol;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    for (let p = 0; p <= petals * 4; p++) {
+      const th = (p / (petals * 4)) * Math.PI * 2;
+      const rad = r * (0.72 + Math.abs(Math.sin(th * (petals / 2))) * 0.36);
+      const px = Math.cos(th) * rad;
+      const py = Math.sin(th) * rad;
+      if (p === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
     }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Luminous nutrient nucleus
+    ctx.fillStyle = coreCol;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Compact label for Apex Bloom
+    if (b.isApex) {
+      ctx.font = '800 11px "Outfit", system-ui, sans-serif';
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#fef08a";
+      ctx.fillText("APEX BLOOM", 0, -r - 14);
+    }
+
+    ctx.restore();
+  }
+}
+
+function drawEdibleScrap(
+  ctx: CanvasRenderingContext2D,
+  scraps: readonly EdibleScrapEntity[],
+  timeSec: number
+): void {
+  for (let i = 0; i < scraps.length; i++) {
+    const s = scraps[i];
+    const fade = Math.min(1, s.ticksRemaining / 90);
+    const pulse = 1 + Math.sin(timeSec * 8 + s.id) * 0.1;
+
+    ctx.save();
+    ctx.globalAlpha = fade;
+    ctx.translate(s.x, s.y);
+
+    // Emerald edible beacon halo
+    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, s.radius * 2.1 * pulse);
+    glow.addColorStop(0, "rgba(52, 211, 153, 0.45)");
+    glow.addColorStop(1, "rgba(52, 211, 153, 0)");
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, s.radius * 2.1 * pulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.rotate(s.angle);
+    // Tumbling severed bio-chunk polygon
+    ctx.fillStyle = s.color;
+    ctx.strokeStyle = "#d1fae5";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(s.radius * 0.95, 0);
+    ctx.lineTo(s.radius * 0.25, -s.radius * 0.78);
+    ctx.lineTo(-s.radius * 0.8, -s.radius * 0.42);
+    ctx.lineTo(-s.radius * 0.65, s.radius * 0.62);
+    ctx.lineTo(s.radius * 0.35, s.radius * 0.72);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Small "+" heal cross glint
+    ctx.strokeStyle = "#ecfdf5";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-3, 0);
+    ctx.lineTo(3, 0);
+    ctx.moveTo(0, -3);
+    ctx.lineTo(0, 3);
+    ctx.stroke();
+
+    ctx.restore();
   }
 }
 
@@ -189,54 +527,55 @@ function drawArenaToys(
     ctx.save();
     ctx.translate(toy.x, toy.y);
 
-    if (toy.kind === "CORAL_PILLAR") {
-      // Static high-restitution Bouncy Coral Pillar (e = 1.25)
+    if (toy.kind === "REEF_ROCK") {
+      // Static Abyssal Reef Rock (craggy layered solid cover, gentle bounce e = 0.7)
       const flash = toy.flashTicks > 0;
-      const scale = flash ? 1.12 : 1 + Math.sin(timeSec * 3.5 + toy.pulsePhase) * 0.03;
-      const r = toy.radius * scale;
+      const r = toy.radius;
 
-      // Ambient magenta bumper aura
-      const aura = ctx.createRadialGradient(0, 0, r * 0.5, 0, 0, r * 1.65);
-      aura.addColorStop(0, "rgba(244, 114, 182, 0.28)");
-      aura.addColorStop(1, "rgba(244, 114, 182, 0)");
-      ctx.fillStyle = aura;
+      // Deep seabed shadow
+      const shadow = ctx.createRadialGradient(0, 0, r * 0.65, 0, 0, r * 1.45);
+      shadow.addColorStop(0, "rgba(2, 6, 12, 0.65)");
+      shadow.addColorStop(1, "rgba(2, 6, 12, 0)");
+      ctx.fillStyle = shadow;
       ctx.beginPath();
-      ctx.arc(0, 0, r * 1.65, 0, Math.PI * 2);
+      ctx.arc(0, 0, r * 1.45, 0, Math.PI * 2);
       ctx.fill();
 
-      // Coral scalloped perimeter petals
+      // Craggy basalt silhouette
       ctx.beginPath();
-      const petals = 10;
-      for (let p = 0; p <= petals * 4; p++) {
-        const theta = (p / (petals * 4)) * Math.PI * 2;
-        const rad = r * (0.94 + Math.sin(theta * petals) * 0.09);
-        const px = Math.cos(theta) * rad;
-        const py = Math.sin(theta) * rad;
-        if (p === 0) ctx.moveTo(px, py);
+      const verts = 14;
+      for (let v = 0; v <= verts; v++) {
+        const theta = (v / verts) * Math.PI * 2;
+        const crag = 0.91 + Math.sin(theta * 5 + toy.id) * 0.06 + Math.cos(theta * 3 - toy.id) * 0.04;
+        const px = Math.cos(theta) * r * crag;
+        const py = Math.sin(theta) * r * crag;
+        if (v === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       }
       ctx.closePath();
 
-      const grad = ctx.createRadialGradient(-4, -4, 3, 0, 0, r);
-      grad.addColorStop(0, flash ? "#ffffff" : "#fbcfe8");
-      grad.addColorStop(0.55, "#ec4899");
-      grad.addColorStop(1, "#831843");
-      ctx.fillStyle = grad;
+      const rockGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, 6, 0, 0, r);
+      rockGrad.addColorStop(0, flash ? "#94a3b8" : "#334155");
+      rockGrad.addColorStop(0.6, "#1e293b");
+      rockGrad.addColorStop(1, "#0f172a");
+      ctx.fillStyle = rockGrad;
       ctx.fill();
-      ctx.strokeStyle = flash ? "#ffffff" : "#f9a8d4";
+      ctx.strokeStyle = flash ? "#e2e8f0" : "#475569";
       ctx.lineWidth = 2.6;
       ctx.stroke();
 
-      // Inner pinball ring
-      ctx.strokeStyle = "rgba(255,255,255,0.55)";
-      ctx.lineWidth = 1.8;
+      // Inner rocky ridge & subtle bioluminescent algae veins
+      ctx.strokeStyle = "rgba(45, 212, 191, 0.26)";
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(0, 0, r * 0.52, 0, Math.PI * 2);
+      ctx.arc(-4, -4, r * 0.56, 0.4, 2.5);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(6, 5, r * 0.36, 3.2, 5.4);
       ctx.stroke();
     } else {
       // Drifting Explosive Spore Mine
       if (toy.disabledTicks > 0) {
-        // Subtle regenerating ghost indicator
         const progress = 1 - toy.disabledTicks / SIM_CONFIG.sporeMineRespawnTicks;
         ctx.strokeStyle = "rgba(251, 146, 60, 0.35)";
         ctx.lineWidth = 2;
@@ -248,7 +587,6 @@ function drawArenaToys(
         const pulse = 1 + Math.sin(timeSec * 8 + toy.pulsePhase) * 0.08;
         const r = toy.radius * pulse;
 
-        // Hazard glow
         const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, r * 1.75);
         glow.addColorStop(0, "rgba(251, 146, 60, 0.35)");
         glow.addColorStop(1, "rgba(251, 146, 60, 0)");
@@ -257,7 +595,6 @@ function drawArenaToys(
         ctx.arc(0, 0, r * 1.75, 0, Math.PI * 2);
         ctx.fill();
 
-        // 8 radial mine trigger studs
         ctx.strokeStyle = "#fdba74";
         ctx.lineWidth = 2.6;
         for (let s = 0; s < 8; s++) {
@@ -310,7 +647,7 @@ function drawTethers(
       by = tgt.y;
     }
 
-    const org = src.organs.find((o) => o.mount.socket === t.sourceSocket);
+    const org = src.organs.find((o) => !o.severed && o.node.nodeId === t.sourceNodeId);
     const ax = org ? org.worldX : src.x;
     const ay = org ? org.worldY : src.y;
 
@@ -320,7 +657,7 @@ function drawTethers(
 
     ctx.save();
     ctx.strokeStyle = strokeColor;
-    ctx.globalAlpha = 0.3;
+    ctx.globalAlpha = 0.28;
     ctx.lineWidth = 10;
     ctx.lineCap = "round";
     ctx.beginPath();
@@ -362,7 +699,24 @@ function drawCreature(
 ): void {
   ctx.save();
 
-  // 0. Gravity Stomach active swirl aura while boosting
+  // 0a. Supercharge / Apex Surge Overdrive Aura
+  if (creature.apexSurgeTicks > 0 || creature.superchargeTicks > 0) {
+    const isApex = creature.apexSurgeTicks > 0;
+    const pulse = 1 + Math.sin(timeSec * 12) * 0.06;
+    ctx.save();
+    ctx.translate(creature.x, creature.y);
+    ctx.strokeStyle = isApex ? "rgba(251, 191, 36, 0.72)" : "rgba(52, 211, 153, 0.62)";
+    ctx.lineWidth = isApex ? 4 : 3;
+    ctx.setLineDash([12, 8]);
+    ctx.rotate(timeSec * 2.2);
+    ctx.beginPath();
+    ctx.arc(0, 0, (creature.boundingRadius + 8) * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // 0b. Gravity Stomach active swirl aura while boosting
   if (creature.lastBoost && creature.mutations.includes("GRAVITY_STOMACH")) {
     ctx.save();
     ctx.translate(creature.x, creature.y);
@@ -377,17 +731,55 @@ function drawCreature(
     ctx.restore();
   }
 
-  // 1. Live Glowing Adjacency Synergy Links between neighboring organs
+  // 1a. Organic Connective Stalks linking parent -> child branching nodes
+  const organByNodeId = new Map<string, MountedOrganState>();
+  for (let i = 0; i < creature.organs.length; i++) {
+    organByNodeId.set(creature.organs[i].node.nodeId, creature.organs[i]);
+  }
+
+  ctx.save();
+  ctx.lineCap = "round";
+  for (let i = 0; i < creature.organs.length; i++) {
+    const org = creature.organs[i];
+    if (org.severed) continue;
+    let px = creature.x;
+    let py = creature.y;
+    if (org.node.parentId !== "CORE") {
+      const parent = organByNodeId.get(org.node.parentId);
+      if (parent && !parent.severed) {
+        px = parent.worldX;
+        py = parent.worldY;
+      }
+    }
+    ctx.strokeStyle = hexToRgba(creature.color, 0.42);
+    ctx.lineWidth = org.node.depth === 1 ? 9.5 : org.node.depth === 2 ? 7 : 5.2;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(org.worldX, org.worldY);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#0b1926";
+    ctx.lineWidth = org.node.depth === 1 ? 5.2 : 3.5;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(org.worldX, org.worldY);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // 1b. Live Glowing Proximity/Graph Synergy Links between active organs
   for (let i = 0; i < creature.activeSynergies.length; i++) {
     const syn = creature.activeSynergies[i];
-    const orgA = creature.organs.find((o) => o.mount.socket === syn.socketA);
-    const orgB = creature.organs.find((o) => o.mount.socket === syn.socketB);
-    if (!orgA || !orgB || orgA.disabledTicks > 0 || orgB.disabledTicks > 0) continue;
+    const orgA = organByNodeId.get(syn.nodeIdA);
+    const orgB = organByNodeId.get(syn.nodeIdB);
+    if (!orgA || !orgB || orgA.severed || orgB.severed || orgA.disabledTicks > 0 || orgB.disabledTicks > 0) {
+      continue;
+    }
     const spec = SYNERGY_SPECS[syn.id];
     ctx.save();
     ctx.strokeStyle = spec.color;
     ctx.globalAlpha = 0.55 + Math.sin(timeSec * 7 + i) * 0.2;
-    ctx.lineWidth = 3.2;
+    ctx.lineWidth = 3.0;
     ctx.beginPath();
     ctx.moveTo(orgA.worldX, orgA.worldY);
     ctx.lineTo(orgB.worldX, orgB.worldY);
@@ -395,19 +787,18 @@ function drawCreature(
     ctx.restore();
   }
 
-  // 2. Mounted Organs
+  // 2. Mounted Organs (rendered in depth order 3 -> 2 -> 1 or 1 -> 2 -> 3 so tips sit cleanly above bases)
   for (let i = 0; i < creature.organs.length; i++) {
-    drawMountedOrgan(ctx, creature, creature.organs[i], timeSec);
+    drawMountedOrgan(ctx, creature, creature.organs[i], i, timeSec);
   }
 
-  // 3. Soft-body wobbling cell membrane around core
+  // 3. Soft-body wobbling cell membrane around Core
   const r = creature.coreRadius;
   const lobes = 28;
   ctx.save();
   ctx.translate(creature.x, creature.y);
   ctx.rotate(creature.angle);
 
-  // Distinct High-Contrast Player Aura vs Bot Aura
   const auraRadius = creature.isPlayer ? r * 1.9 : r * 1.55;
   const auraGrad = ctx.createRadialGradient(0, 0, r * 0.4, 0, 0, auraRadius);
   auraGrad.addColorStop(0, hexToRgba(creature.color, creature.isPlayer ? 0.34 : 0.22));
@@ -449,14 +840,13 @@ function drawCreature(
   ctx.strokeStyle =
     creature.hitFlashTicks > 0
       ? "#ffffff"
-      : creature.inCorrosiveRim
-      ? "#fb7185"
+      : creature.apexSurgeTicks > 0
+      ? "#fbbf24"
       : creature.color;
   ctx.lineWidth = creature.isPlayer ? 3.4 : 2.3;
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Crisp inner white identity ring exclusively for Player creature!
   if (creature.isPlayer) {
     ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
     ctx.lineWidth = 1.6;
@@ -486,7 +876,7 @@ function drawCreature(
     ctx.fill();
   }
 
-  // Bright forward heading chevron + subtle aim sightline for Player
+  // Bright forward heading chevron for Player
   if (creature.isPlayer) {
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 2.2;
@@ -496,35 +886,27 @@ function drawCreature(
     ctx.lineTo(r * 0.92, 0);
     ctx.lineTo(r * 0.7, 5);
     ctx.stroke();
-
-    if (Math.abs(creature.angularVelocity) < 5.5) {
-      ctx.save();
-      ctx.strokeStyle = "rgba(103, 232, 249, 0.32)";
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([5, 6]);
-      ctx.beginPath();
-      ctx.moveTo(r + 16, 0);
-      ctx.lineTo(r + 125, 0);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.restore();
-    }
   }
 
   ctx.restore();
 
-  // 4. Compact overhead HP bar matched to creature's exact palette
+  // 4. Compact overhead HP bar (positioned cleanly above core)
   if (!isTestDrive && !creature.isClone) {
     const hpFrac = Math.max(0, Math.min(1, creature.hp / creature.maxHp));
-    const barW = 56;
+    const barW = 58;
     const barH = 5.5;
     const bx = creature.x - barW * 0.5;
-    const by = creature.y - creature.coreRadius - 27;
+    const by = creature.y - creature.coreRadius - 28;
 
     ctx.fillStyle = "rgba(4, 10, 16, 0.85)";
     ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
 
-    ctx.fillStyle = creature.inCorrosiveRim ? "#f43f5e" : creature.color;
+    ctx.fillStyle =
+      creature.apexSurgeTicks > 0
+        ? "#fbbf24"
+        : creature.superchargeTicks > 0
+        ? "#34d399"
+        : creature.color;
     ctx.fillRect(bx, by, barW * hpFrac, barH);
   }
 
@@ -535,9 +917,24 @@ function drawMountedOrgan(
   ctx: CanvasRenderingContext2D,
   creature: CreatureEntity,
   organ: MountedOrganState,
+  index: number,
   timeSec: number
 ): void {
-  const spec = ORGAN_SPECS[organ.mount.organId];
+  // Severed limb: render a subtle dark-crimson socket scar ONLY on depth-1 stumps attached to live core
+  if (organ.severed) {
+    if (organ.node.parentId === "CORE") {
+      ctx.save();
+      ctx.translate(organ.worldX, organ.worldY);
+      ctx.fillStyle = "rgba(159, 18, 57, 0.42)";
+      ctx.beginPath();
+      ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    return;
+  }
+
+  const spec = ORGAN_SPECS[organ.node.organId];
   const isFlashing = organ.flashTicks > 0;
   const isDisabled = organ.disabledTicks > 0;
 
@@ -564,7 +961,7 @@ function drawMountedOrgan(
 
   const r = organ.radius;
 
-  switch (organ.mount.organId) {
+  switch (organ.node.organId) {
     case "JET_FLAGELLA": {
       const thrustActive =
         Math.abs(creature.lastThrottle) > 0.08 || creature.lastBoost || isFlashing;
@@ -580,8 +977,7 @@ function drawMountedOrgan(
         for (let s = 1; s <= 6; s++) {
           const sx = 2 + s * 4.5;
           const sy =
-            offsetY +
-            Math.sin(timeSec * freq - s * 0.9 + organ.mount.socket) * amp * (s / 6);
+            offsetY + Math.sin(timeSec * freq - s * 0.9 + index) * amp * (s / 6);
           ctx.lineTo(sx, sy);
         }
         ctx.stroke();
@@ -602,7 +998,6 @@ function drawMountedOrgan(
     }
 
     case "BONE_SPIKE": {
-      // Superheated Lance plasma halo!
       if (organ.superheated) {
         const glow = ctx.createRadialGradient(10, 0, 2, 10, 0, 24);
         glow.addColorStop(0, "rgba(125, 211, 252, 0.85)");
@@ -645,7 +1040,7 @@ function drawMountedOrgan(
     }
 
     case "BUMPER_SAC": {
-      const squash = isFlashing ? 1.2 : 1 + Math.sin(timeSec * 6 + organ.mount.socket) * 0.05;
+      const squash = isFlashing ? 1.2 : 1 + Math.sin(timeSec * 6 + index) * 0.05;
       const ready = organ.cooldownTicks === 0;
       const grad = ctx.createRadialGradient(2, -2, 2, 0, 0, r * squash);
       grad.addColorStop(0, isFlashing ? "#ffffff" : "#fde68a");
@@ -713,7 +1108,7 @@ function drawMountedOrgan(
 
     case "GRINDER_MAW": {
       const chomp =
-        Math.abs(Math.sin(timeSec * (isFlashing ? 34 : 14) + organ.mount.socket)) * 0.34;
+        Math.abs(Math.sin(timeSec * (isFlashing ? 34 : 14) + index)) * 0.34;
       ctx.fillStyle = "#881337";
       ctx.strokeStyle = "#fb7185";
       ctx.lineWidth = 1.8;
@@ -741,7 +1136,7 @@ function drawMountedOrgan(
     }
 
     case "VOLATILE_BLISTER": {
-      const pulse = 1 + Math.sin(timeSec * 9 + organ.mount.socket) * 0.1;
+      const pulse = 1 + Math.sin(timeSec * 9 + index) * 0.1;
       const grad = ctx.createRadialGradient(2, 0, 2, 1, 0, r * pulse);
       grad.addColorStop(0, "#fef08a");
       grad.addColorStop(0.45, "#ef4444");
@@ -787,6 +1182,17 @@ function drawMountedOrgan(
     }
   }
 
+  // Limb HP integrity arc when damaged (< 75% HP) so breakable limbs are readable mid-fight!
+  const hpFrac = organ.maxHp > 0 ? organ.hp / organ.maxHp : 1;
+  if (hpFrac < 0.75) {
+    ctx.rotate(-organ.worldAngle); // keep ring upright
+    ctx.strokeStyle = hpFrac < 0.32 ? "#fb7185" : "#fbbf24";
+    ctx.lineWidth = 2.1;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 3.5, -Math.PI / 2, -Math.PI / 2 + hpFrac * Math.PI * 2);
+    ctx.stroke();
+  }
+
   ctx.restore();
 }
 
@@ -802,7 +1208,9 @@ function drawProjectiles(
     if (p.kind === "HARPOON") {
       const owner = snapshot.creatures.find((c) => c.id === p.ownerCreatureId);
       if (owner && owner.alive) {
-        const org = owner.organs.find((o) => o.mount.socket === p.sourceSocket);
+        const org = owner.organs.find(
+          (o) => !o.severed && o.node.nodeId === p.sourceNodeId
+        );
         const ox = org ? org.worldX : owner.x;
         const oy = org ? org.worldY : owner.y;
         ctx.save();
@@ -832,7 +1240,6 @@ function drawProjectiles(
       ctx.stroke();
       ctx.restore();
     } else if (p.kind === "BOMB_GLOB") {
-      // Glowing explosive Bomb Lobber orb!
       const pulse = 1 + Math.sin(timeSec * 26 + p.id) * 0.16;
       ctx.save();
       ctx.translate(p.x, p.y);
@@ -851,7 +1258,6 @@ function drawProjectiles(
       ctx.fill();
       ctx.restore();
     } else if (p.kind === "SIEGE_SLUG") {
-      // Heavy piercing Siege Mortar bolt!
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(angle);
@@ -885,8 +1291,151 @@ function drawProjectiles(
   }
 }
 
+function drawAimReticle(
+  ctx: CanvasRenderingContext2D,
+  player: CreatureEntity,
+  aimWorld: { x: number; y: number },
+  timeSec: number
+): void {
+  const dx = aimWorld.x - player.x;
+  const dy = aimWorld.y - player.y;
+  const dist = Math.hypot(dx, dy);
+
+  ctx.save();
+  // Subtle dashed sightline from player toward mouse world position
+  if (dist > player.coreRadius + 24) {
+    const ux = dx / dist;
+    const uy = dy / dist;
+    ctx.strokeStyle = "rgba(103, 232, 249, 0.24)";
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([6, 8]);
+    ctx.beginPath();
+    ctx.moveTo(player.x + ux * (player.coreRadius + 16), player.y + uy * (player.coreRadius + 16));
+    ctx.lineTo(aimWorld.x - ux * 16, aimWorld.y - uy * 16);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Crisp world-space reticle ring + crosshairs
+  ctx.translate(aimWorld.x, aimWorld.y);
+  const pulse = 1 + Math.sin(timeSec * 6) * 0.06;
+  ctx.strokeStyle = "rgba(103, 232, 249, 0.85)";
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.arc(0, 0, 11 * pulse, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(-16, 0);
+  ctx.lineTo(-7, 0);
+  ctx.moveTo(7, 0);
+  ctx.lineTo(16, 0);
+  ctx.moveTo(0, -16);
+  ctx.lineTo(0, -7);
+  ctx.moveTo(0, 7);
+  ctx.lineTo(0, 16);
+  ctx.stroke();
+
+  ctx.fillStyle = "#e0f2fe";
+  ctx.beginPath();
+  ctx.arc(0, 0, 2.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawOffscreenPointers(
+  ctx: CanvasRenderingContext2D,
+  snapshot: SimSnapshot,
+  width: number,
+  height: number,
+  camera: CameraState,
+  scale: number,
+  timeSec: number
+): void {
+  const margin = 30;
+  const halfW = width * 0.5 - margin;
+  const halfH = height * 0.5 - margin;
+
+  const drawChevron = (
+    wx: number,
+    wy: number,
+    color: string,
+    isBloom: boolean,
+    isApex: boolean
+  ) => {
+    const sx = (wx - camera.x) * scale + width * 0.5;
+    const sy = (wy - camera.y) * scale + height * 0.5;
+    if (sx >= 18 && sx <= width - 18 && sy >= 18 && sy <= height - 18) {
+      return; // On screen!
+    }
+
+    const dx = sx - width * 0.5;
+    const dy = sy - height * 0.5;
+    const ang = Math.atan2(dy, dx);
+    const tx = dx !== 0 ? halfW / Math.abs(dx) : Infinity;
+    const ty = dy !== 0 ? halfH / Math.abs(dy) : Infinity;
+    const t = Math.min(tx, ty);
+    const px = width * 0.5 + dx * t;
+    const py = height * 0.5 + dy * t;
+    const worldDist = Math.round(Math.hypot(wx - camera.x, wy - camera.y) / 10);
+
+    ctx.save();
+    ctx.translate(px, py);
+    const pulse = isApex ? 1 + Math.sin(timeSec * 8) * 0.14 : 1;
+    ctx.scale(pulse, pulse);
+
+    // Arrowhead chevron pointing toward off-screen target
+    ctx.save();
+    ctx.rotate(ang);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = "#040a10";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (isBloom) {
+      ctx.moveTo(12, 0);
+      ctx.lineTo(0, -8);
+      ctx.lineTo(-9, 0);
+      ctx.lineTo(0, 8);
+      ctx.closePath();
+    } else {
+      ctx.moveTo(13, 0);
+      ctx.lineTo(-9, -8.5);
+      ctx.lineTo(-4, 0);
+      ctx.lineTo(-9, 8.5);
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    // Compact distance badge tucked slightly inward
+    const labelX = -Math.cos(ang) * 20;
+    const labelY = -Math.sin(ang) * 20;
+    ctx.font = '700 10px "JetBrains Mono", monospace';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(4, 10, 16, 0.75)";
+    ctx.fillText(`${worldDist}m`, labelX + 1, labelY + 1);
+    ctx.fillStyle = color;
+    ctx.fillText(isApex ? "APEX" : `${worldDist}m`, labelX, labelY);
+    ctx.restore();
+  };
+
+  for (let i = 0; i < snapshot.creatures.length; i++) {
+    const c = snapshot.creatures[i];
+    if (!c.alive || c.isPlayer || c.isClone) continue;
+    drawChevron(c.x, c.y, c.color, false, false);
+  }
+
+  for (let i = 0; i < snapshot.biomassBlooms.length; i++) {
+    const b = snapshot.biomassBlooms[i];
+    drawChevron(b.x, b.y, b.isApex ? "#fbbf24" : "#34d399", true, b.isApex);
+  }
+}
+
 /**
- * Renders a standalone animated silhouette of any CreatureBlueprint (used for Opponent Scouting in the Lab).
+ * Renders a standalone animated silhouette of any freeform branching CreatureBlueprint
+ * (used for Opponent Scouting in the Lab & Mode Select cards).
  */
 export function renderBlueprintPreviewCanvas(
   ctx: CanvasRenderingContext2D,
@@ -898,26 +1447,30 @@ export function renderBlueprintPreviewCanvas(
   ctx.save();
   ctx.clearRect(0, 0, width, height);
 
-  const fakeOrgans: MountedOrganState[] = blueprint.organs.map((mount) => {
-    const spec = ORGAN_SPECS[mount.organId];
-    const sa = getSocketAngleRad(mount.socket);
-    const lx = Math.cos(sa) * spec.socketDistance;
-    const ly = Math.sin(sa) * spec.socketDistance;
+  let maxReach: number = SIM_CONFIG.coreRadius;
+  const fakeOrgans: MountedOrganState[] = blueprint.organs.map((node) => {
+    const spec = ORGAN_SPECS[node.organId];
+    const reach = Math.hypot(node.localX, node.localY) + spec.radius + 10;
+    if (reach > maxReach) maxReach = reach;
     return {
-      mount,
-      localX: lx,
-      localY: ly,
-      worldX: lx,
-      worldY: ly,
-      worldAngle: sa + mount.mountAngleOffsetRad,
+      node: { ...node },
+      localX: node.localX,
+      localY: node.localY,
+      worldX: node.localX,
+      worldY: node.localY,
+      worldAngle: node.mountAngleRad,
       radius: spec.radius,
       mass: spec.mass,
       restitution: spec.restitution,
+      hp: spec.limbMaxHp,
+      maxHp: spec.limbMaxHp,
+      severed: false,
       cooldownTicks: 0,
       disabledTicks: 0,
       flashTicks: 0,
       synergyCooldownTicks: 0,
       superheated: false,
+      tipSpeed: 0,
     };
   });
 
@@ -940,6 +1493,7 @@ export function renderBlueprintPreviewCanvas(
     forceY: 0,
     torque: 0,
     coreRadius: SIM_CONFIG.coreRadius,
+    boundingRadius: maxReach,
     coreRestitution: SIM_CONFIG.coreRestitution,
     totalMass: SIM_CONFIG.coreMass,
     invMass: 1 / SIM_CONFIG.coreMass,
@@ -949,21 +1503,24 @@ export function renderBlueprintPreviewCanvas(
     maxHp: SIM_CONFIG.coreMaxHp,
     organs: fakeOrgans,
     mutations: blueprint.mutations ?? [],
-    activeSynergies: [],
+    activeSynergies: computeActiveSynergies(blueprint.organs),
     chainReactionCooldownTicks: 0,
     mitosisCooldownTicks: 0,
     vampirismSurgeTicks: 0,
+    superchargeTicks: 0,
+    apexSurgeTicks: 0,
     recentBlastHitTicks: 0,
     hitFlashTicks: 0,
     wobblePhase: timeSec * 3,
     wobbleAmp: 0.045,
     alive: true,
-    inCorrosiveRim: false,
+    inAbyssalCurrent: false,
     lastThrottle: 0.5,
     lastBoost: false,
   };
 
-  const scale = Math.min(width, height) / 140;
+  const span = Math.max(150, maxReach * 2.25);
+  const scale = Math.min(width, height) / span;
   ctx.translate(width * 0.5, height * 0.5);
   ctx.scale(scale, scale);
   ctx.rotate(Math.sin(timeSec * 0.85) * 0.22);
