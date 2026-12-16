@@ -1,6 +1,6 @@
 import type { SimEventCue, SimSnapshot } from "../sim/types.ts";
 
-export type ParticleKind = "DOT" | "SPARK" | "RING" | "BUBBLE";
+export type ParticleKind = "DOT" | "SPARK" | "RING" | "INWARD_RING" | "BUBBLE";
 
 interface Particle {
   active: boolean;
@@ -16,17 +16,33 @@ interface Particle {
   color: string;
   alpha: number;
   drag: number;
+  lineWidth: number;
+}
+
+interface FloatingCallout {
+  active: boolean;
+  x: number;
+  y: number;
+  vy: number;
+  text: string;
+  color: string;
+  life: number;
+  maxLife: number;
+  scale: number;
 }
 
 const MAX_PARTICLES = 400;
+const MAX_CALLOUTS = 28;
 
 /**
- * Object-pooled visual particle system (strictly capped at 400 particles).
+ * Object-pooled visual particle & floating combat callout system (max 400 particles).
  * Purely visual; never mutates simulation state.
  */
 export class ParticlePool {
   private readonly pool: Particle[];
+  private readonly callouts: FloatingCallout[];
   private cursor = 0;
+  private calloutCursor = 0;
   private lastProcessedCueId = 0;
   private visualSeed = 1337;
 
@@ -45,19 +61,30 @@ export class ParticlePool {
       color: "#38bdf8",
       alpha: 1,
       drag: 0.94,
+      lineWidth: 4,
+    }));
+    this.callouts = Array.from({ length: MAX_CALLOUTS }, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      vy: -36,
+      text: "",
+      color: "#ffffff",
+      life: 0,
+      maxLife: 0.75,
+      scale: 1,
     }));
   }
 
   reset(): void {
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      this.pool[i].active = false;
-    }
+    for (let i = 0; i < MAX_PARTICLES; i++) this.pool[i].active = false;
+    for (let i = 0; i < MAX_CALLOUTS; i++) this.callouts[i].active = false;
     this.cursor = 0;
+    this.calloutCursor = 0;
     this.lastProcessedCueId = 0;
   }
 
   private rand(): number {
-    // Fast local visual-only LCG so particles never allocate or depend on sim PRNG
     this.visualSeed = (this.visualSeed * 1664525 + 1013904223) >>> 0;
     return this.visualSeed / 4294967296;
   }
@@ -74,6 +101,7 @@ export class ParticlePool {
     color: string;
     alpha?: number;
     drag?: number;
+    lineWidth?: number;
   }): void {
     const p = this.pool[this.cursor];
     this.cursor = (this.cursor + 1) % MAX_PARTICLES;
@@ -88,17 +116,31 @@ export class ParticlePool {
     p.life = params.maxLife;
     p.maxLife = params.maxLife;
     p.color = params.color;
-    p.alpha = params.alpha ?? 0.9;
+    p.alpha = params.alpha ?? 0.92;
     p.drag = params.drag ?? 0.93;
+    p.lineWidth = params.lineWidth ?? 4.5;
+  }
+
+  private spawnCallout(x: number, y: number, text: string, color: string, scale = 1): void {
+    const c = this.callouts[this.calloutCursor];
+    this.calloutCursor = (this.calloutCursor + 1) % MAX_CALLOUTS;
+    c.active = true;
+    c.x = x + (this.rand() - 0.5) * 18;
+    c.y = y;
+    c.vy = -44;
+    c.text = text;
+    c.color = color;
+    c.life = 0.8;
+    c.maxLife = 0.8;
+    c.scale = scale;
   }
 
   ingestSnapshot(snapshot: SimSnapshot): void {
-    // Continuous thruster plumes & corrosive rim bubbles from live creature state
     for (let i = 0; i < snapshot.creatures.length; i++) {
       const c = snapshot.creatures[i];
       if (!c.alive) continue;
 
-      // Corrosive sizzle bubbles around creatures outside safe zone
+      // Corrosive sizzle bubbles
       if (c.inCorrosiveRim && snapshot.tick % 3 === 0) {
         const ang = this.rand() * Math.PI * 2;
         const r = c.coreRadius * (0.8 + this.rand() * 0.6);
@@ -106,8 +148,8 @@ export class ParticlePool {
           kind: "BUBBLE",
           x: c.x + Math.cos(ang) * r,
           y: c.y + Math.sin(ang) * r,
-          vx: (this.rand() - 0.5) * 40,
-          vy: (this.rand() - 0.5) * 40,
+          vx: (this.rand() - 0.5) * 45,
+          vy: (this.rand() - 0.5) * 45,
           radius: 3 + this.rand() * 3.5,
           maxLife: 0.45 + this.rand() * 0.25,
           color: "#fb7185",
@@ -116,7 +158,27 @@ export class ParticlePool {
         });
       }
 
-      // Jet Flagella bubbles when throttling
+      // Superheated Lance blazing plasma trail!
+      for (let o = 0; o < c.organs.length; o++) {
+        const org = c.organs[o];
+        if (org.disabledTicks > 0) continue;
+        if (org.superheated && snapshot.tick % 2 === 0) {
+          this.spawn({
+            kind: "SPARK",
+            x: org.worldX + Math.cos(org.worldAngle) * 14,
+            y: org.worldY + Math.sin(org.worldAngle) * 14,
+            vx: -c.vx * 0.25 + (this.rand() - 0.5) * 80,
+            vy: -c.vy * 0.25 + (this.rand() - 0.5) * 80,
+            radius: 3,
+            maxLife: 0.26,
+            color: snapshot.tick % 4 === 0 ? "#ffffff" : "#38bdf8",
+            alpha: 0.95,
+            drag: 0.88,
+          });
+        }
+      }
+
+      // Jet Flagella plumes
       if (Math.abs(c.lastThrottle) > 0.1 || c.lastBoost) {
         for (let o = 0; o < c.organs.length; o++) {
           const org = c.organs[o];
@@ -125,21 +187,19 @@ export class ParticlePool {
             const nx = Math.cos(org.worldAngle);
             const ny = Math.sin(org.worldAngle);
             const spread = (this.rand() - 0.5) * 0.45;
-            const speed = 95 + this.rand() * 90;
+            const speed = 110 + this.rand() * 100;
             const cos = Math.cos(spread);
             const sin = Math.sin(spread);
-            const dx = nx * cos - ny * sin;
-            const dy = nx * sin + ny * cos;
             this.spawn({
               kind: "BUBBLE",
               x: org.worldX + nx * 10,
               y: org.worldY + ny * 10,
-              vx: c.vx * 0.25 + dx * speed,
-              vy: c.vy * 0.25 + dy * speed,
-              radius: 2.5 + this.rand() * 2.5,
-              maxLife: 0.32 + this.rand() * 0.18,
-              color: "#38bdf8",
-              alpha: 0.72,
+              vx: c.vx * 0.2 + (nx * cos - ny * sin) * speed,
+              vy: c.vy * 0.2 + (nx * sin + ny * cos) * speed,
+              radius: 2.8 + this.rand() * 2.8,
+              maxLife: 0.36 + this.rand() * 0.18,
+              color: c.isPlayer ? "#7dd3fc" : c.color,
+              alpha: 0.78,
               drag: 0.9,
             });
           }
@@ -162,48 +222,139 @@ export class ParticlePool {
   }
 
   private handleCue(cue: SimEventCue): void {
+    if (cue.label) {
+      const isBig =
+        cue.label.includes("MEGA") ||
+        cue.label.includes("BOOM") ||
+        cue.label.includes("SUPER") ||
+        cue.label.includes("CHAIN");
+      this.spawnCallout(
+        cue.x,
+        cue.y - 12,
+        cue.label,
+        cue.color ?? "#f8fafc",
+        isBig ? 1.22 : 1.0
+      );
+    }
+
     switch (cue.kind) {
       case "COLLISION_THUD": {
         const count = Math.min(8, Math.max(3, Math.round(cue.intensity * 6)));
         for (let i = 0; i < count; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 45 + this.rand() * 110 * cue.intensity;
+          const spd = 55 + this.rand() * 130 * cue.intensity;
           this.spawn({
             kind: "DOT",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 2 + this.rand() * 2.5,
-            maxLife: 0.25 + this.rand() * 0.2,
-            color: "#cbd5e1",
-            alpha: 0.65,
+            radius: 2.2 + this.rand() * 2.5,
+            maxLife: 0.28 + this.rand() * 0.18,
+            color: "#e2e8f0",
+            alpha: 0.72,
             drag: 0.9,
           });
         }
         break;
       }
-      case "SPIKE_HIT": {
-        const count = 12;
+      case "SPIKE_HIT":
+      case "SUPERHEATED_HIT": {
+        const isHot = cue.kind === "SUPERHEATED_HIT";
+        if (isHot) {
+          this.spawn({
+            kind: "RING",
+            x: cue.x,
+            y: cue.y,
+            vx: 0,
+            vy: 0,
+            radius: 10,
+            maxRadius: 72,
+            maxLife: 0.38,
+            color: "#38bdf8",
+            alpha: 0.95,
+            drag: 1,
+            lineWidth: 6.5,
+          });
+        }
+        const count = isHot ? 18 : 12;
         for (let i = 0; i < count; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 110 + this.rand() * 210 * Math.max(0.6, cue.intensity);
+          const spd = 130 + this.rand() * 250 * Math.max(0.7, cue.intensity);
           this.spawn({
             kind: "SPARK",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 2.5,
-            maxLife: 0.24 + this.rand() * 0.16,
-            color: i % 2 === 0 ? "#fef08a" : "#ffffff",
-            alpha: 0.95,
+            radius: isHot ? 3.2 : 2.6,
+            maxLife: 0.3 + this.rand() * 0.18,
+            color: isHot
+              ? i % 2 === 0
+                ? "#38bdf8"
+                : "#ffffff"
+              : i % 2 === 0
+              ? "#fef08a"
+              : "#ffffff",
+            alpha: 0.98,
             drag: 0.88,
           });
         }
         break;
       }
-      case "BUMPER_BOING": {
+      case "BUMPER_BOING":
+      case "CORAL_BOUNCE": {
+        const col = cue.kind === "CORAL_BOUNCE" ? "#f472b6" : "#fbbf24";
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 12,
+          maxRadius: 58 + cue.intensity * 32,
+          maxLife: 0.36,
+          color: col,
+          alpha: 0.92,
+          drag: 1,
+          lineWidth: 5.5,
+        });
+        for (let i = 0; i < 6; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 110 + this.rand() * 140;
+          this.spawn({
+            kind: "SPARK",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.4,
+            maxLife: 0.3,
+            color: col,
+            alpha: 0.9,
+            drag: 0.9,
+          });
+        }
+        break;
+      }
+      case "BUMPER_BLAST":
+      case "SLINGSHOT_BLAST": {
+        const isWhip = cue.kind === "SLINGSHOT_BLAST";
+        const r = cue.radius ?? 175;
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 18,
+          maxRadius: r,
+          maxLife: 0.44,
+          color: isWhip ? "#fde047" : "#f59e0b",
+          alpha: 0.98,
+          drag: 1,
+          lineWidth: 8,
+        });
         this.spawn({
           kind: "RING",
           x: cue.x,
@@ -211,41 +362,26 @@ export class ParticlePool {
           vx: 0,
           vy: 0,
           radius: 10,
-          maxRadius: 48 + cue.intensity * 26,
-          maxLife: 0.28,
-          color: "#fbbf24",
-          alpha: 0.85,
-          drag: 1,
-        });
-        break;
-      }
-      case "BUMPER_BLAST": {
-        this.spawn({
-          kind: "RING",
-          x: cue.x,
-          y: cue.y,
-          vx: 0,
-          vy: 0,
-          radius: 16,
-          maxRadius: cue.radius ?? 155,
+          maxRadius: r * 0.65,
           maxLife: 0.34,
-          color: "#f59e0b",
-          alpha: 0.92,
+          color: "#ffffff",
+          alpha: 0.8,
           drag: 1,
+          lineWidth: 4,
         });
-        for (let i = 0; i < 14; i++) {
-          const a = (i / 14) * Math.PI * 2 + this.rand() * 0.2;
-          const spd = 160 + this.rand() * 140;
+        for (let i = 0; i < 16; i++) {
+          const a = (i / 16) * Math.PI * 2 + this.rand() * 0.2;
+          const spd = 190 + this.rand() * 170;
           this.spawn({
             kind: "BUBBLE",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 3 + this.rand() * 2.5,
-            maxLife: 0.35,
-            color: "#fcd34d",
-            alpha: 0.85,
+            radius: 3.2 + this.rand() * 2.8,
+            maxLife: 0.42,
+            color: "#fde68a",
+            alpha: 0.9,
             drag: 0.9,
           });
         }
@@ -258,47 +394,65 @@ export class ParticlePool {
           y: cue.y,
           vx: 0,
           vy: 0,
-          radius: 6,
-          maxRadius: 34,
-          maxLife: 0.22,
-          color: "#38bdf8",
-          alpha: 0.75,
+          radius: 8,
+          maxRadius: 42,
+          maxLife: 0.3,
+          color: cue.color ?? "#38bdf8",
+          alpha: 0.85,
           drag: 1,
+          lineWidth: 4.5,
         });
         for (let i = 0; i < 8; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 80 + this.rand() * 140;
+          const spd = 90 + this.rand() * 160;
           this.spawn({
             kind: "BUBBLE",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 2.5 + this.rand() * 3,
-            maxLife: 0.32,
-            color: "#7dd3fc",
-            alpha: 0.85,
+            radius: 2.8 + this.rand() * 3,
+            maxLife: 0.35,
+            color: cue.color ?? "#7dd3fc",
+            alpha: 0.88,
             drag: 0.9,
           });
         }
         break;
       }
       case "SPITTER_FIRE":
-      case "ACID_HIT": {
-        const count = cue.kind === "ACID_HIT" ? 12 : 6;
+      case "ACID_HIT":
+      case "SIEGE_HIT": {
+        const count = cue.kind === "SPITTER_FIRE" ? 7 : 14;
+        if (cue.kind === "SIEGE_HIT") {
+          this.spawn({
+            kind: "RING",
+            x: cue.x,
+            y: cue.y,
+            vx: 0,
+            vy: 0,
+            radius: 10,
+            maxRadius: 56,
+            maxLife: 0.36,
+            color: "#a3e635",
+            alpha: 0.95,
+            drag: 1,
+            lineWidth: 5.5,
+          });
+        }
         for (let i = 0; i < count; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 65 + this.rand() * 150;
+          const spd = 80 + this.rand() * 180;
           this.spawn({
             kind: "BUBBLE",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 2.5 + this.rand() * 3.5,
-            maxLife: 0.35 + this.rand() * 0.2,
-            color: i % 3 === 0 ? "#d9f99d" : "#a3e635",
-            alpha: 0.9,
+            radius: 2.8 + this.rand() * 3.5,
+            maxLife: 0.38 + this.rand() * 0.2,
+            color: cue.color ?? (i % 3 === 0 ? "#ecfccb" : "#a3e635"),
+            alpha: 0.92,
             drag: 0.91,
           });
         }
@@ -311,93 +465,140 @@ export class ParticlePool {
           y: cue.y,
           vx: 0,
           vy: 0,
-          radius: 8,
-          maxRadius: 42,
-          maxLife: 0.26,
+          radius: 10,
+          maxRadius: 52,
+          maxLife: 0.36,
           color: "#2dd4bf",
-          alpha: 0.9,
+          alpha: 0.95,
           drag: 1,
+          lineWidth: 5.5,
         });
         break;
       }
       case "GRINDER_SHRED": {
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 8; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 90 + this.rand() * 160;
+          const spd = 110 + this.rand() * 180;
           this.spawn({
             kind: "SPARK",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 2,
-            maxLife: 0.2 + this.rand() * 0.14,
-            color: "#fb7185",
-            alpha: 0.9,
+            radius: 2.4,
+            maxLife: 0.28 + this.rand() * 0.14,
+            color: cue.color ?? "#fb7185",
+            alpha: 0.95,
             drag: 0.88,
           });
         }
         break;
       }
-      case "BLISTER_EXPLODE": {
+      case "BLISTER_EXPLODE":
+      case "REACTIVE_BLAST":
+      case "MINE_EXPLODE":
+      case "BOMB_EXPLODE": {
+        const r = cue.radius ?? 185;
+        const primaryColor =
+          cue.kind === "MINE_EXPLODE" || cue.kind === "BOMB_EXPLODE"
+            ? "#f97316"
+            : "#ef4444";
         this.spawn({
           kind: "RING",
           x: cue.x,
           y: cue.y,
           vx: 0,
           vy: 0,
-          radius: 14,
-          maxRadius: cue.radius ?? 175,
-          maxLife: 0.42,
-          color: "#ef4444",
+          radius: 16,
+          maxRadius: r,
+          maxLife: 0.48,
+          color: primaryColor,
+          alpha: 1.0,
+          drag: 1,
+          lineWidth: 9,
+        });
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          maxRadius: r * 0.72,
+          maxLife: 0.36,
+          color: "#fef08a",
           alpha: 0.95,
           drag: 1,
+          lineWidth: 5.5,
         });
-        this.spawn({
-          kind: "RING",
-          x: cue.x,
-          y: cue.y,
-          vx: 0,
-          vy: 0,
-          radius: 8,
-          maxRadius: (cue.radius ?? 175) * 0.65,
-          maxLife: 0.28,
-          color: "#fca5a5",
-          alpha: 0.9,
-          drag: 1,
-        });
-        for (let i = 0; i < 24; i++) {
+        for (let i = 0; i < 26; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 120 + this.rand() * 290;
+          const spd = 140 + this.rand() * 340;
           this.spawn({
             kind: i % 2 === 0 ? "SPARK" : "DOT",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 3 + this.rand() * 4,
-            maxLife: 0.35 + this.rand() * 0.3,
-            color: i % 3 === 0 ? "#fde047" : "#ef4444",
-            alpha: 0.95,
+            radius: 3.5 + this.rand() * 4.5,
+            maxLife: 0.4 + this.rand() * 0.25,
+            color: i % 3 === 0 ? "#fef08a" : primaryColor,
+            alpha: 0.98,
             drag: 0.9,
           });
         }
         break;
       }
+      case "GRAVITY_PULL": {
+        this.spawn({
+          kind: "INWARD_RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 26,
+          maxRadius: cue.radius ?? 220,
+          maxLife: 0.36,
+          color: "#c084fc",
+          alpha: 0.62,
+          drag: 1,
+          lineWidth: 3.5,
+        });
+        break;
+      }
+      case "CHAIN_TRIGGER":
+      case "MITOSIS_SPAWN":
+      case "VAMPIRISM_HEAL": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 12,
+          maxRadius: cue.radius ?? 60,
+          maxLife: 0.4,
+          color: cue.color ?? "#f97316",
+          alpha: 0.9,
+          drag: 1,
+          lineWidth: 5,
+        });
+        break;
+      }
       case "CHITIN_BLOCK": {
-        for (let i = 0; i < 7; i++) {
+        for (let i = 0; i < 9; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 80 + this.rand() * 140;
+          const spd = 95 + this.rand() * 160;
           this.spawn({
             kind: "SPARK",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 2,
-            maxLife: 0.2,
-            color: "#e2e8f0",
-            alpha: 0.85,
+            radius: 2.4,
+            maxLife: 0.26,
+            color: "#f1f5f9",
+            alpha: 0.92,
             drag: 0.86,
           });
         }
@@ -410,26 +611,27 @@ export class ParticlePool {
           y: cue.y,
           vx: 0,
           vy: 0,
-          radius: 18,
-          maxRadius: 140,
-          maxLife: 0.55,
-          color: cue.color ?? "#38bdf8",
-          alpha: 0.95,
+          radius: 20,
+          maxRadius: 175,
+          maxLife: 0.52,
+          color: cue.color ?? "#22d3ee",
+          alpha: 1.0,
           drag: 1,
+          lineWidth: 9,
         });
-        for (let i = 0; i < 28; i++) {
+        for (let i = 0; i < 30; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 80 + this.rand() * 240;
+          const spd = 100 + this.rand() * 290;
           this.spawn({
             kind: i % 2 === 0 ? "BUBBLE" : "DOT",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 3 + this.rand() * 5,
-            maxLife: 0.55 + this.rand() * 0.4,
-            color: i % 3 === 0 ? "#ffffff" : cue.color ?? "#38bdf8",
-            alpha: 0.9,
+            radius: 3.5 + this.rand() * 5,
+            maxLife: 0.5 + this.rand() * 0.35,
+            color: i % 3 === 0 ? "#ffffff" : cue.color ?? "#22d3ee",
+            alpha: 0.95,
             drag: 0.92,
           });
         }
@@ -455,9 +657,21 @@ export class ParticlePool {
       p.vx *= damp;
       p.vy *= damp;
     }
+
+    for (let i = 0; i < MAX_CALLOUTS; i++) {
+      const c = this.callouts[i];
+      if (!c.active) continue;
+      c.life -= dt;
+      if (c.life <= 0) {
+        c.active = false;
+        continue;
+      }
+      c.y += c.vy * dt;
+      c.vy *= Math.pow(0.92, dt * 60);
+    }
   }
 
-  render(ctx: CanvasRenderingContext2D): void {
+  render(ctx: CanvasRenderingContext2D, showCallouts = true): void {
     ctx.save();
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const p = this.pool[i];
@@ -468,37 +682,67 @@ export class ParticlePool {
       ctx.globalAlpha = Math.max(0, Math.min(1, fade));
 
       if (p.kind === "RING") {
-        const r = p.radius + (p.maxRadius - p.radius) * (1 - (1 - t) * (1 - t));
+        const ease = 1 - (1 - t) * (1 - t);
+        const r = p.radius + (p.maxRadius - p.radius) * ease;
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = Math.max(1.5, (1 - t) * 5);
+        ctx.lineWidth = Math.max(1.8, (1 - t) * p.lineWidth);
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (p.kind === "INWARD_RING") {
+        const r = p.maxRadius - (p.maxRadius - p.radius) * t;
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = Math.max(1.5, p.lineWidth * (0.4 + t * 0.6));
+        ctx.setLineDash([12, 10]);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(8, r), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
       } else if (p.kind === "SPARK") {
         ctx.strokeStyle = p.color;
         ctx.lineWidth = p.radius;
         ctx.lineCap = "round";
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x - p.vx * 0.032, p.y - p.vy * 0.032);
+        ctx.lineTo(p.x - p.vx * 0.036, p.y - p.vy * 0.036);
         ctx.stroke();
       } else if (p.kind === "BUBBLE") {
-        const r = p.radius * (0.7 + t * 0.45);
+        const r = p.radius * (0.75 + t * 0.45);
         ctx.fillStyle = p.color;
         ctx.beginPath();
         ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = "rgba(255,255,255,0.45)";
-        ctx.lineWidth = 0.8;
+        ctx.strokeStyle = "rgba(255,255,255,0.5)";
+        ctx.lineWidth = 0.9;
         ctx.stroke();
       } else {
-        const r = p.radius * (1 - t * 0.45);
+        const r = p.radius * (1 - t * 0.4);
         ctx.fillStyle = p.color;
         ctx.beginPath();
         ctx.arc(p.x, p.y, Math.max(0.8, r), 0, Math.PI * 2);
         ctx.fill();
       }
     }
+
+    if (showCallouts) {
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let i = 0; i < MAX_CALLOUTS; i++) {
+        const c = this.callouts[i];
+        if (!c.active) continue;
+        const t = 1 - c.life / c.maxLife;
+        const alpha = t < 0.15 ? t / 0.15 : 1 - (t - 0.15) / 0.85;
+        ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+        const fontSize = Math.round(14 * c.scale);
+        ctx.font = `800 ${fontSize}px "Outfit", system-ui, sans-serif`;
+        ctx.lineWidth = 3.5;
+        ctx.strokeStyle = "rgba(4, 10, 16, 0.92)";
+        ctx.strokeText(c.text, c.x, c.y);
+        ctx.fillStyle = c.color;
+        ctx.fillText(c.text, c.x, c.y);
+      }
+    }
+
     ctx.restore();
   }
 }

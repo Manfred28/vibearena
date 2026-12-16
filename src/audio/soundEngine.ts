@@ -124,11 +124,19 @@ export class SoundEngine {
       case "SPIKE_HIT":
         if (this.canTrigger(cue.kind, 0.07)) this.synthSpikeClang(gainScale);
         break;
+      case "SUPERHEATED_HIT":
+        if (this.canTrigger(cue.kind, 0.07)) {
+          this.synthSpikeClang(gainScale * 1.15);
+          this.synthAcidSizzle(gainScale * 0.8);
+        }
+        break;
       case "BUMPER_BOING":
-        if (this.canTrigger(cue.kind, 0.07)) this.synthBumperBoing(gainScale);
+      case "CORAL_BOUNCE":
+        if (this.canTrigger(cue.kind, 0.06)) this.synthBumperBoing(gainScale * 1.05);
         break;
       case "BUMPER_BLAST":
-        if (this.canTrigger(cue.kind, 0.1)) this.synthBumperBlast(gainScale);
+      case "SLINGSHOT_BLAST":
+        if (this.canTrigger(cue.kind, 0.09)) this.synthBumperBlast(gainScale * 1.1);
         break;
       case "JET_BURST":
         if (this.canTrigger(cue.kind, 0.08)) this.synthJetWhoosh(gainScale);
@@ -137,6 +145,7 @@ export class SoundEngine {
         if (this.canTrigger(cue.kind, 0.07)) this.synthSpitterPop(gainScale);
         break;
       case "ACID_HIT":
+      case "SIEGE_HIT":
         if (this.canTrigger(cue.kind, 0.06)) this.synthAcidSizzle(gainScale);
         break;
       case "HARPOON_FIRE":
@@ -149,7 +158,20 @@ export class SoundEngine {
         if (this.canTrigger(cue.kind, 0.09)) this.synthGrinderBuzz(gainScale);
         break;
       case "BLISTER_EXPLODE":
-        if (this.canTrigger(cue.kind, 0.12)) this.synthBlisterDrop(gainScale);
+      case "REACTIVE_BLAST":
+      case "MINE_EXPLODE":
+      case "BOMB_EXPLODE":
+        if (this.canTrigger(cue.kind, 0.1)) this.synthBlisterDrop(gainScale * 1.1);
+        break;
+      case "CHAIN_TRIGGER":
+        if (this.canTrigger(cue.kind, 0.14)) this.synthHarpoonLatch(gainScale * 1.1);
+        break;
+      case "GRAVITY_PULL":
+        if (this.canTrigger(cue.kind, 0.24)) this.synthThud(gainScale * 0.45);
+        break;
+      case "MITOSIS_SPAWN":
+      case "VAMPIRISM_HEAL":
+        if (this.canTrigger(cue.kind, 0.14)) this.synthSpitterPop(gainScale * 0.85);
         break;
       case "CHITIN_BLOCK":
         if (this.canTrigger(cue.kind, 0.06)) this.synthChitinKnock(gainScale);

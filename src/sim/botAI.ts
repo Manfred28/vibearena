@@ -18,37 +18,48 @@ export interface BotArchetypeMeta {
 export const PLAYER_STARTER_BLUEPRINT: CreatureBlueprint = {
   id: "player-starter",
   name: "Abyssal Drifter",
-  color: "#38bdf8",
+  color: "#22d3ee", // High-contrast electric cyan reserved exclusively for Player
   organs: [
     { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
-    { socket: 3, organId: "JET_FLAGELLA", mountAngleOffsetRad: -30 * DEG },
+    { socket: 1, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
     { socket: 5, organId: "JET_FLAGELLA", mountAngleOffsetRad: 30 * DEG },
   ],
+  mutations: [],
 };
 
+/**
+ * 5 Distinct Bot Archetypes — each sports a distinct non-cyan palette,
+ * 1 fitting Core Mutation, and at least 1 active Adjacency Synergy!
+ */
 export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
   {
     title: "Spin-Saw Beyblade",
-    tagline: "Offset tangential jets whip 3 serrated bone spikes into a lethal vortex.",
+    tagline:
+      "Superheated Lance + Centrifuge Overclock whip 3 serrated bone spikes into a plasma vortex.",
     difficulty: 1,
     style: "SPINNER",
     blueprint: {
       id: "bot-spin-saw",
       name: "Spin-Saw Beyblade",
-      color: "#22d3ee",
+      color: "#e879f9", // Contrasting magenta-violet (never collides with player cyan!)
       organs: [
         { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
         { socket: 2, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
         { socket: 6, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
-        // Offset tangential jets: both angled +60° for fierce spin torque + forward surge
+        // Socket 7 Grinder adjacent to Socket 0 Spike -> SERRATED_RIPPER!
+        { socket: 7, organId: "GRINDER_MAW", mountAngleOffsetRad: 0 },
+        // Socket 3 Jet (+60°) adjacent to Socket 2 Spike -> SUPERHEATED_LANCE + fierce spin!
         { socket: 3, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
-        { socket: 4, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
+        // Socket 4 Rear Jet drives aggressive forward surge into prey!
+        { socket: 4, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 },
       ],
+      mutations: ["CENTRIFUGE_OVERCLOCK"],
     },
   },
   {
     title: "Armored Juggernaut",
-    tagline: "Twin calcified chitin shields guard a churning grinder maw and twin rear jets.",
+    tagline:
+      "Reactive Carapace + Kinetic Vampirism turn heavy chitin rams into self-healing blast waves.",
     difficulty: 2,
     style: "JUGGERNAUT",
     blueprint: {
@@ -58,33 +69,41 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
       organs: [
         { socket: 0, organId: "GRINDER_MAW", mountAngleOffsetRad: 0 },
         { socket: 1, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 },
+        // Socket 2 Blister adjacent to Socket 1 Chitin -> REACTIVE_CARAPACE!
+        { socket: 2, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
         { socket: 7, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 },
         { socket: 3, organId: "JET_FLAGELLA", mountAngleOffsetRad: -30 * DEG },
         { socket: 5, organId: "JET_FLAGELLA", mountAngleOffsetRad: 30 * DEG },
       ],
+      mutations: ["KINETIC_VAMPIRISM"],
     },
   },
   {
     title: "Wrecking Ball",
-    tagline: "Harpoons prey onto an elastic tether, then whips them off dual bumper sacs.",
+    tagline:
+      "Slingshot Whip + Gravity Stomach slurp mines and prey straight into overcharged bumper blasts.",
     difficulty: 3,
     style: "WHIP",
     blueprint: {
       id: "bot-wrecking-ball",
       name: "Wrecking Ball",
-      color: "#2dd4bf",
+      color: "#34d399",
       organs: [
         { socket: 0, organId: "HARPOON_TENDRIL", mountAngleOffsetRad: 0 },
-        { socket: 2, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-        { socket: 6, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
+        // Socket 1 Bumper adjacent to Socket 0 Harpoon -> SLINGSHOT_WHIP!
+        { socket: 1, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
+        { socket: 7, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
+        // Socket 2 Jet adjacent to Socket 1 Bumper -> PINBALL_THRUSTER!
+        { socket: 2, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
         { socket: 4, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 },
-        { socket: 3, organId: "JET_FLAGELLA", mountAngleOffsetRad: -30 * DEG },
       ],
+      mutations: ["GRAVITY_STOMACH"],
     },
   },
   {
     title: "Recoil Kiter",
-    tagline: "Twin rear acid spitters rocket it forward while volatile blisters punish pursuers.",
+    tagline:
+      "Twin Bomb Lobbers + Double-Tap Reflex launch double explosive volleys while rocketing away.",
     difficulty: 4,
     style: "KITER",
     blueprint: {
@@ -92,17 +111,20 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
       name: "Recoil Kiter",
       color: "#a3e635",
       organs: [
+        // Socket 3 & 5 Spitters adjacent to Socket 2 & 6 Blisters -> dual BOMB_LOBBER!
         { socket: 3, organId: "RECOIL_SPITTER", mountAngleOffsetRad: 30 * DEG },
         { socket: 5, organId: "RECOIL_SPITTER", mountAngleOffsetRad: -30 * DEG },
         { socket: 2, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
         { socket: 6, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
         { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
       ],
+      mutations: ["DOUBLE_TAP_REFLEX"],
     },
   },
   {
     title: "Pinball Bomber",
-    tagline: "Triple elastic bumpers and dual plasma blisters built for sudden ring-out blasts.",
+    tagline:
+      "Pinball Thruster + Chain Reaction unleash cascading bumper and plasma shockwaves on contact.",
     difficulty: 5,
     style: "BOMBER",
     blueprint: {
@@ -111,12 +133,14 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
       color: "#f59e0b",
       organs: [
         { socket: 0, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-        { socket: 2, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
-        { socket: 6, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
         { socket: 1, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
         { socket: 7, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
+        { socket: 3, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
+        // Socket 4 Jet adjacent to Socket 3 Bumper -> PINBALL_THRUSTER!
         { socket: 4, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 },
+        { socket: 5, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
       ],
+      mutations: ["CHAIN_REACTION"],
     },
   },
 ];
@@ -148,12 +172,11 @@ export function computeBotInput(
     return { throttle: 0, turn: 0, boost: false, firePrimary: false };
   }
 
-  // Find nearest living opponent
   let target: CreatureEntity | null = null;
   let targetDist = Infinity;
   for (let i = 0; i < snapshot.creatures.length; i++) {
     const other = snapshot.creatures[i];
-    if (!other.alive || other.id === self.id) continue;
+    if (!other.alive || other.id === self.id || other.isClone) continue;
     const d = Math.hypot(other.x - self.x, other.y - self.y);
     if (d < targetDist) {
       targetDist = d;
@@ -166,10 +189,10 @@ export function computeBotInput(
   }
 
   const distFromCenter = Math.hypot(self.x, self.y);
-  const dangerMargin = Math.max(70, snapshot.safeRadius * 0.16);
+  const dangerMargin = Math.max(75, snapshot.safeRadius * 0.17);
   const style = getStyleForBlueprint(self.blueprintId);
 
-  // Emergency rim avoidance: steer back into safe zone if close to or outside corrosive rim
+  // Emergency rim avoidance
   if (distFromCenter > snapshot.safeRadius - dangerMargin) {
     const angleToCenter = Math.atan2(-self.y, -self.x);
     const diff = wrapAngle(angleToCenter - self.angle);
@@ -183,8 +206,7 @@ export function computeBotInput(
     };
   }
 
-  // Lead target slightly for crisp pursuit
-  const leadTime = Math.min(0.35, targetDist / 650);
+  const leadTime = Math.min(0.32, targetDist / 680);
   const aimX = target.x + target.vx * leadTime;
   const aimY = target.y + target.vy * leadTime;
   const angleToTarget = Math.atan2(aimY - self.y, aimX - self.x);
@@ -203,70 +225,57 @@ export function computeBotInput(
 
   switch (style) {
     case "SPINNER": {
-      // Spin-Saw Beyblade charges straight in while letting tangential jets whip up huge spin
       turn = Math.abs(angleDiff) < 0.25 ? 0.5 : angleDiff > 0 ? 1 : -1;
       throttle = 1;
-      boost = targetDist < 230 || (snapshot.tick + self.id * 17) % 90 < 8;
+      boost = targetDist < 250 || (snapshot.tick + self.id * 17) % 85 < 8;
       break;
     }
     case "JUGGERNAUT": {
-      // Align front chitin & grinder directly at prey and ram relentlessly
       turn = Math.abs(angleDiff) < 0.12 ? 0 : angleDiff > 0 ? 1 : -1;
       throttle = Math.abs(angleDiff) < 1.25 ? 1 : 0.3;
-      boost = Math.abs(angleDiff) < 0.4 && targetDist < 280;
+      boost = Math.abs(angleDiff) < 0.45 && targetDist < 290;
       break;
     }
     case "WHIP": {
       if (isTetheredToTarget) {
-        // Once latched, spin hard & boost sideways/inward to whip enemy toward the rim!
         const angleToCenter = Math.atan2(-self.y, -self.x);
         const centerDiff = wrapAngle(angleToCenter - self.angle);
         turn = centerDiff >= 0 ? 1 : -1;
         throttle = 1;
-        boost = targetDist < 170;
+        boost = targetDist < 190;
       } else {
         turn = Math.abs(angleDiff) < 0.12 ? 0 : angleDiff > 0 ? 1 : -1;
         throttle = Math.abs(angleDiff) < 1.1 ? 1 : 0.4;
-        firePrimary = Math.abs(angleDiff) < 0.35 && targetDist < 340;
-        boost = targetDist < 135;
+        firePrimary = Math.abs(angleDiff) < 0.35 && targetDist < 360;
+        boost = targetDist < 175;
       }
       break;
     }
     case "KITER": {
-      // Recoil Kiter prefers showing its rear spitters toward the target so shots hit enemy & rocket self forward
+      // Turn rear Bomb Lobbers toward enemy so double explosive globs shred target & rocket self safely
       const rearAngleToTarget = wrapAngle(angleToTarget - (self.angle + Math.PI));
-      if (targetDist > 210) {
-        // Turn rear toward target to pepper with acid & zoom tangentially
-        const desiredAngle = wrapAngle(angleToTarget + Math.PI + 0.35);
-        const diff = wrapAngle(desiredAngle - self.angle);
-        turn = Math.abs(diff) < 0.16 ? 0 : diff > 0 ? 1 : -1;
-        throttle = 0.7;
-        firePrimary = Math.abs(rearAngleToTarget) < 0.75;
-      } else {
-        // Close quarters: turn hard & detonate blister / fire spitters
-        turn = rearAngleToTarget >= 0 ? 1 : -1;
-        throttle = 1;
-        firePrimary = targetDist < 145 || Math.abs(rearAngleToTarget) < 0.85;
-      }
+      const desiredAngle = wrapAngle(angleToTarget + Math.PI + (targetDist < 160 ? 0.2 : 0.15));
+      const diff = wrapAngle(desiredAngle - self.angle);
+      turn = Math.abs(diff) < 0.12 ? 0 : diff > 0 ? 1 : -1;
+      throttle = targetDist < 160 ? 1 : 0.65;
+      firePrimary = Math.abs(rearAngleToTarget) < 0.85 || targetDist < 155;
       break;
     }
     case "BOMBER": {
-      // Pinball Bomber rushes straight into close range to trigger bumper blast & blisters
       turn = Math.abs(angleDiff) < 0.15 ? 0 : angleDiff > 0 ? 1 : -1;
       throttle = 1;
-      boost = targetDist < 155;
-      firePrimary = targetDist < 140;
+      boost = targetDist < 165;
+      firePrimary = targetDist < 155;
       break;
     }
   }
 
-  // Generic firing check if any active organ is aimed cleanly at enemy
   for (let i = 0; i < self.organs.length; i++) {
     const org = self.organs[i];
     if (org.disabledTicks > 0 || org.cooldownTicks > 0) continue;
     if (org.mount.organId === "RECOIL_SPITTER" || org.mount.organId === "HARPOON_TENDRIL") {
       const aimDiff = Math.abs(wrapAngle(angleToTarget - org.worldAngle));
-      if (aimDiff < 0.28 && targetDist < 340) {
+      if (aimDiff < 0.34 && targetDist < 380) {
         firePrimary = true;
       }
     }

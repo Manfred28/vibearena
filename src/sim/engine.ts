@@ -1,15 +1,35 @@
 import { ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
-import { ORGAN_PLUGINS, type OrganHookContext } from "./organs.ts";
+import {
+  getCentrifugeCooldownMultiplier,
+  getLowHpKnockbackMultiplier,
+  hasMutation,
+} from "./mutations.ts";
+import {
+  ORGAN_PLUGINS,
+  findFacingPart,
+  fireBumperBlast,
+  getAdjacentOrganIndices,
+  type OrganHookContext,
+} from "./organs.ts";
 import {
   advanceProjectilePositions,
   applyCoreControlForces,
+  applyForceAtWorldPoint,
+  applyForceToProjectile,
+  applyForceToToy,
   applyImpulseAtWorldPoint,
+  applyImpulseToToy,
+  bounceProjectileOffToy,
+  createArenaToyEntity,
   createCreatureEntity,
   recomputeMassProperties,
+  respawnArenaToy,
   stepPhysicsSubsteps,
 } from "./physics.ts";
 import { SeededPRNG } from "./prng.ts";
+import { getSynergyPartnerSocket, socketHasSynergy } from "./synergies.ts";
 import type {
+  ArenaToyEntity,
   ContactEvent,
   ContactPartRef,
   ControlInput,
@@ -40,8 +60,15 @@ export interface ArenaInitOptions {
   arenaRadius?: number;
   safeRadiusStart?: number;
   enableShrink?: boolean;
+  enableArenaToys?: boolean;
   physicsOptions?: PhysicsStepOptions;
   testDriveMode?: boolean;
+}
+
+interface PendingDelayedFire {
+  creatureId: number;
+  organIndex: number;
+  fireAtTick: number;
 }
 
 export const EMPTY_INPUT: ControlInput = {
@@ -61,12 +88,14 @@ export class ArenaSimulation {
   readonly arenaRadius: number;
   readonly safeRadiusStart: number;
   readonly enableShrink: boolean;
+  readonly enableArenaToys: boolean;
   readonly testDriveMode: boolean;
   physicsOptions: PhysicsStepOptions;
 
   tick = 0;
   safeRadius: number;
   creatures: CreatureEntity[] = [];
+  arenaToys: ArenaToyEntity[] = [];
   projectiles: ProjectileEntity[] = [];
   tethers: TetherConstraint[] = [];
   winnerId: string | null = null;
@@ -77,16 +106,21 @@ export class ArenaSimulation {
   private nextCueId = 1;
   private tickCues: SimEventCue[] = [];
   private lastContacts: ContactEvent[] = [];
+  private pendingDelayedFires: PendingDelayedFire[] = [];
+  private chainDepth = 0;
+  private cooldownFractions = new Map<string, number>();
 
   constructor(spawns: CreatureSpawnSpec[], options: ArenaInitOptions) {
     this.seed = (options.seed >>> 0) || 1;
     this.prng = new SeededPRNG(this.seed);
     this.arenaRadius = options.arenaRadius ?? SIM_CONFIG.arenaRadius;
     this.safeRadiusStart =
-      options.safeRadiusStart ?? Math.min(this.arenaRadius - 30, SIM_CONFIG.safeRadiusStart);
+      options.safeRadiusStart ??
+      Math.min(this.arenaRadius - 30, SIM_CONFIG.safeRadiusStart);
     this.safeRadius = this.safeRadiusStart;
     this.enableShrink = options.enableShrink ?? true;
     this.testDriveMode = options.testDriveMode ?? false;
+    this.enableArenaToys = options.enableArenaToys ?? !this.testDriveMode;
     this.physicsOptions = { ...options.physicsOptions };
 
     const count = spawns.length;
@@ -130,6 +164,64 @@ export class ArenaSimulation {
       });
       this.creatures.push(entity);
     }
+
+    if (this.enableArenaToys) {
+      this.spawnDefaultArenaToys();
+    }
+  }
+
+  private spawnDefaultArenaToys(): void {
+    // 2 symmetrical high-restitution Bouncy Coral Pillars
+    const px = SIM_CONFIG.coralPillarOffsetX;
+    const py = SIM_CONFIG.coralPillarOffsetY;
+    this.arenaToys.push(
+      createArenaToyEntity({
+        id: this.nextEntityId++,
+        kind: "CORAL_PILLAR",
+        x: 0,
+        y: -py,
+      }),
+      createArenaToyEntity({
+        id: this.nextEntityId++,
+        kind: "CORAL_PILLAR",
+        x: 0,
+        y: py,
+      })
+    );
+
+    // 3 Drifting Explosive Spore Mines placed symmetrically off spawn axis
+    const minePositions: Array<[number, number]> = [
+      [0, 0],
+      [-px, -py * 0.72],
+      [px, py * 0.72],
+    ];
+    for (let i = 0; i < SIM_CONFIG.sporeMineCount; i++) {
+      const [mx, my] = minePositions[i % minePositions.length];
+      this.arenaToys.push(
+        createArenaToyEntity({
+          id: this.nextEntityId++,
+          kind: "SPORE_MINE",
+          x: mx,
+          y: my,
+          vx: this.prng.range(-18, 18),
+          vy: this.prng.range(-18, 18),
+        })
+      );
+    }
+  }
+
+  /**
+   * Utility for Test-Drive or unit proofs to spawn a custom Arena Toy.
+   */
+  addArenaToy(kind: "SPORE_MINE" | "CORAL_PILLAR", x: number, y: number): ArenaToyEntity {
+    const toy = createArenaToyEntity({
+      id: this.nextEntityId++,
+      kind,
+      x,
+      y,
+    });
+    this.arenaToys.push(toy);
+    return toy;
   }
 
   getLastContacts(): readonly ContactEvent[] {
@@ -142,7 +234,8 @@ export class ArenaSimulation {
     y: number,
     intensity: number,
     radius?: number,
-    color?: string
+    color?: string,
+    label?: string
   ): void {
     this.tickCues.push({
       id: this.nextCueId++,
@@ -153,7 +246,92 @@ export class ArenaSimulation {
       intensity,
       radius,
       color,
+      label,
     });
+  }
+
+  private applyScaledKnockback(
+    target: CreatureEntity,
+    ix: number,
+    iy: number,
+    wx: number,
+    wy: number
+  ): void {
+    const enabled = this.physicsOptions.knockbackScalingEnabled ?? true;
+    const mult = getLowHpKnockbackMultiplier(target, enabled);
+    const sx = ix * mult;
+    const sy = iy * mult;
+    applyImpulseAtWorldPoint(target, sx, sy, wx, wy);
+
+    const totalMag = Math.hypot(sx, sy);
+    if (totalMag >= SIM_CONFIG.megaLaunchImpulseThreshold && mult >= 1.35) {
+      this.emitCue(
+        "CALLOUT",
+        target.x,
+        target.y - 26,
+        1.1,
+        0,
+        "#fbbf24",
+        "MEGA LAUNCH!"
+      );
+    }
+  }
+
+  private healCreature(target: CreatureEntity, amount: number): void {
+    if (!target.alive || amount <= 0) return;
+    target.hp = Math.min(target.maxHp, target.hp + amount);
+  }
+
+  private spawnMitosisClone(owner: CreatureEntity): void {
+    if (!owner.alive || owner.isClone) return;
+    const alreadyHasClone = this.creatures.some(
+      (c) => c.alive && c.isClone && c.ownerCreatureId === owner.id
+    );
+    if (alreadyHasClone) return;
+
+    const frontMount =
+      owner.organs.find((o) => o.mount.socket === 0)?.mount ??
+      owner.organs[0]?.mount ?? {
+        socket: 0 as SocketIndex,
+        organId: "BONE_SPIKE" as const,
+        mountAngleOffsetRad: 0,
+      };
+
+    const spawnOffset = owner.coreRadius + SIM_CONFIG.mutationMitosisCloneRadius + 14;
+    const angle = owner.angle + 0.6;
+    const cloneBp: CreatureBlueprint = {
+      id: `${owner.blueprintId}-clone`,
+      name: `${owner.name} Bud`,
+      color: owner.color,
+      organs: [{ ...frontMount, socket: 0 }],
+      mutations: [],
+    };
+
+    const clone = createCreatureEntity({
+      id: this.nextEntityId++,
+      blueprint: cloneBp,
+      isPlayer: false,
+      isClone: true,
+      ownerCreatureId: owner.id,
+      cloneTicksRemaining: SIM_CONFIG.mutationMitosisDurationTicks,
+      x: owner.x + Math.cos(angle) * spawnOffset,
+      y: owner.y + Math.sin(angle) * spawnOffset,
+      angle: owner.angle,
+      vx: owner.vx + Math.cos(angle) * 140,
+      vy: owner.vy + Math.sin(angle) * 140,
+    });
+
+    this.creatures.push(clone);
+    owner.mitosisCooldownTicks = SIM_CONFIG.mutationMitosisCooldownTicks;
+    this.emitCue(
+      "MITOSIS_SPAWN",
+      clone.x,
+      clone.y,
+      1.0,
+      36,
+      "#2dd4bf",
+      "MITOSIS!"
+    );
   }
 
   private applyDamage(
@@ -161,58 +339,259 @@ export class ArenaSimulation {
     rawDamage: number,
     hitPart: ContactPartRef,
     sourceX: number,
-    sourceY: number
+    sourceY: number,
+    attacker?: CreatureEntity
   ): number {
     if (!target.alive || rawDamage <= 0 || this.testDriveMode) return 0;
 
+    const hookCtx = this.createHookContext();
     let finalDamage = rawDamage;
     if (hitPart.kind === "ORGAN" && hitPart.organIndex !== null && hitPart.organId !== null) {
       const organ = target.organs[hitPart.organIndex];
       const plugin = ORGAN_PLUGINS[hitPart.organId];
       if (organ && organ.disabledTicks === 0 && plugin.modifyIncomingDamage) {
-        const reduced = plugin.modifyIncomingDamage(target, organ, finalDamage);
+        const reduced = plugin.modifyIncomingDamage(
+          hookCtx,
+          target,
+          organ,
+          finalDamage,
+          sourceX,
+          sourceY
+        );
         if (reduced < finalDamage) {
           this.emitCue(
             "CHITIN_BLOCK",
             organ.worldX,
             organ.worldY,
             Math.min(1, finalDamage / 25),
-            20,
-            ORGAN_SPECS.CHITIN_PLATE.accentColor
+            24,
+            ORGAN_SPECS.CHITIN_PLATE.accentColor,
+            finalDamage >= 10 ? "BLOCKED" : undefined
           );
         }
         finalDamage = reduced;
       }
     }
 
+    const prevHpFrac = target.hp / target.maxHp;
     target.hp = Math.max(0, target.hp - finalDamage);
     target.hitFlashTicks = Math.max(target.hitFlashTicks, 7);
-    target.wobbleAmp = Math.min(0.24, target.wobbleAmp + Math.min(0.12, finalDamage * 0.004));
+    target.wobbleAmp = Math.min(0.26, target.wobbleAmp + Math.min(0.14, finalDamage * 0.0045));
+
+    if (finalDamage >= 8) {
+      this.emitCue(
+        "CALLOUT",
+        target.x,
+        target.y - target.coreRadius - 10,
+        Math.min(1.2, finalDamage / 25),
+        0,
+        finalDamage >= 22 ? "#f97316" : "#f8fafc",
+        `-${Math.round(finalDamage)}`
+      );
+    }
+
+    // MITOSIS_BUD trigger: heavy hit (>=20 dmg) or crossing below 50% HP
+    if (
+      target.alive &&
+      !target.isClone &&
+      hasMutation(target, "MITOSIS_BUD") &&
+      target.mitosisCooldownTicks === 0 &&
+      (finalDamage >= SIM_CONFIG.mutationMitosisHeavyHitThreshold ||
+        (prevHpFrac >= 0.5 && target.hp / target.maxHp < 0.5))
+    ) {
+      this.spawnMitosisClone(target);
+    }
 
     if (target.hp <= 0 && target.alive) {
       target.alive = false;
-      this.emitCue("CREATURE_KO", target.x, target.y, 1.2, 65, target.color);
-      this.hitStopTicks = Math.max(this.hitStopTicks, 5);
+      this.emitCue("CREATURE_KO", target.x, target.y, 1.35, 85, target.color, "KO!");
+      if (!target.isClone) {
+        this.hitStopTicks = Math.max(this.hitStopTicks, 5);
+      }
     }
 
-    void sourceX;
-    void sourceY;
+    void attacker;
     return finalDamage;
+  }
+
+  private triggerChainReaction(
+    creature: CreatureEntity,
+    originSocket: SocketIndex
+  ): void {
+    // Strict guard against infinite recursion (depth 0 + 90-tick / 1.5s internal cooldown)
+    if (
+      this.chainDepth > 0 ||
+      !hasMutation(creature, "CHAIN_REACTION") ||
+      creature.chainReactionCooldownTicks > 0
+    ) {
+      return;
+    }
+
+    creature.chainReactionCooldownTicks =
+      SIM_CONFIG.mutationChainReactionCooldownTicks;
+    this.chainDepth++;
+
+    try {
+      const hookCtx = this.createHookContext();
+      const adjIndices = getAdjacentOrganIndices(creature, originSocket);
+      let triggeredAny = false;
+
+      for (let i = 0; i < adjIndices.length; i++) {
+        const idx = adjIndices[i];
+        const org = creature.organs[idx];
+        if (!org || org.disabledTicks > 0) continue;
+        const plugin = ORGAN_PLUGINS[org.mount.organId];
+        if (plugin.onTickActive) {
+          plugin.onTickActive(hookCtx, creature, org, idx, EMPTY_INPUT, true);
+          triggeredAny = true;
+        }
+      }
+
+      if (triggeredAny) {
+        this.emitCue(
+          "CHAIN_TRIGGER",
+          creature.x,
+          creature.y,
+          1.15,
+          56,
+          "#f97316",
+          "CHAIN!"
+        );
+      }
+    } finally {
+      this.chainDepth--;
+    }
+  }
+
+  private detonateSporeMine(mine: ArenaToyEntity): void {
+    if (mine.kind !== "SPORE_MINE" || mine.disabledTicks > 0) return;
+
+    mine.disabledTicks = SIM_CONFIG.sporeMineRespawnTicks;
+    mine.flashTicks = 16;
+
+    const radius = SIM_CONFIG.sporeMineExplosionRadius;
+    const impulse = SIM_CONFIG.sporeMineExplosionImpulse;
+    const damage = SIM_CONFIG.sporeMineExplosionDamage;
+
+    // Blast all nearby creatures
+    for (let i = 0; i < this.creatures.length; i++) {
+      const target = this.creatures[i];
+      if (!target.alive) continue;
+      const dx = target.x - mine.x;
+      const dy = target.y - mine.y;
+      const dist = Math.hypot(dx, dy);
+      const effDist = Math.max(0, dist - target.coreRadius);
+      if (effDist > radius) continue;
+
+      const falloff = Math.max(0.35, 1 - effDist / (radius * 1.12));
+      const nx = dist > 1e-5 ? dx / dist : 1;
+      const ny = dist > 1e-5 ? dy / dist : 0;
+
+      this.applyScaledKnockback(
+        target,
+        nx * impulse * falloff,
+        ny * impulse * falloff,
+        target.x - nx * target.coreRadius * 0.35,
+        target.y - ny * target.coreRadius * 0.35
+      );
+
+      const part = findFacingPart(target, mine.x, mine.y);
+      this.applyDamage(target, damage * falloff, part, mine.x, mine.y);
+    }
+
+    // Pinball impulse onto other nearby Spore Mines!
+    for (let i = 0; i < this.arenaToys.length; i++) {
+      const other = this.arenaToys[i];
+      if (other.id === mine.id || other.isStatic || other.disabledTicks > 0) continue;
+      const dx = other.x - mine.x;
+      const dy = other.y - mine.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius * 1.15) continue;
+      const nx = dist > 1e-5 ? dx / dist : 1;
+      const ny = dist > 1e-5 ? dy / dist : 0;
+      applyImpulseToToy(other, nx * impulse * 0.55, ny * impulse * 0.55);
+    }
+
+    this.emitCue("MINE_EXPLODE", mine.x, mine.y, 1.35, radius, "#fb923c", "BOOM!");
+    if (!this.testDriveMode) {
+      this.hitStopTicks = Math.max(this.hitStopTicks, 3);
+    }
+  }
+
+  private detonateBombGlob(proj: ProjectileEntity): void {
+    const radius = proj.explosionRadius ?? SIM_CONFIG.synergyBombExplosionRadius;
+    const impulse = SIM_CONFIG.synergyBombExplosionImpulse;
+    const damage = SIM_CONFIG.synergyBombExplosionDamage;
+    const owner = this.creatures.find((c) => c.id === proj.ownerCreatureId);
+
+    for (let i = 0; i < this.creatures.length; i++) {
+      const target = this.creatures[i];
+      if (!target.alive || target.id === proj.ownerCreatureId) continue;
+      if (target.isClone && target.ownerCreatureId === proj.ownerCreatureId) continue;
+
+      const dx = target.x - proj.x;
+      const dy = target.y - proj.y;
+      const dist = Math.hypot(dx, dy);
+      const effDist = Math.max(0, dist - target.coreRadius);
+      if (effDist > radius) continue;
+
+      const falloff = Math.max(0.35, 1 - effDist / (radius * 1.15));
+      const nx = dist > 1e-5 ? dx / dist : 1;
+      const ny = dist > 1e-5 ? dy / dist : 0;
+
+      this.applyScaledKnockback(
+        target,
+        nx * impulse * falloff,
+        ny * impulse * falloff,
+        proj.x,
+        proj.y
+      );
+      const part = findFacingPart(target, proj.x, proj.y);
+      this.applyDamage(target, damage * falloff, part, proj.x, proj.y, owner);
+    }
+
+    // Trigger Spore Mines caught in bomb AoE!
+    for (let i = 0; i < this.arenaToys.length; i++) {
+      const toy = this.arenaToys[i];
+      if (toy.isStatic || toy.disabledTicks > 0) continue;
+      const d = Math.hypot(toy.x - proj.x, toy.y - proj.y);
+      if (d - toy.radius <= radius) {
+        this.detonateSporeMine(toy);
+      }
+    }
+
+    this.emitCue("BOMB_EXPLODE", proj.x, proj.y, 1.15, radius, "#f97316");
   }
 
   private createHookContext(): OrganHookContext {
     return {
       creatures: this.creatures,
-      applyDamage: (target, rawDamage, hitPart, sx, sy) =>
-        this.applyDamage(target, rawDamage, hitPart, sx, sy),
+      arenaToys: this.arenaToys,
+      tethers: this.tethers,
+      knockbackScalingEnabled: this.physicsOptions.knockbackScalingEnabled ?? true,
+      applyDamage: (target, rawDamage, hitPart, sx, sy, attacker) =>
+        this.applyDamage(target, rawDamage, hitPart, sx, sy, attacker),
+      applyScaledKnockback: (target, ix, iy, wx, wy) =>
+        this.applyScaledKnockback(target, ix, iy, wx, wy),
+      healCreature: (target, amount) => this.healCreature(target, amount),
       spawnProjectile: (params) => {
         this.projectiles.push({
           id: this.nextEntityId++,
+          hitCreatureIds: [],
           ...params,
         });
       },
-      emitCue: (kind, x, y, intensity, radius, color) =>
-        this.emitCue(kind, x, y, intensity, radius, color),
+      scheduleDelayedFire: (creatureId, organIndex, delayTicks) => {
+        this.pendingDelayedFires.push({
+          creatureId,
+          organIndex,
+          fireAtTick: this.tick + delayTicks,
+        });
+      },
+      triggerChainReaction: (creature, originSocket) =>
+        this.triggerChainReaction(creature, originSocket),
+      emitCue: (kind, x, y, intensity, radius, color, label) =>
+        this.emitCue(kind, x, y, intensity, radius, color, label),
       requestHitStop: (ticks) => {
         if (!this.testDriveMode) {
           this.hitStopTicks = Math.max(this.hitStopTicks, ticks);
@@ -225,12 +604,12 @@ export class ArenaSimulation {
     sourceCreatureId: number;
     sourceSocket: SocketIndex;
     targetCreatureId: number;
+    targetToyId?: number;
     restLength?: number;
     stiffness?: number;
     damping?: number;
     ticksRemaining?: number;
   }): TetherConstraint {
-    // Replace existing tether from the same socket so a single harpoon cannot stack infinite springs
     this.tethers = this.tethers.filter(
       (t) =>
         !(
@@ -244,9 +623,10 @@ export class ArenaSimulation {
       sourceCreatureId: params.sourceCreatureId,
       sourceSocket: params.sourceSocket,
       targetCreatureId: params.targetCreatureId,
+      targetToyId: params.targetToyId,
       restLength: params.restLength ?? spec.harpoonRestLength ?? 92,
-      stiffness: params.stiffness ?? spec.harpoonStiffness ?? 18,
-      damping: params.damping ?? spec.harpoonDamping ?? 2.8,
+      stiffness: params.stiffness ?? spec.harpoonStiffness ?? 24,
+      damping: params.damping ?? spec.harpoonDamping ?? 3.1,
       ticksRemaining: params.ticksRemaining ?? spec.harpoonTetherTicks ?? 150,
     };
     this.tethers.push(tether);
@@ -260,7 +640,6 @@ export class ArenaSimulation {
     this.tickCues = [];
     this.lastContacts = [];
 
-    // Hit-stop freezes combat kinematics briefly for crisp tactile impact feel
     if (this.hitStopTicks > 0) {
       this.hitStopTicks--;
       return this.getSnapshot();
@@ -279,48 +658,169 @@ export class ArenaSimulation {
       }
     }
 
-    // 2. Tick timers & active organ triggers (60 Hz)
+    // 2. Tick Arena Toy respawn timers & pulse animations
+    for (let i = 0; i < this.arenaToys.length; i++) {
+      const toy = this.arenaToys[i];
+      toy.pulsePhase += 0.08;
+      if (toy.flashTicks > 0) toy.flashTicks--;
+      if (toy.disabledTicks > 0) {
+        toy.disabledTicks--;
+        if (toy.disabledTicks === 0 && toy.kind === "SPORE_MINE") {
+          const maxR = Math.max(45, this.safeRadius - 55);
+          const ang = this.prng.range(0, Math.PI * 2);
+          const dist = this.prng.range(30, maxR * 0.78);
+          respawnArenaToy(toy, Math.cos(ang) * dist, Math.sin(ang) * dist);
+        }
+      }
+    }
+
+    // 3. Tick creature timers, Mitosis clones, Centrifuge Overclock, & active organ triggers
     const hookCtx = this.createHookContext();
 
     for (let i = 0; i < this.creatures.length; i++) {
       const c = this.creatures[i];
       if (!c.alive) continue;
 
+      if (c.isClone) {
+        c.cloneTicksRemaining--;
+        const owner = this.creatures.find((o) => o.id === c.ownerCreatureId);
+        if (c.cloneTicksRemaining <= 0 || !owner || !owner.alive) {
+          c.alive = false;
+          continue;
+        }
+      }
+
       if (c.hitFlashTicks > 0) c.hitFlashTicks--;
-      c.wobblePhase += 0.14 + Math.min(0.25, Math.hypot(c.vx, c.vy) * 0.0005);
+      if (c.chainReactionCooldownTicks > 0) c.chainReactionCooldownTicks--;
+      if (c.mitosisCooldownTicks > 0) c.mitosisCooldownTicks--;
+      if (c.vampirismSurgeTicks > 0) c.vampirismSurgeTicks--;
+
+      const speed = Math.hypot(c.vx, c.vy);
+      c.wobblePhase += 0.14 + Math.min(0.28, speed * 0.0005);
       c.wobbleAmp = Math.max(0.035, c.wobbleAmp * 0.92);
 
-      const input = inputsByCreatureId[c.id] ?? EMPTY_INPUT;
+      // Compute clone homing input automatically if not supplied
+      let input = inputsByCreatureId[c.id];
+      if (!input) {
+        input = c.isClone ? this.computeCloneInput(c) : EMPTY_INPUT;
+      }
       c.lastThrottle = input.throttle;
       c.lastBoost = input.boost;
 
+      // CENTRIFUGE_OVERCLOCK accelerates ALL organ cooldown ticks up to 3x at high spin!
+      const cdRate = getCentrifugeCooldownMultiplier(c);
+
       for (let o = 0; o < c.organs.length; o++) {
         const organ = c.organs[o];
-        if (organ.cooldownTicks > 0) organ.cooldownTicks--;
         if (organ.flashTicks > 0) organ.flashTicks--;
+        if (organ.synergyCooldownTicks > 0) organ.synergyCooldownTicks--;
+
+        if (organ.cooldownTicks > 0) {
+          const fracKey = `${c.id}:${o}`;
+          const prevFrac = this.cooldownFractions.get(fracKey) ?? 0;
+          const totalDec = prevFrac + cdRate;
+          const whole = Math.floor(totalDec);
+          this.cooldownFractions.set(fracKey, totalDec - whole);
+          organ.cooldownTicks = Math.max(0, organ.cooldownTicks - whole);
+        }
+
         if (organ.disabledTicks > 0) {
           organ.disabledTicks--;
           if (organ.disabledTicks === 0) {
-            // Volatile Blister finished regrowing -> restore composite mass/inertia
             recomputeMassProperties(c);
           }
           continue;
         }
 
+        // SUPERHEATED_LANCE visual + combat state
+        if (organ.mount.organId === "BONE_SPIKE") {
+          const hasSuperheat = socketHasSynergy(
+            c.activeSynergies,
+            organ.mount.socket,
+            "SUPERHEATED_LANCE"
+          );
+          organ.superheated =
+            hasSuperheat &&
+            (input.boost || speed > SIM_CONFIG.synergySuperheatedSpeedThreshold);
+        } else {
+          organ.superheated = false;
+        }
+
         const plugin = ORGAN_PLUGINS[organ.mount.organId];
         if (plugin.onTickActive) {
-          plugin.onTickActive(hookCtx, c, organ, input);
+          plugin.onTickActive(hookCtx, c, organ, o, input, false);
         }
+      }
+
+      // GRAVITY_STOMACH visual cue when holding Boost
+      if (input.boost && hasMutation(c, "GRAVITY_STOMACH") && this.tick % 8 === 0) {
+        this.emitCue(
+          "GRAVITY_PULL",
+          c.x,
+          c.y,
+          0.75,
+          SIM_CONFIG.mutationGravityRadius,
+          "#c084fc"
+        );
       }
     }
 
-    // 3. Step 240 Hz rigid-body physics substeps
+    // 3b. Process deterministic DOUBLE_TAP_REFLEX delayed follow-up shots
+    const remainingDelayed: PendingDelayedFire[] = [];
+    for (let i = 0; i < this.pendingDelayedFires.length; i++) {
+      const df = this.pendingDelayedFires[i];
+      if (this.tick >= df.fireAtTick) {
+        const c = this.creatures.find((cr) => cr.id === df.creatureId);
+        const org = c?.organs[df.organIndex];
+        if (c && c.alive && org && org.disabledTicks === 0) {
+          const plugin = ORGAN_PLUGINS[org.mount.organId];
+          if (plugin.onTickActive) {
+            plugin.onTickActive(hookCtx, c, org, df.organIndex, EMPTY_INPUT, true);
+          }
+        }
+      } else {
+        remainingDelayed.push(df);
+      }
+    }
+    this.pendingDelayedFires = remainingDelayed;
+
+    // 3c. SLINGSHOT_WHIP check: tethered enemy pulled within Bumper Sac range auto-fires overcharged blast!
+    for (let i = 0; i < this.tethers.length; i++) {
+      const t = this.tethers[i];
+      if (t.ticksRemaining <= 0 || t.targetToyId) continue;
+      const src = this.creatures.find((c) => c.id === t.sourceCreatureId);
+      const tgt = this.creatures.find((c) => c.id === t.targetCreatureId);
+      if (!src || !tgt || !src.alive || !tgt.alive) continue;
+
+      const bumperSocket = getSynergyPartnerSocket(
+        src.activeSynergies,
+        t.sourceSocket,
+        "SLINGSHOT_WHIP"
+      );
+      if (bumperSocket === null) continue;
+      const bumper = src.organs.find((o) => o.mount.socket === bumperSocket);
+      if (!bumper || bumper.disabledTicks > 0 || bumper.synergyCooldownTicks > 0) continue;
+
+      const dist = Math.hypot(tgt.x - bumper.worldX, tgt.y - bumper.worldY) - tgt.coreRadius;
+      if (dist <= SIM_CONFIG.synergySlingshotRange) {
+        bumper.synergyCooldownTicks = SIM_CONFIG.synergySlingshotCooldownTicks;
+        fireBumperBlast(hookCtx, src, bumper, {
+          overcharged: true,
+          freeTrigger: true,
+        });
+      }
+    }
+
+    // 4. Step 240 Hz rigid-body physics substeps (Creatures + Arena Toys + Gravity Stomach + Tethers)
     const physicsResult = stepPhysicsSubsteps(
       this.creatures,
+      this.arenaToys,
       this.tethers,
       this.arenaRadius,
-      (creature) => {
-        const input = inputsByCreatureId[creature.id] ?? EMPTY_INPUT;
+      (creature, subDt) => {
+        const input =
+          inputsByCreatureId[creature.id] ??
+          (creature.isClone ? this.computeCloneInput(creature) : EMPTY_INPUT);
         applyCoreControlForces(creature, input);
         for (let o = 0; o < creature.organs.length; o++) {
           const organ = creature.organs[o];
@@ -329,6 +829,11 @@ export class ArenaSimulation {
           if (plugin.onSubstepForce) {
             plugin.onSubstepForce(creature, organ, input);
           }
+        }
+
+        // GRAVITY_STOMACH: holding Boost emits 220px pull on mines, projectiles, and nearby foes!
+        if (input.boost && hasMutation(creature, "GRAVITY_STOMACH")) {
+          this.applyGravityStomachForces(creature, subDt);
         }
       },
       this.physicsOptions
@@ -339,7 +844,7 @@ export class ArenaSimulation {
     }
     this.lastContacts = physicsResult.contacts;
 
-    // 4. Dispatch typed ContactEvents to organ onContact hooks (post-impulse resolution)
+    // 5. Dispatch typed Creature-vs-Creature ContactEvents
     const creatureById = new Map<number, CreatureEntity>();
     for (let i = 0; i < this.creatures.length; i++) {
       creatureById.set(this.creatures[i].id, this.creatures[i]);
@@ -351,49 +856,82 @@ export class ArenaSimulation {
       const bodyB = creatureById.get(ev.bodyBId);
       if (!bodyA || !bodyB || !bodyA.alive || !bodyB.alive) continue;
 
-      // Wobble membranes on impact
-      const impactWobble = Math.min(0.16, ev.closingSpeed * 0.00045);
-      bodyA.wobbleAmp = Math.min(0.24, bodyA.wobbleAmp + impactWobble);
-      bodyB.wobbleAmp = Math.min(0.24, bodyB.wobbleAmp + impactWobble);
+      const impactWobble = Math.min(0.18, ev.closingSpeed * 0.0005);
+      bodyA.wobbleAmp = Math.min(0.26, bodyA.wobbleAmp + impactWobble);
+      bodyB.wobbleAmp = Math.min(0.26, bodyB.wobbleAmp + impactWobble);
 
       if (ev.closingSpeed >= 75) {
         this.emitCue(
           "COLLISION_THUD",
           ev.worldX,
           ev.worldY,
-          Math.min(1.2, ev.closingSpeed / 320),
-          16
+          Math.min(1.25, ev.closingSpeed / 300),
+          18
         );
       }
 
-      // Passive high-speed ramming damage (mild, rewards heavy momentum)
+      // BOUNCY_MEMBRANE bonus slam knockback & spin sparks on creature collisions
+      if (ev.closingSpeed >= 100) {
+        if (hasMutation(bodyA, "BOUNCY_MEMBRANE")) {
+          this.applyScaledKnockback(
+            bodyB,
+            ev.normalX * SIM_CONFIG.mutationBouncySlamImpulse,
+            ev.normalY * SIM_CONFIG.mutationBouncySlamImpulse,
+            ev.worldX,
+            ev.worldY
+          );
+          this.emitCue("BUMPER_BOING", ev.worldX, ev.worldY, 0.85, 36, "#fbbf24");
+        }
+        if (hasMutation(bodyB, "BOUNCY_MEMBRANE")) {
+          this.applyScaledKnockback(
+            bodyA,
+            -ev.normalX * SIM_CONFIG.mutationBouncySlamImpulse,
+            -ev.normalY * SIM_CONFIG.mutationBouncySlamImpulse,
+            ev.worldX,
+            ev.worldY
+          );
+          this.emitCue("BUMPER_BOING", ev.worldX, ev.worldY, 0.85, 36, "#fbbf24");
+        }
+      }
+
+      // Passive high-speed ramming damage + KINETIC_VAMPIRISM
       if (ev.closingSpeed >= SIM_CONFIG.passiveImpactDamageThreshold) {
         const excess = ev.closingSpeed - SIM_CONFIG.passiveImpactDamageThreshold;
         const baseDmg = excess * SIM_CONFIG.passiveImpactDamageScale;
         const massRatioAtoB = bodyA.totalMass / (bodyA.totalMass + bodyB.totalMass);
-        this.applyDamage(bodyB, baseDmg * massRatioAtoB * 1.4, ev.partB, ev.worldX, ev.worldY);
-        this.applyDamage(bodyA, baseDmg * (1 - massRatioAtoB) * 1.4, ev.partA, ev.worldX, ev.worldY);
+        const dmgToB = this.applyDamage(
+          bodyB,
+          baseDmg * massRatioAtoB * 1.45,
+          ev.partB,
+          ev.worldX,
+          ev.worldY,
+          bodyA
+        );
+        const dmgToA = this.applyDamage(
+          bodyA,
+          baseDmg * (1 - massRatioAtoB) * 1.45,
+          ev.partA,
+          ev.worldX,
+          ev.worldY,
+          bodyB
+        );
+        if (dmgToB > 0) this.applyKineticVampirism(bodyA, ev.closingSpeed, dmgToB);
+        if (dmgToA > 0) this.applyKineticVampirism(bodyB, ev.closingSpeed, dmgToA);
       }
 
-      // Organ A hook (normal points A -> B)
+      // Organ A hook
       if (ev.partA.kind === "ORGAN" && ev.partA.organIndex !== null && ev.partA.organId !== null) {
         const organA = bodyA.organs[ev.partA.organIndex];
         const pluginA = ORGAN_PLUGINS[ev.partA.organId];
         if (organA && organA.disabledTicks === 0 && pluginA.onContact) {
-          pluginA.onContact(
-            hookCtx,
-            bodyA,
-            organA,
-            bodyB,
-            ev.partB,
-            ev,
-            ev.normalX,
-            ev.normalY
-          );
+          const prevHp = bodyB.hp;
+          pluginA.onContact(hookCtx, bodyA, organA, bodyB, ev.partB, ev, ev.normalX, ev.normalY);
+          const dealt = Math.max(0, prevHp - bodyB.hp);
+          if (dealt > 0) this.applyKineticVampirism(bodyA, ev.closingSpeed, dealt);
         }
       }
 
-      // Organ B hook (outward normal from B -> A is -ev.normal)
+      // Organ B hook
       if (
         bodyA.alive &&
         bodyB.alive &&
@@ -404,6 +942,7 @@ export class ArenaSimulation {
         const organB = bodyB.organs[ev.partB.organIndex];
         const pluginB = ORGAN_PLUGINS[ev.partB.organId];
         if (organB && organB.disabledTicks === 0 && pluginB.onContact) {
+          const prevHp = bodyA.hp;
           pluginB.onContact(
             hookCtx,
             bodyB,
@@ -414,27 +953,62 @@ export class ArenaSimulation {
             -ev.normalX,
             -ev.normalY
           );
+          const dealt = Math.max(0, prevHp - bodyA.hp);
+          if (dealt > 0) this.applyKineticVampirism(bodyB, ev.closingSpeed, dealt);
         }
       }
     }
 
-    // 5. Update & collide projectiles
+    // 5b. Dispatch Arena Toy Contact Events (Spore Mine detonation & Coral Pillar pinball bounce)
+    for (let i = 0; i < physicsResult.toyContacts.length; i++) {
+      const tc = physicsResult.toyContacts[i];
+      const toy = this.arenaToys.find((t) => t.id === tc.toyId);
+      if (!toy || toy.disabledTicks > 0) continue;
+
+      if (toy.kind === "CORAL_PILLAR") {
+        toy.flashTicks = 10;
+        if (tc.closingSpeed > 65) {
+          this.emitCue(
+            "CORAL_BOUNCE",
+            tc.worldX,
+            tc.worldY,
+            Math.min(1.2, tc.closingSpeed / 240),
+            44,
+            "#f472b6"
+          );
+        }
+      } else if (toy.kind === "SPORE_MINE") {
+        toy.flashTicks = 8;
+        if (tc.closingSpeed >= SIM_CONFIG.sporeMineTriggerSpeed) {
+          this.detonateSporeMine(toy);
+        } else if (tc.closingSpeed > 55) {
+          this.emitCue("BUMPER_BOING", tc.worldX, tc.worldY, 0.65, 24, "#fb923c");
+        }
+      }
+    }
+
+    // 6. Update & collide projectiles (vs Creatures AND Arena Toys)
     this.stepProjectilesAndCollisions();
 
-    // 6. Tick tether lifetimes
+    // 7. Tick tether lifetimes
     const activeTethers: TetherConstraint[] = [];
     for (let i = 0; i < this.tethers.length; i++) {
       const t = this.tethers[i];
       t.ticksRemaining--;
       const src = creatureById.get(t.sourceCreatureId);
-      const tgt = creatureById.get(t.targetCreatureId);
-      if (t.ticksRemaining > 0 && src && tgt && src.alive && tgt.alive) {
-        activeTethers.push(t);
+      if (t.ticksRemaining <= 0 || !src || !src.alive) continue;
+
+      if (t.targetToyId && t.targetToyId > 0) {
+        const toy = this.arenaToys.find((at) => at.id === t.targetToyId);
+        if (toy && toy.disabledTicks === 0) activeTethers.push(t);
+      } else {
+        const tgt = creatureById.get(t.targetCreatureId);
+        if (tgt && tgt.alive) activeTethers.push(t);
       }
     }
     this.tethers = activeTethers;
 
-    // 7. Corrosive Abyss Rim damage
+    // 8. Corrosive Abyss Rim damage (respecting RIM_WALKER -65% damage!)
     const corrosiveEnabled = this.physicsOptions.corrosiveRimEnabled ?? !this.testDriveMode;
     for (let i = 0; i < this.creatures.length; i++) {
       const c = this.creatures[i];
@@ -443,7 +1017,10 @@ export class ArenaSimulation {
       c.inCorrosiveRim = distFromCenter > this.safeRadius;
       if (corrosiveEnabled && c.inCorrosiveRim) {
         const depthFactor = 1 + Math.min(1.5, (distFromCenter - this.safeRadius) / 140);
-        const dmg = SIM_CONFIG.corrosiveDps * SIM_CONFIG.dt * depthFactor;
+        const rimMult = hasMutation(c, "RIM_WALKER")
+          ? SIM_CONFIG.mutationRimWalkerDamageMult
+          : 1;
+        const dmg = SIM_CONFIG.corrosiveDps * SIM_CONFIG.dt * depthFactor * rimMult;
         this.applyDamage(
           c,
           dmg,
@@ -457,15 +1034,15 @@ export class ArenaSimulation {
       }
     }
 
-    // 8. Check match victory condition
-    if (!this.testDriveMode && this.winnerId === null && this.creatures.length > 1) {
-      const aliveList = this.creatures.filter((c) => c.alive);
+    // 9. Check match victory condition (ignoring temporary Mitosis clones!)
+    const nonClones = this.creatures.filter((c) => !c.isClone);
+    if (!this.testDriveMode && this.winnerId === null && nonClones.length > 1) {
+      const aliveList = nonClones.filter((c) => c.alive);
       if (aliveList.length === 1) {
         this.winnerId = aliveList[0].blueprintId;
       } else if (aliveList.length === 0) {
         this.winnerId = "DRAW";
       } else if (this.tick >= SIM_CONFIG.maxMatchTicks) {
-        // Tie-break by highest remaining HP, then closest to center
         aliveList.sort((a, b) => {
           if (Math.abs(b.hp - a.hp) > 0.01) return b.hp - a.hp;
           return Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y);
@@ -477,6 +1054,104 @@ export class ArenaSimulation {
     return this.getSnapshot();
   }
 
+  private applyKineticVampirism(
+    attacker: CreatureEntity,
+    closingSpeed: number,
+    damageDealt: number
+  ): void {
+    if (
+      !attacker.alive ||
+      !hasMutation(attacker, "KINETIC_VAMPIRISM") ||
+      closingSpeed <= SIM_CONFIG.mutationVampirismSpeedThreshold
+    ) {
+      return;
+    }
+    const heal = damageDealt * SIM_CONFIG.mutationVampirismHealFrac;
+    this.healCreature(attacker, heal);
+    attacker.vampirismSurgeTicks = SIM_CONFIG.mutationVampirismSurgeTicks;
+    if (heal >= 2) {
+      this.emitCue(
+        "VAMPIRISM_HEAL",
+        attacker.x,
+        attacker.y,
+        0.75,
+        28,
+        "#fb7185",
+        `+${Math.round(heal)} HP`
+      );
+    }
+  }
+
+  private applyGravityStomachForces(creature: CreatureEntity, subDt: number): void {
+    const rMax = SIM_CONFIG.mutationGravityRadius;
+
+    // Pull nearby enemy creatures subtly inward
+    for (let i = 0; i < this.creatures.length; i++) {
+      const other = this.creatures[i];
+      if (!other.alive || other.id === creature.id) continue;
+      if (other.isClone && other.ownerCreatureId === creature.id) continue;
+      const dx = creature.x - other.x;
+      const dy = creature.y - other.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 36 && dist <= rMax) {
+        const pull = SIM_CONFIG.mutationGravityForceCreatures * (1 - dist / (rMax * 1.15));
+        applyForceAtWorldPoint(other, (dx / dist) * pull, (dy / dist) * pull, other.x, other.y);
+      }
+    }
+
+    // Slurp Spore Mines strongly inward so you can whip them back out!
+    for (let i = 0; i < this.arenaToys.length; i++) {
+      const toy = this.arenaToys[i];
+      if (toy.isStatic || toy.disabledTicks > 0) continue;
+      const dx = creature.x - toy.x;
+      const dy = creature.y - toy.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 28 && dist <= rMax * 1.15) {
+        const pull = SIM_CONFIG.mutationGravityForceMines * (1 - dist / (rMax * 1.25));
+        applyForceToToy(toy, (dx / dist) * pull, (dy / dist) * pull);
+      }
+    }
+
+    // Bend nearby enemy projectiles into orbit/pull
+    for (let i = 0; i < this.projectiles.length; i++) {
+      const p = this.projectiles[i];
+      if (p.ownerCreatureId === creature.id) continue;
+      const dx = creature.x - p.x;
+      const dy = creature.y - p.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > 20 && dist <= rMax) {
+        const accel = SIM_CONFIG.mutationGravityForceProjectiles;
+        applyForceToProjectile(p, (dx / dist) * accel, (dy / dist) * accel, subDt);
+      }
+    }
+  }
+
+  private computeCloneInput(clone: CreatureEntity): ControlInput {
+    let target: CreatureEntity | null = null;
+    let bestD = Infinity;
+    for (let i = 0; i < this.creatures.length; i++) {
+      const c = this.creatures[i];
+      if (!c.alive || c.id === clone.id || c.id === clone.ownerCreatureId || c.isClone) {
+        continue;
+      }
+      const d = Math.hypot(c.x - clone.x, c.y - clone.y);
+      if (d < bestD) {
+        bestD = d;
+        target = c;
+      }
+    }
+    if (!target) return EMPTY_INPUT;
+    let diff = Math.atan2(target.y - clone.y, target.x - clone.x) - clone.angle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    return {
+      throttle: 1,
+      turn: Math.abs(diff) < 0.1 ? 0 : diff > 0 ? 1 : -1,
+      boost: bestD < 160,
+      firePrimary: Math.abs(diff) < 0.35 && bestD < 260,
+    };
+  }
+
   private stepProjectilesAndCollisions(): void {
     advanceProjectilePositions(this.projectiles, SIM_CONFIG.dt);
 
@@ -484,14 +1159,72 @@ export class ArenaSimulation {
     for (let i = 0; i < this.projectiles.length; i++) {
       const p = this.projectiles[i];
       p.ticksRemaining--;
-      if (p.ticksRemaining <= 0) continue;
+      if (p.ticksRemaining <= 0) {
+        if (p.kind === "BOMB_GLOB") {
+          this.detonateBombGlob(p);
+        }
+        continue;
+      }
 
-      let hit = false;
+      let consumed = false;
+
+      // 1. Check collision against Arena Toys (Spore Mines & Bouncy Coral Pillars!)
+      for (let t = 0; t < this.arenaToys.length; t++) {
+        const toy = this.arenaToys[t];
+        if (toy.disabledTicks > 0) continue;
+        const dx = p.x - toy.x;
+        const dy = p.y - toy.y;
+        const minDist = p.radius + toy.radius;
+        if (dx * dx + dy * dy <= minDist * minDist) {
+          const dist = Math.hypot(dx, dy) || 1;
+          const nx = dx / dist;
+          const ny = dy / dist;
+
+          if (toy.kind === "CORAL_PILLAR") {
+            // Projectiles ricochet wildly off Bouncy Coral Pillars!
+            bounceProjectileOffToy(p, toy, nx, ny);
+            toy.flashTicks = 8;
+            this.emitCue("CORAL_BOUNCE", p.x, p.y, 0.7, 28, "#f472b6");
+          } else if (toy.kind === "SPORE_MINE") {
+            if (p.kind === "HARPOON" && p.sourceSocket !== undefined) {
+              // Harpoon latches onto Spore Mine so you can WHIP IT into enemies!
+              this.addTetherConstraint({
+                sourceCreatureId: p.ownerCreatureId,
+                sourceSocket: p.sourceSocket,
+                targetCreatureId: 0,
+                targetToyId: toy.id,
+              });
+              this.emitCue(
+                "HARPOON_LATCH",
+                toy.x,
+                toy.y,
+                1.0,
+                32,
+                "#2dd4bf",
+                "MINE LATCH!"
+              );
+              consumed = true;
+            } else {
+              // Acid / Bomb / Siege shots detonate Spore Mines immediately!
+              this.detonateSporeMine(toy);
+              if (p.kind === "BOMB_GLOB") this.detonateBombGlob(p);
+              consumed = true;
+            }
+          }
+          break;
+        }
+      }
+
+      if (consumed) continue;
+
+      // 2. Check collision against enemy Creatures
+      const owner = this.creatures.find((c) => c.id === p.ownerCreatureId);
       for (let c = 0; c < this.creatures.length; c++) {
         const target = this.creatures[c];
         if (!target.alive || target.id === p.ownerCreatureId) continue;
+        if (target.isClone && target.ownerCreatureId === p.ownerCreatureId) continue;
+        if (p.hitCreatureIds?.includes(target.id)) continue;
 
-        // Check organs first (so Chitin Plate intercepts hits cleanly!), then core
         let hitPart: ContactPartRef | null = null;
         for (let o = 0; o < target.organs.length; o++) {
           const org = target.organs[o];
@@ -514,29 +1247,40 @@ export class ArenaSimulation {
         }
 
         if (hitPart) {
-          hit = true;
           const pSpeed = Math.hypot(p.vx, p.vy) || 1;
           const dirX = p.vx / pSpeed;
           const dirY = p.vy / pSpeed;
 
-          applyImpulseAtWorldPoint(
+          this.applyScaledKnockback(
             target,
             dirX * p.knockback,
             dirY * p.knockback,
             p.x,
             p.y
           );
-          this.applyDamage(target, p.damage, hitPart, p.x, p.y);
+          this.applyDamage(target, p.damage, hitPart, p.x, p.y, owner);
+          p.hitCreatureIds?.push(target.id);
 
-          if (p.kind === "ACID_GLOB") {
+          if (p.kind === "BOMB_GLOB") {
+            this.detonateBombGlob(p);
+            consumed = true;
+          } else if (p.kind === "SIEGE_SLUG") {
+            this.emitCue("SIEGE_HIT", p.x, p.y, 1.15, 34, "#a3e635");
+            if (p.pierceRemaining && p.pierceRemaining > 1) {
+              p.pierceRemaining--;
+            } else {
+              consumed = true;
+            }
+          } else if (p.kind === "ACID_GLOB") {
             this.emitCue(
               "ACID_HIT",
               p.x,
               p.y,
-              0.85,
-              22,
+              0.9,
+              24,
               ORGAN_SPECS.RECOIL_SPITTER.accentColor
             );
+            consumed = true;
           } else if (p.kind === "HARPOON" && p.sourceSocket !== undefined) {
             this.addTetherConstraint({
               sourceCreatureId: p.ownerCreatureId,
@@ -547,16 +1291,18 @@ export class ArenaSimulation {
               "HARPOON_LATCH",
               p.x,
               p.y,
-              0.95,
-              24,
-              ORGAN_SPECS.HARPOON_TENDRIL.accentColor
+              1.0,
+              28,
+              ORGAN_SPECS.HARPOON_TENDRIL.accentColor,
+              "WHIP!"
             );
+            consumed = true;
           }
           break;
         }
       }
 
-      if (!hit && Math.hypot(p.x, p.y) <= this.arenaRadius + 160) {
+      if (!consumed && Math.hypot(p.x, p.y) <= this.arenaRadius + 180) {
         surviving.push(p);
       }
     }
@@ -575,9 +1321,15 @@ export class ArenaSimulation {
       safeRadius: this.safeRadius,
       creatures: this.creatures.map((c) => ({
         ...c,
+        mutations: c.mutations.slice(),
+        activeSynergies: c.activeSynergies.map((s) => ({ ...s })),
         organs: c.organs.map((o) => ({ ...o, mount: { ...o.mount } })),
       })),
-      projectiles: this.projectiles.map((p) => ({ ...p })),
+      arenaToys: this.arenaToys.map((t) => ({ ...t })),
+      projectiles: this.projectiles.map((p) => ({
+        ...p,
+        hitCreatureIds: p.hitCreatureIds?.slice(),
+      })),
       tethers: this.tethers.map((t) => ({ ...t })),
       winnerId: this.winnerId,
       hitStopTicks: this.hitStopTicks,

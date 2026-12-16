@@ -45,8 +45,23 @@ function hasAnyNonFinite(snapshot: SimSnapshot): boolean {
       }
     }
   }
+  for (const t of snapshot.arenaToys) {
+    if (
+      !Number.isFinite(t.x) ||
+      !Number.isFinite(t.y) ||
+      !Number.isFinite(t.vx) ||
+      !Number.isFinite(t.vy)
+    ) {
+      return true;
+    }
+  }
   for (const p of snapshot.projectiles) {
-    if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || !Number.isFinite(p.vx) || !Number.isFinite(p.vy)) {
+    if (
+      !Number.isFinite(p.x) ||
+      !Number.isFinite(p.y) ||
+      !Number.isFinite(p.vx) ||
+      !Number.isFinite(p.vy)
+    ) {
       return true;
     }
   }
@@ -54,7 +69,6 @@ function hasAnyNonFinite(snapshot: SimSnapshot): boolean {
 }
 
 function hashSnapshot(snapshot: SimSnapshot): string {
-  // Deterministic canonical JSON digest of all physics state
   return JSON.stringify({
     tick: snapshot.tick,
     safeRadius: snapshot.safeRadius,
@@ -70,8 +84,17 @@ function hashSnapshot(snapshot: SimSnapshot): string {
       hp: c.hp,
       alive: c.alive,
     })),
+    toys: snapshot.arenaToys.map((t) => ({
+      id: t.id,
+      x: t.x,
+      y: t.y,
+      vx: t.vx,
+      vy: t.vy,
+      d: t.disabledTicks,
+    })),
     projectiles: snapshot.projectiles.map((p) => ({
       id: p.id,
+      k: p.kind,
       x: p.x,
       y: p.y,
       vx: p.vx,
@@ -81,6 +104,7 @@ function hashSnapshot(snapshot: SimSnapshot): string {
       id: t.id,
       s: t.sourceCreatureId,
       t: t.targetCreatureId,
+      tt: t.targetToyId ?? 0,
       r: t.ticksRemaining,
     })),
   });
@@ -89,25 +113,28 @@ function hashSnapshot(snapshot: SimSnapshot): string {
 function runHeadlessDuel(
   bpA: CreatureBlueprint,
   bpB: CreatureBlueprint,
-  seed: number
+  seed: number,
+  enableArenaToys = true
 ): { snapshot: SimSnapshot; nonFinite: boolean; outOfBounds: boolean } {
   const sim = new ArenaSimulation(
     [
       { blueprint: bpA, isPlayer: false },
       { blueprint: bpB, isPlayer: false },
     ],
-    { seed }
+    { seed, enableArenaToys }
   );
 
   let nonFinite = false;
   let outOfBounds = false;
   let snap = sim.getSnapshot();
-  const maxBound = SIM_CONFIG.arenaRadius + 260;
+  const maxBound = SIM_CONFIG.arenaRadius + 300;
 
   while (snap.winnerId === null && sim.tick < SIM_CONFIG.maxMatchTicks) {
     const inputs: Record<number, ControlInput> = {};
     for (const c of sim.creatures) {
-      inputs[c.id] = computeBotInput(c, snap);
+      if (!c.isClone) {
+        inputs[c.id] = computeBotInput(c, snap);
+      }
     }
     snap = sim.step(inputs);
     if (hasAnyNonFinite(snap)) {
@@ -119,6 +146,11 @@ function runHeadlessDuel(
         outOfBounds = true;
       }
     }
+    for (const t of snap.arenaToys) {
+      if (Math.hypot(t.x, t.y) > maxBound) {
+        outOfBounds = true;
+      }
+    }
   }
 
   return { snapshot: snap, nonFinite, outOfBounds };
@@ -127,13 +159,13 @@ function runHeadlessDuel(
 function checkInvariant1Determinism(): InvariantResult {
   const bpA = BOT_ARCHETYPES[0].blueprint;
   const bpB = BOT_ARCHETYPES[2].blueprint;
-  const run1 = runHeadlessDuel(bpA, bpB, 42);
-  const run2 = runHeadlessDuel(bpA, bpB, 42);
+  const run1 = runHeadlessDuel(bpA, bpB, 42, true);
+  const run2 = runHeadlessDuel(bpA, bpB, 42, true);
   const h1 = hashSnapshot(run1.snapshot);
   const h2 = hashSnapshot(run2.snapshot);
   const passed = h1 === h2 && !run1.nonFinite && !run2.nonFinite;
   return {
-    name: "1. Determinism (seed 42)",
+    name: "1. Determinism (seed 42, with Arena Toys & Combos)",
     passed,
     detail: passed
       ? `Identical final snapshot hash at tick ${run1.snapshot.tick} (winner: ${run1.snapshot.winnerId})`
@@ -145,7 +177,7 @@ function checkInvariant3AntiTunneling(): InvariantResult {
   const rammer: CreatureBlueprint = {
     id: "test-rammer",
     name: "Rammer",
-    color: "#38bdf8",
+    color: "#22d3ee",
     organs: [
       { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
       { socket: 4, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 },
@@ -163,7 +195,12 @@ function checkInvariant3AntiTunneling(): InvariantResult {
       { blueprint: rammer, isPlayer: true, x: -160, y: 0, angle: 0, vx: SIM_CONFIG.maxSpeed, vy: 0 },
       { blueprint: target, isPlayer: false, x: 20, y: 0, angle: Math.PI, vx: 0, vy: 0 },
     ],
-    { seed: 101, enableShrink: false, physicsOptions: { corrosiveRimEnabled: false } }
+    {
+      seed: 101,
+      enableShrink: false,
+      enableArenaToys: false,
+      physicsOptions: { corrosiveRimEnabled: false },
+    }
   );
 
   let registeredContact = false;
@@ -181,9 +218,9 @@ function checkInvariant3AntiTunneling(): InvariantResult {
   }
 
   const rammerPassedThrough = sim.creatures[0].x > sim.creatures[1].x + 25;
-  const passed = registeredContact && maxTargetVx > 120 && !rammerPassedThrough && !nonFinite;
+  const passed = registeredContact && maxTargetVx > 150 && !rammerPassedThrough && !nonFinite;
   return {
-    name: "3. Anti-Tunneling Proof",
+    name: "3. Anti-Tunneling Proof (740 px/s maxSpeed)",
     passed,
     detail: `contact=${registeredContact}, targetVx=${maxTargetVx.toFixed(1)} px/s, rammerX=${sim.creatures[0].x.toFixed(1)}, targetX=${sim.creatures[1].x.toFixed(1)}`,
   };
@@ -193,7 +230,7 @@ function checkInvariant4LinearMomentumConservation(): InvariantResult {
   const passiveA: CreatureBlueprint = {
     id: "passive-a",
     name: "Passive A",
-    color: "#38bdf8",
+    color: "#22d3ee",
     organs: [{ socket: 0, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 }],
   };
   const passiveB: CreatureBlueprint = {
@@ -211,10 +248,12 @@ function checkInvariant4LinearMomentumConservation(): InvariantResult {
     {
       seed: 202,
       enableShrink: false,
+      enableArenaToys: false,
       physicsOptions: {
         dragEnabled: false,
         corrosiveRimEnabled: false,
         arenaContainmentEnabled: false,
+        knockbackScalingEnabled: false,
       },
     }
   );
@@ -248,7 +287,7 @@ function checkInvariant5SymmetricVsAsymmetricTorque(): InvariantResult {
   const symBp: CreatureBlueprint = {
     id: "sym-jets",
     name: "Symmetric",
-    color: "#38bdf8",
+    color: "#22d3ee",
     organs: [
       { socket: 3, organId: "JET_FLAGELLA", mountAngleOffsetRad: 30 * DEG },
       { socket: 5, organId: "JET_FLAGELLA", mountAngleOffsetRad: -30 * DEG },
@@ -257,20 +296,19 @@ function checkInvariant5SymmetricVsAsymmetricTorque(): InvariantResult {
   const asymBp: CreatureBlueprint = {
     id: "asym-jet",
     name: "Asymmetric",
-    color: "#22d3ee",
+    color: "#e879f9",
     organs: [
-      // Socket 2 is Right (+90 deg); +60 deg rotates nozzle to +150 deg so thrust pushes tangentially
       { socket: 2, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
     ],
   };
 
   const symSim = new ArenaSimulation(
     [{ blueprint: symBp, isPlayer: true, x: 0, y: 0, angle: 0 }],
-    { seed: 301, enableShrink: false, testDriveMode: true }
+    { seed: 301, enableShrink: false, enableArenaToys: false, testDriveMode: true }
   );
   const asymSim = new ArenaSimulation(
     [{ blueprint: asymBp, isPlayer: true, x: 0, y: 0, angle: 0 }],
-    { seed: 302, enableShrink: false, testDriveMode: true }
+    { seed: 302, enableShrink: false, enableArenaToys: false, testDriveMode: true }
   );
 
   for (let t = 0; t < 75; t++) {
@@ -284,11 +322,12 @@ function checkInvariant5SymmetricVsAsymmetricTorque(): InvariantResult {
 
   const symSpin = Math.abs(symSim.creatures[0].angularVelocity);
   const asymSpin = Math.abs(asymSim.creatures[0].angularVelocity);
-  const passed = symSpin < 0.05 && asymSpin > 2.5;
+  // With retuned low angular damping (1.25), single angled jet whips fast (> 6 rad/s)!
+  const passed = symSpin < 0.05 && asymSpin > 5.0;
   return {
     name: "5. Symmetric vs. Asymmetric Torque Proof",
     passed,
-    detail: `sym |ω|=${symSpin.toFixed(4)} rad/s (<0.05), asym |ω|=${asymSpin.toFixed(2)} rad/s (>2.5)`,
+    detail: `sym |ω|=${symSpin.toFixed(4)} rad/s (<0.05), asym |ω|=${asymSpin.toFixed(2)} rad/s (>5.0)`,
   };
 }
 
@@ -302,7 +341,7 @@ function checkInvariant6NewtonsThirdLawRecoil(): InvariantResult {
 
   const sim = new ArenaSimulation(
     [{ blueprint: spitterBp, isPlayer: true, x: 0, y: 0, angle: 0 }],
-    { seed: 401, enableShrink: false, testDriveMode: true }
+    { seed: 401, enableShrink: false, enableArenaToys: false, testDriveMode: true }
   );
 
   const c = sim.creatures[0];
@@ -311,8 +350,8 @@ function checkInvariant6NewtonsThirdLawRecoil(): InvariantResult {
   });
 
   const forwardVx = c.vx;
-  const firedProjectile = sim.projectiles.length === 1 && sim.projectiles[0].vx < -300;
-  const passed = forwardVx > 80 && firedProjectile;
+  const firedProjectile = sim.projectiles.length === 1 && sim.projectiles[0].vx < -350;
+  const passed = forwardVx > 200 && firedProjectile;
   return {
     name: "6. Newton's 3rd Law Recoil Proof",
     passed,
@@ -343,6 +382,7 @@ function checkInvariant7RestitutionSeparation(): InvariantResult {
       {
         seed: 501,
         enableShrink: false,
+        enableArenaToys: false,
         physicsOptions: { dragEnabled: false, corrosiveRimEnabled: false },
       }
     );
@@ -384,17 +424,16 @@ function checkInvariant8TetherStability(): InvariantResult {
   const bpB: CreatureBlueprint = {
     id: "tether-b",
     name: "Tether B",
-    color: "#38bdf8",
+    color: "#22d3ee",
     organs: [{ socket: 4, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 }],
   };
 
-  // Place them facing AWAY from each other while tethered and boosting in opposite directions!
   const sim = new ArenaSimulation(
     [
       { blueprint: bpA, isPlayer: true, x: -70, y: 0, angle: Math.PI },
       { blueprint: bpB, isPlayer: false, x: 70, y: 0, angle: 0 },
     ],
-    { seed: 601, enableShrink: false, testDriveMode: true }
+    { seed: 601, enableShrink: false, enableArenaToys: false, testDriveMode: true }
   );
 
   sim.addTetherConstraint({
@@ -431,7 +470,7 @@ function checkInvariant8TetherStability(): InvariantResult {
   const passed =
     !nonFinite &&
     maxSpeedSeen <= SIM_CONFIG.maxSpeed + 1e-3 &&
-    maxDistSeen < 720;
+    maxDistSeen < 820;
 
   return {
     name: "8. Tether Stability Under Opposite Boosts",
@@ -440,9 +479,220 @@ function checkInvariant8TetherStability(): InvariantResult {
   };
 }
 
+function checkInvariant10AdjacencySynergies(): InvariantResult {
+  // Part A: VOLATILE_BLISTER + RECOIL_SPITTER -> BOMB_LOBBER spawns explosive BOMB_GLOB
+  const bombBp: CreatureBlueprint = {
+    id: "syn-bomb",
+    name: "Bomb Lobber",
+    color: "#f97316",
+    organs: [
+      { socket: 0, organId: "RECOIL_SPITTER", mountAngleOffsetRad: 0 },
+      { socket: 1, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
+    ],
+  };
+  const bombSim = new ArenaSimulation(
+    [{ blueprint: bombBp, isPlayer: true, x: 0, y: 0, angle: 0 }],
+    { seed: 701, enableShrink: false, enableArenaToys: false, testDriveMode: true }
+  );
+  bombSim.step({
+    [bombSim.creatures[0].id]: { throttle: 0, turn: 0, boost: false, firePrimary: true },
+  });
+  const spawnedBombGlob =
+    bombSim.projectiles.length === 1 &&
+    bombSim.projectiles[0].kind === "BOMB_GLOB" &&
+    (bombSim.projectiles[0].explosionRadius ?? 0) > 0;
+
+  // Part B: JET_FLAGELLA + BONE_SPIKE (SUPERHEATED_LANCE) deals strictly higher knockback than unlinked Spike
+  function measureSpikeHitVx(linkedJet: boolean): number {
+    const attacker: CreatureBlueprint = {
+      id: linkedJet ? "syn-lance" : "plain-lance",
+      name: "Lance",
+      color: "#38bdf8",
+      organs: linkedJet
+        ? [
+            { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
+            // Socket 1 is adjacent to Socket 0 -> activates SUPERHEATED_LANCE!
+            { socket: 1, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 },
+          ]
+        : [
+            { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
+            // Socket 4 is opposite Socket 0 (NOT adjacent -> same mass, NO synergy!)
+            { socket: 4, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 },
+          ],
+    };
+    const victim: CreatureBlueprint = {
+      id: "victim",
+      name: "Victim",
+      color: "#94a3b8",
+      organs: [{ socket: 4, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 }],
+    };
+
+    const sim = new ArenaSimulation(
+      [
+        { blueprint: attacker, isPlayer: true, x: -76, y: 0, angle: 0, vx: 380, vy: 0 },
+        { blueprint: victim, isPlayer: false, x: 18, y: 0, angle: Math.PI, vx: 0, vy: 0 },
+      ],
+      {
+        seed: 702,
+        enableShrink: false,
+        enableArenaToys: false,
+        physicsOptions: { dragEnabled: false, corrosiveRimEnabled: false },
+      }
+    );
+
+    let peakVx = 0;
+    for (let t = 0; t < 20; t++) {
+      sim.step({
+        [sim.creatures[0].id]: { throttle: 0, turn: 0, boost: false, firePrimary: false },
+        [sim.creatures[1].id]: EMPTY_INPUT,
+      });
+      if (sim.creatures[1].vx > peakVx) peakVx = sim.creatures[1].vx;
+    }
+    return peakVx;
+  }
+
+  const superheatedVx = measureSpikeHitVx(true);
+  const plainVx = measureSpikeHitVx(false);
+  const passed = spawnedBombGlob && superheatedVx > plainVx + 45;
+
+  return {
+    name: "10. Adjacency Synergy Proof (Bomb Lobber & Superheated Lance)",
+    passed,
+    detail: `bombGlob=${spawnedBombGlob}, superheatedVx=${superheatedVx.toFixed(1)} vs plainVx=${plainVx.toFixed(1)} px/s`,
+  };
+}
+
+function checkInvariant11RuleBenderMutations(): InvariantResult {
+  // Part A: CENTRIFUGE_OVERCLOCK measurably reduces cooldown ticks at high |ω|
+  function remainingCooldownAfter30Ticks(withCentrifuge: boolean): number {
+    const bp: CreatureBlueprint = {
+      id: withCentrifuge ? "mut-cent" : "mut-none",
+      name: "Spinner",
+      color: "#22d3ee",
+      organs: [{ socket: 0, organId: "HARPOON_TENDRIL", mountAngleOffsetRad: 0 }],
+      mutations: withCentrifuge ? ["CENTRIFUGE_OVERCLOCK"] : [],
+    };
+    const sim = new ArenaSimulation(
+      [{ blueprint: bp, isPlayer: true, x: 0, y: 0, angle: 0, angularVelocity: 10 }],
+      {
+        seed: 801,
+        enableShrink: false,
+        enableArenaToys: false,
+        testDriveMode: true,
+        physicsOptions: { dragEnabled: false },
+      }
+    );
+    const id = sim.creatures[0].id;
+    sim.step({ [id]: { throttle: 0, turn: 0, boost: false, firePrimary: true } });
+    for (let t = 0; t < 30; t++) {
+      sim.step({ [id]: EMPTY_INPUT });
+    }
+    return sim.creatures[0].organs[0].cooldownTicks;
+  }
+
+  const cdCentrifuge = remainingCooldownAfter30Ticks(true);
+  const cdBaseline = remainingCooldownAfter30Ticks(false);
+
+  // Part B: CHAIN_REACTION fires adjacent organs free with zero infinite recursion (0 NaN / ICD respected)
+  const chainBp: CreatureBlueprint = {
+    id: "mut-chain",
+    name: "Chain Bomber",
+    color: "#f97316",
+    organs: [
+      { socket: 0, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
+      { socket: 1, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
+      { socket: 7, organId: "RECOIL_SPITTER", mountAngleOffsetRad: 0 },
+    ],
+    mutations: ["CHAIN_REACTION"],
+  };
+  const chainSim = new ArenaSimulation(
+    [{ blueprint: chainBp, isPlayer: true, x: 0, y: 0, angle: 0 }],
+    { seed: 802, enableShrink: false, enableArenaToys: false, testDriveMode: true }
+  );
+  const cid = chainSim.creatures[0].id;
+  const snap = chainSim.step({
+    [cid]: { throttle: 0, turn: 0, boost: true, firePrimary: false },
+  });
+  const chainFiredSpitter = chainSim.projectiles.length >= 1;
+  const chainFiredBlister = chainSim.creatures[0].organs[1].disabledTicks > 0;
+  const chainIcdSet = chainSim.creatures[0].chainReactionCooldownTicks > 0;
+  const chainFinite = !hasAnyNonFinite(snap);
+
+  const passed =
+    cdCentrifuge < cdBaseline - 30 &&
+    chainFiredSpitter &&
+    chainFiredBlister &&
+    chainIcdSet &&
+    chainFinite;
+
+  return {
+    name: "11. Rule-Bender Mutation Proof (Centrifuge & Chain Reaction)",
+    passed,
+    detail: `centrifugeCD=${cdCentrifuge} vs baseCD=${cdBaseline}, chainSpitter=${chainFiredSpitter}, chainBlister=${chainFiredBlister}, ICD=${chainIcdSet}, finite=${chainFinite}`,
+  };
+}
+
+function checkInvariant12ArenaToysAndMatchHealth(matchHealth: {
+  anyNonFinite: boolean;
+  outOfBoundsCount: number;
+  allFiveWon: boolean;
+  recoilKiterWins: number;
+}): InvariantResult {
+  // Part A: Spore Mine accelerated by BUMPER_SAC blast & detonates on hard impact
+  const bp: CreatureBlueprint = {
+    id: "toy-tester",
+    name: "Toy Tester",
+    color: "#22d3ee",
+    organs: [{ socket: 0, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 }],
+  };
+  const sim = new ArenaSimulation(
+    [{ blueprint: bp, isPlayer: true, x: -75, y: 0, angle: 0 }],
+    { seed: 901, enableShrink: false, enableArenaToys: false, testDriveMode: true }
+  );
+  const mine = sim.addArenaToy("SPORE_MINE", 10, 0);
+  sim.step({
+    [sim.creatures[0].id]: { throttle: 0, turn: 0, boost: true, firePrimary: false },
+  });
+  const mineAcceleratedVx = mine.vx;
+
+  // Part B: Fast ram triggers Spore Mine detonation
+  const ramSim = new ArenaSimulation(
+    [{ blueprint: bp, isPlayer: true, x: -80, y: 0, angle: 0, vx: 420, vy: 0 }],
+    { seed: 902, enableShrink: false, enableArenaToys: false }
+  );
+  const ramMine = ramSim.addArenaToy("SPORE_MINE", 0, 0);
+  let detonated = false;
+  let nonFinite = false;
+  for (let t = 0; t < 25; t++) {
+    const snap = ramSim.step({ [ramSim.creatures[0].id]: EMPTY_INPUT });
+    if (hasAnyNonFinite(snap)) nonFinite = true;
+    if (ramMine.disabledTicks > 0) {
+      detonated = true;
+      break;
+    }
+  }
+
+  const passed =
+    mineAcceleratedVx > 200 &&
+    detonated &&
+    !nonFinite &&
+    !matchHealth.anyNonFinite &&
+    matchHealth.outOfBoundsCount === 0 &&
+    matchHealth.allFiveWon;
+
+  return {
+    name: "12. Arena Toy Physics Proof & 5-Archetype Diversity",
+    passed,
+    detail: `mineBlastVx=${mineAcceleratedVx.toFixed(1)}, detonated=${detonated}, all5Won=${matchHealth.allFiveWon}, recoilKiterWins=${matchHealth.recoilKiterWins}%`,
+  };
+}
+
 function checkInvariant9MatchHealthAndPenetration(): {
   result: InvariantResult;
   anyNonFinite: boolean;
+  outOfBoundsCount: number;
+  allFiveWon: boolean;
+  recoilKiterWins: number;
 } {
   const totalMatches = 100;
   let totalDurationSec = 0;
@@ -450,14 +700,24 @@ function checkInvariant9MatchHealthAndPenetration(): {
   let outOfBoundsCount = 0;
   let nonFiniteCount = 0;
   const winCounts: Record<string, number> = {};
+  for (const arch of BOT_ARCHETYPES) {
+    winCounts[arch.blueprint.id] = 0;
+  }
 
   for (let m = 0; m < totalMatches; m++) {
     const idxA = m % BOT_ARCHETYPES.length;
-    const idxB = (idxA + 1 + Math.floor(m / BOT_ARCHETYPES.length) % (BOT_ARCHETYPES.length - 1)) % BOT_ARCHETYPES.length;
+    const idxB =
+      (idxA + 1 + (Math.floor(m / BOT_ARCHETYPES.length) % (BOT_ARCHETYPES.length - 1))) %
+      BOT_ARCHETYPES.length;
     const bpA = BOT_ARCHETYPES[idxA].blueprint;
     const bpB = BOT_ARCHETYPES[idxB].blueprint;
 
-    const { snapshot, nonFinite, outOfBounds } = runHeadlessDuel(bpA, bpB, 1000 + m * 13);
+    const { snapshot, nonFinite, outOfBounds } = runHeadlessDuel(
+      bpA,
+      bpB,
+      1000 + m * 13,
+      true
+    );
     if (nonFinite) nonFiniteCount++;
     if (outOfBounds) outOfBoundsCount++;
     if (snapshot.maxPenetrationSeen > maxPenOverall) {
@@ -469,7 +729,10 @@ function checkInvariant9MatchHealthAndPenetration(): {
   }
 
   const avgDurationSec = totalDurationSec / totalMatches;
-  const maxPenBound = 14.0; // Strictly bounded well below organ diameter (22px)
+  const maxPenBound = 14.0;
+  const allFiveWon = BOT_ARCHETYPES.every((a) => (winCounts[a.blueprint.id] ?? 0) > 0);
+  const recoilKiterWins = winCounts["bot-recoil-kiter"] ?? 0;
+
   const passed =
     nonFiniteCount === 0 &&
     outOfBoundsCount === 0 &&
@@ -478,13 +741,17 @@ function checkInvariant9MatchHealthAndPenetration(): {
     avgDurationSec <= 35;
 
   const winSummary = Object.entries(winCounts)
+    .filter(([, v]) => v > 0)
     .map(([k, v]) => `${k.replace("bot-", "")}:${v}`)
     .join(", ");
 
   return {
     anyNonFinite: nonFiniteCount > 0,
+    outOfBoundsCount,
+    allFiveWon,
+    recoilKiterWins,
     result: {
-      name: "9. 100-Match Bot Health & Max Penetration",
+      name: "9. 100-Match Bot Health & Max Penetration (with Arena Toys)",
       passed,
       detail: `avgDur=${avgDurationSec.toFixed(2)}s (10-35s), maxPen=${maxPenOverall.toFixed(2)}px (<=${maxPenBound}px), oob=${outOfBoundsCount}, wins=[${winSummary}]`,
     },
@@ -492,7 +759,7 @@ function checkInvariant9MatchHealthAndPenetration(): {
 }
 
 function main(): void {
-  console.log("=== Abyssal Brawler Physics Regression Suite (9 Invariants) ===\n");
+  console.log("=== Abyssal Brawler Physics Regression Suite (12 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -502,16 +769,19 @@ function main(): void {
   const r7 = checkInvariant7RestitutionSeparation();
   const r8 = checkInvariant8TetherStability();
   const r9Wrap = checkInvariant9MatchHealthAndPenetration();
+  const r10 = checkInvariant10AdjacencySynergies();
+  const r11 = checkInvariant11RuleBenderMutations();
+  const r12 = checkInvariant12ArenaToysAndMatchHealth(r9Wrap);
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
-    passed: !r9Wrap.anyNonFinite && r1.passed && r3.passed && r8.passed,
+    passed: !r9Wrap.anyNonFinite && r1.passed && r3.passed && r8.passed && r11.passed && r12.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all unit proofs and 100 headless matches"
+      ? "0 NaN/Infinity values across all 12 unit proofs and 100 headless matches"
       : "Detected non-finite value during simulation",
   };
 
-  const results = [r1, r2, r3, r4, r5, r6, r7, r8, r9Wrap.result];
+  const results = [r1, r2, r3, r4, r5, r6, r7, r8, r9Wrap.result, r10, r11, r12];
 
   let allPassed = true;
   for (const res of results) {
@@ -521,9 +791,9 @@ function main(): void {
     if (!res.passed) allPassed = false;
   }
 
-  console.log("\n===============================================================");
+  console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 9 PHYSICS & MATCH HEALTH INVARIANTS PASSED!");
+    console.log("ALL 12 PHYSICS, COMBO & ARENA TOY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

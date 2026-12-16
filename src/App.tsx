@@ -1,12 +1,12 @@
 import React, { useCallback, useMemo, useState } from "react";
 import { Volume2, VolumeX, ArrowLeft, Play } from "lucide-react";
-import { ALL_ORGAN_IDS, SOCKET_INDICES } from "./config.ts";
+import { ALL_MUTATION_IDS, ALL_ORGAN_IDS, SOCKET_INDICES } from "./config.ts";
 import { soundEngine } from "./audio/soundEngine.ts";
 import { BOT_ARCHETYPES, PLAYER_STARTER_BLUEPRINT } from "./sim/botAI.ts";
 import { SeededPRNG } from "./sim/prng.ts";
-import type { CreatureBlueprint, GameMode, OrganId } from "./sim/types.ts";
+import type { CreatureBlueprint, GameMode, MutationId, OrganId } from "./sim/types.ts";
 import { ArenaView } from "./ui/ArenaView.tsx";
-import { CreatureLab } from "./ui/CreatureLab.tsx";
+import { CreatureLab, type DraftOffer } from "./ui/CreatureLab.tsx";
 
 type ScreenState = "LAB" | "ARENA";
 
@@ -14,18 +14,38 @@ function cloneBlueprint(bp: CreatureBlueprint): CreatureBlueprint {
   return {
     ...bp,
     organs: bp.organs.map((o) => ({ ...o })),
+    mutations: (bp.mutations ?? []).slice(),
   };
 }
 
-function generateDraftOffers(seed: number): OrganId[] {
+/**
+ * Generates 2 Modular Organs + 1 Rule-Bender Core Mutation for exciting Gauntlet drafts!
+ */
+function generateDraftOffers(
+  seed: number,
+  alreadyEquippedMutations: readonly MutationId[]
+): DraftOffer[] {
   const prng = new SeededPRNG(seed);
-  return prng.shuffle(ALL_ORGAN_IDS).slice(0, 3);
+  const pickedOrgans = prng.shuffle(ALL_ORGAN_IDS).slice(0, 2);
+  const availableMutations = ALL_MUTATION_IDS.filter(
+    (m) => !alreadyEquippedMutations.includes(m)
+  );
+  const pickedMut =
+    availableMutations.length > 0
+      ? prng.pick(availableMutations)
+      : prng.pick(ALL_MUTATION_IDS);
+
+  return [
+    { kind: "ORGAN", organId: pickedOrgans[0] },
+    { kind: "ORGAN", organId: pickedOrgans[1] },
+    { kind: "MUTATION", mutationId: pickedMut },
+  ];
 }
 
 export function App() {
   const [screen, setScreen] = useState<ScreenState>("LAB");
   const [mode, setMode] = useState<GameMode>("GAUNTLET");
-  const [roundIndex, setRoundIndex] = useState(0); // 0..4 for 5-Round Gauntlet
+  const [roundIndex, setRoundIndex] = useState(0);
   const [matchSeed, setMatchSeed] = useState(4201);
   const [opponentIndex, setOpponentIndex] = useState(0);
 
@@ -33,7 +53,7 @@ export function App() {
     cloneBlueprint(PLAYER_STARTER_BLUEPRINT)
   );
   const [ownedBench, setOwnedBench] = useState<OrganId[]>([]);
-  const [draftOptions, setDraftOptions] = useState<OrganId[] | null>(null);
+  const [draftOffers, setDraftOffers] = useState<DraftOffer[] | null>(null);
 
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
   const [volume, setVolume] = useState(() => soundEngine.getVolume());
@@ -65,28 +85,36 @@ export function App() {
       setOpponentIndex(0);
       setBlueprint(cloneBlueprint(PLAYER_STARTER_BLUEPRINT));
       setOwnedBench([]);
-      setDraftOptions(null);
+      setDraftOffers(null);
     }
   };
 
-  const handleClaimDraftOrgan = useCallback(
-    (organId: OrganId) => {
-      // Automatically mount into an empty socket if one exists, otherwise put on bench
-      const emptySocket = SOCKET_INDICES.find(
-        (s) => !blueprint.organs.some((o) => o.socket === s)
-      );
-      if (emptySocket !== undefined) {
-        setBlueprint((prev) => ({
-          ...prev,
-          organs: [
-            ...prev.organs,
-            { socket: emptySocket, organId, mountAngleOffsetRad: 0 },
-          ],
-        }));
+  const handleClaimDraft = useCallback(
+    (offer: DraftOffer) => {
+      if (offer.kind === "ORGAN") {
+        const emptySocket = SOCKET_INDICES.find(
+          (s) => !blueprint.organs.some((o) => o.socket === s)
+        );
+        if (emptySocket !== undefined) {
+          setBlueprint((prev) => ({
+            ...prev,
+            organs: [
+              ...prev.organs,
+              { socket: emptySocket, organId: offer.organId, mountAngleOffsetRad: 0 },
+            ],
+          }));
+        } else {
+          setOwnedBench((prev) => [...prev, offer.organId]);
+        }
       } else {
-        setOwnedBench((prev) => [...prev, organId]);
+        setBlueprint((prev) => {
+          const cur = prev.mutations ?? [];
+          if (cur.includes(offer.mutationId)) return prev;
+          const next = cur.length < 2 ? [...cur, offer.mutationId] : [cur[1], offer.mutationId];
+          return { ...prev, mutations: next };
+        });
       }
-      setDraftOptions(null);
+      setDraftOffers(null);
     },
     [blueprint.organs]
   );
@@ -106,25 +134,26 @@ export function App() {
     (playerWon: boolean) => {
       if (mode === "GAUNTLET" && playerWon) {
         if (roundIndex >= 4) {
-          // Completed all 5 rounds! Reset fresh Gauntlet run
           setRoundIndex(0);
           setOpponentIndex(0);
           setBlueprint(cloneBlueprint(PLAYER_STARTER_BLUEPRINT));
           setOwnedBench([]);
-          setDraftOptions(null);
+          setDraftOffers(null);
           setScreen("LAB");
         } else {
           const nextRound = roundIndex + 1;
           setRoundIndex(nextRound);
           setOpponentIndex(nextRound);
-          setDraftOptions(generateDraftOffers(matchSeed + nextRound * 97));
+          setDraftOffers(
+            generateDraftOffers(matchSeed + nextRound * 97, blueprint.mutations ?? [])
+          );
           setScreen("LAB");
         }
       } else {
         setScreen("LAB");
       }
     },
-    [mode, roundIndex, matchSeed]
+    [mode, roundIndex, matchSeed, blueprint.mutations]
   );
 
   const opponentBlueprints = useMemo(() => {
@@ -132,7 +161,6 @@ export function App() {
       return [BOT_ARCHETYPES[roundIndex % BOT_ARCHETYPES.length].blueprint];
     }
     if (mode === "CHAOS_PIT") {
-      // 3 distinct bot rivals for 4-Creature Chaos Pit FFA
       return [0, 1, 2].map(
         (offset) =>
           BOT_ARCHETYPES[(opponentIndex + offset) % BOT_ARCHETYPES.length].blueprint
@@ -143,16 +171,13 @@ export function App() {
 
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#071018] text-slate-100">
-      {/* Clean Single-Row 3-Zone Top Bar */}
       <header className="h-13 shrink-0 px-4 border-b border-slate-800/80 bg-[#09141e]/95 flex items-center justify-between gap-6">
-        {/* Zone 1: Single-line Brand Wordmark */}
         <div className="flex items-center gap-3 shrink-0">
           <span className="font-display text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap">
             Abyssal Brawler
           </span>
         </div>
 
-        {/* Zone 2: Clean Mode Switcher (in Lab) or Round Context (in Arena) */}
         <div className="flex items-center gap-1 p-1 rounded-lg bg-[#071018] border border-slate-800/80">
           {(
             [
@@ -178,7 +203,6 @@ export function App() {
           })}
         </div>
 
-        {/* Zone 3: Audio Controls + Single Primary Action */}
         <div className="flex items-center gap-3 shrink-0">
           <div className="flex items-center gap-2">
             <button
@@ -186,7 +210,11 @@ export function App() {
               title={muted ? "Unmute Audio" : "Mute Audio"}
               className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer"
             >
-              {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4" />}
+              {muted ? (
+                <VolumeX className="w-4 h-4 text-rose-400" />
+              ) : (
+                <Volume2 className="w-4 h-4" />
+              )}
             </button>
             <input
               type="range"
@@ -203,7 +231,7 @@ export function App() {
           {screen === "LAB" ? (
             <button
               onClick={handleEnterArena}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-display font-bold text-xs tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-xs tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
               Enter Arena
@@ -220,19 +248,18 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Viewport Content */}
       {screen === "LAB" ? (
         <CreatureLab
           mode={mode}
           roundIndex={roundIndex}
           blueprint={blueprint}
           ownedBench={ownedBench}
-          draftOptions={draftOptions}
+          draftOffers={draftOffers}
           opponentIndex={opponentIndex}
           onChangeOpponentIndex={setOpponentIndex}
           onUpdateBlueprint={setBlueprint}
           onUpdateBench={setOwnedBench}
-          onClaimDraftOrgan={handleClaimDraftOrgan}
+          onClaimDraft={handleClaimDraft}
           onEnterArena={handleEnterArena}
         />
       ) : (

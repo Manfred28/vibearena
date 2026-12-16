@@ -1,10 +1,11 @@
-import type { OrganId, SocketIndex } from "./sim/types.ts";
+import type { MutationId, OrganId, SocketIndex, SynergyId } from "./sim/types.ts";
 
 export interface OrganSpec {
   id: OrganId;
   name: string;
   shortLabel: string;
   role: string;
+  keybindHint: string;
   description: string;
   accentColor: string;
   mass: number;
@@ -46,6 +47,25 @@ export interface OrganSpec {
   chitinDamageReduction?: number;
 }
 
+export interface SynergySpec {
+  id: SynergyId;
+  name: string;
+  organA: OrganId;
+  organB: OrganId;
+  color: string;
+  shortRule: string;
+  description: string;
+}
+
+export interface MutationSpec {
+  id: MutationId;
+  name: string;
+  shortLabel: string;
+  color: string;
+  shortRule: string;
+  description: string;
+}
+
 export const ALLOWED_MOUNT_ANGLES_DEG = [-60, -30, 0, 30, 60, 180] as const;
 export const ALLOWED_MOUNT_ANGLES_RAD = ALLOWED_MOUNT_ANGLES_DEG.map(
   (deg) => (deg * Math.PI) / 180
@@ -76,30 +96,33 @@ export const SIM_CONFIG = {
   subDt: 1 / 240,
   contactIterations: 2,
 
-  // Body & drag physics
+  // Body & Violent Pinball drag physics (lower damping, higher speed & spin caps)
   coreRadius: 30,
   coreMass: 10,
-  coreRestitution: 0.45,
-  coreMaxHp: 185,
-  linearDampingRate: 1.55,   // Exponential drag rate per second (smooth abyssal water feel)
-  angularDampingRate: 3.1,   // Angular water resistance per second
-  maxSpeed: 560,             // px/s hard safety cap
-  maxAngularSpeed: 10.5,     // rad/s hard safety cap
+  coreRestitution: 0.55,
+  coreMaxHp: 255,
+  linearDampingRate: 0.85,   // Snappy glide & pinball carry (was 1.55)
+  angularDampingRate: 1.25,  // High-RPM Beyblade spin builds (was 3.1)
+  maxSpeed: 740,             // px/s cap (was 560)
+  maxAngularSpeed: 18.0,     // rad/s cap (was 10.5)
+
+  // Smash-style Low-HP Knockback Scaling: 1 + (1 - hp/maxHp) * 1.35
+  lowHpKnockbackScale: 1.35,
+  megaLaunchImpulseThreshold: 5800,
 
   // Positional slop correction (Baumgarte-style)
   positionSlop: 0.25,
-  positionCorrectionPercent: 0.65,
+  positionCorrectionPercent: 0.68,
   contactVelocityThreshold: 5,
 
   // Tether safety bounds
-  maxTetherForce: 1550,
-  maxTetherStretch: 420,
+  maxTetherForce: 3450,
+  maxTetherStretch: 440,
 
-  // Core keyboard swim/steer forces (forgiving & tactile so lopsided builds remain wrestle-able)
-  coreForwardForce: 2950,
-  coreReverseForce: 2150,
-  coreSteerTorque: 128000,
-  coreAssistAngularDamp: 1.2,
+  // Core keyboard swim/steer forces (forgiving & responsive even at high spin)
+  coreForwardForce: 2850,
+  coreReverseForce: 2250,
+  coreSteerTorque: 122000,
 
   // Arena & shrinking corrosive rim
   arenaRadius: 560,
@@ -108,23 +131,88 @@ export const SIM_CONFIG = {
   shrinkDelayTicks: 18 * 60,     // Starts shrinking at 18s
   shrinkDurationTicks: 20 * 60,  // Shrinks over 20s
   corrosiveDps: 30,              // Rapid corrosive damage outside safeRadius
-  corrosiveRimSoftWallStart: 620, // Soft inward containment force far outside arena so nobody escapes to infinity
-  corrosiveRimWallStiffness: 65,
+  corrosiveRimSoftWallStart: 610,
+  corrosiveRimWallStiffness: 135,
   maxMatchTicks: 65 * 60,        // Safety hard timeout (65s)
 
   // Hit-stop & combat juice
-  heavyImpactHitStopThreshold: 210,
+  heavyImpactHitStopThreshold: 225,
   heavyImpactHitStopTicks: 3,
   blisterHitStopTicks: 4,
   spikeHitStopTicks: 2,
-  passiveImpactDamageThreshold: 230,
-  passiveImpactDamageScale: 0.025,
+  passiveImpactDamageThreshold: 250,
+  passiveImpactDamageScale: 0.024,
   spikeContactCooldownTicks: 10,
 
   // Spawn geometry
-  duelSpawnDistance: 210,
-  ffaSpawnDistance: 270,
-  testDriveArenaRadius: 230,
+  duelSpawnDistance: 220,
+  ffaSpawnDistance: 275,
+  testDriveArenaRadius: 245,
+
+  // Arena Toys (Drifting Spore Mines & Bouncy Coral Pillars)
+  sporeMineCount: 3,
+  sporeMineRadius: 17,
+  sporeMineMass: 5.5,
+  sporeMineRestitution: 0.95,
+  sporeMineTriggerSpeed: 185,
+  sporeMineExplosionRadius: 190,
+  sporeMineExplosionImpulse: 9400,
+  sporeMineExplosionDamage: 24,
+  sporeMineRespawnTicks: 8 * 60,
+  coralPillarRadius: 26,
+  coralPillarRestitution: 1.25,
+  coralPillarOffsetX: 165,
+  coralPillarOffsetY: 165,
+
+  // Synergy tuning constants
+  synergyBombExplosionRadius: 130,
+  synergyBombExplosionImpulse: 5600,
+  synergyBombExplosionDamage: 18,
+  synergyBombRecoilMult: 1.4,
+  synergySuperheatedSpeedThreshold: 320,
+  synergySuperheatedKnockbackMult: 1.55,
+  synergySuperheatedBonusDamage: 9,
+  synergySlingshotRange: 145,
+  synergySlingshotCooldownTicks: 120, // 2s internal cooldown
+  synergySlingshotImpulseMult: 1.25,
+  synergyReactiveCarapaceCooldownTicks: 180, // 3s reactive cooldown
+  synergyReactiveCarapaceImpulse: 7400,
+  synergyReactiveCarapaceDamage: 14,
+  synergyMeatHookHealPerSec: 10,
+  synergyMeatHookBonusShred: 3.5,
+  synergyPinballTriggerSpeed: 120,
+  synergyPinballSpinImpulse: 2200,
+  synergyRipperSpinImpulse: 4200,
+  synergyRipperBonusDamage: 5,
+  synergySiegeSpeedMult: 1.32,
+  synergySiegeKnockbackMult: 1.8,
+  synergySiegeRecoilMult: 0.45, // Chitin braces 55% of self-recoil
+  synergySiegeBonusDamage: 7,
+
+  // Rule-Bender Core Mutation tuning constants
+  mutationCentrifugeMaxMult: 3.0,
+  mutationCentrifugeFullSpinRad: 9.0,
+  mutationChainReactionCooldownTicks: 90, // Strict 1.5s ICD prevents infinite loops
+  mutationDoubleTapDelayTicks: 10,
+  mutationBouncyCoreRestitution: 1.15,
+  mutationBouncySlamImpulse: 2800,
+  mutationBouncySpinImpulse: 1800,
+  mutationVampirismSpeedThreshold: 220,
+  mutationVampirismHealFrac: 0.2,
+  mutationVampirismSurgeTicks: 90, // 1.5s thrust surge
+  mutationVampirismThrustMult: 1.38,
+  mutationGravityRadius: 220,
+  mutationGravityForceCreatures: 2900,
+  mutationGravityForceMines: 4200,
+  mutationGravityForceProjectiles: 2400,
+  mutationRimWalkerDamageMult: 0.35, // 65% less rim damage
+  mutationRimWalkerThrustMult: 1.45, // +45% thrust in rim
+  mutationMitosisCooldownTicks: 10 * 60, // 10s
+  mutationMitosisHeavyHitThreshold: 20,
+  mutationMitosisDurationTicks: 5 * 60, // 5s
+  mutationMitosisCloneHp: 36,
+  mutationMitosisCloneRadius: 18,
+  mutationMitosisCloneMass: 4.8,
 } as const;
 
 export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
@@ -133,101 +221,113 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     name: "Jet Flagella",
     shortLabel: "Jet",
     role: "Propulsion & Torque",
-    description: "Directional thrust nozzle. Mount off-center or angled to whip into a spinning buzzsaw. Space fires a burst.",
+    keybindHint: "W / Space",
+    description:
+      "Directional propulsion nozzle with real rotational leverage. Mount off-center or angled to whip into a high-RPM buzzsaw; press Space for a massive burst impulse.",
     accentColor: "#38bdf8",
-    mass: 1.8,
+    mass: 1.7,
     radius: 11,
-    restitution: 0.4,
+    restitution: 0.45,
     socketDistance: 36,
     cooldownTicks: 0,
-    continuousThrust: 2600,
-    burstImpulse: 2750,
-    burstCooldownTicks: 54,
+    continuousThrust: 3350,
+    burstImpulse: 4400,
+    burstCooldownTicks: 50,
   },
   BONE_SPIKE: {
     id: "BONE_SPIKE",
     name: "Bone Spike",
     shortLabel: "Spike",
     role: "Kinetic Puncture",
-    description: "Serrated calcified lance. Deals velocity-scaled puncture damage and drives extra knockback along the tip.",
+    keybindHint: "Passive Contact",
+    description:
+      "Serrated calcified lance. Deals closing-speed puncture damage and drives bonus directional knockback straight along the spike tip.",
     accentColor: "#f8fafc",
-    mass: 3.4,
+    mass: 3.2,
     radius: 12.5,
-    restitution: 0.55,
+    restitution: 0.6,
     socketDistance: 39,
     cooldownTicks: 10,
     spikeBaseDamage: 7,
-    spikeSpeedScale: 0.072,
-    spikeBonusKnockback: 1850,
+    spikeSpeedScale: 0.068,
+    spikeBonusKnockback: 3100,
   },
   BUMPER_SAC: {
     id: "BUMPER_SAC",
     name: "Bumper Sac",
     shortLabel: "Bumper",
     role: "Elastic Ring-Out",
-    description: "Pressurized elastic bladder (e = 1.15). Passively pinballs foes; Space triggers a radial shockwave blast.",
+    keybindHint: "Passive / Space",
+    description:
+      "Pressurized elastic bladder (restitution 1.15). Passively pinballs colliding foes and mines; Space fires a huge radial shockwave blast.",
     accentColor: "#f59e0b",
-    mass: 2.8,
+    mass: 2.7,
     radius: 13.5,
     restitution: 1.15,
     socketDistance: 37,
-    cooldownTicks: 105,
-    bumperBlastRadius: 155,
-    bumperBlastImpulse: 4400,
-    bumperBlastDamage: 8,
+    cooldownTicks: 96,
+    bumperBlastRadius: 175,
+    bumperBlastImpulse: 9200,
+    bumperBlastDamage: 10,
   },
   HARPOON_TENDRIL: {
     id: "HARPOON_TENDRIL",
     name: "Harpoon Tendril",
     shortLabel: "Harpoon",
     role: "Tether & Whip",
-    description: "Fires a barbed bio-tether (J/E/Shift). Latches for 2.5s to reel targets in or whip them out of the arena.",
+    keybindHint: "J / E / Shift",
+    description:
+      "Launches a barbed bio-tether that latches onto enemies OR Spore Mines for 2.5s. Spin and boost to sling tethered targets straight into the corrosive rim.",
     accentColor: "#2dd4bf",
-    mass: 2.6,
+    mass: 2.5,
     radius: 11.5,
-    restitution: 0.45,
+    restitution: 0.5,
     socketDistance: 37,
-    cooldownTicks: 150,
-    harpoonSpeed: 740,
+    cooldownTicks: 132,
+    harpoonSpeed: 820,
     harpoonRangeTicks: 42,
     harpoonTetherTicks: 150,
     harpoonRestLength: 92,
-    harpoonStiffness: 18,
-    harpoonDamping: 2.8,
+    harpoonStiffness: 34,
+    harpoonDamping: 3.6,
   },
   RECOIL_SPITTER: {
     id: "RECOIL_SPITTER",
     name: "Recoil Spitter",
     shortLabel: "Spitter",
     role: "Acid & Recoil Thrust",
-    description: "Launches heavy acid globs (J/E/Shift) with equal-and-opposite Newton's 3rd law recoil. Mount rear for rocket kiting.",
+    keybindHint: "J / E / Shift",
+    description:
+      "Fires heavy acid globs with violent Newton's 3rd Law recoil. Mount on rear sockets to rocket-boost forward while shredding pursuers.",
     accentColor: "#a3e635",
-    mass: 3.0,
+    mass: 2.8,
     radius: 12,
-    restitution: 0.45,
+    restitution: 0.5,
     socketDistance: 37,
-    cooldownTicks: 38,
-    spitterGlobSpeed: 560,
-    spitterGlobRadius: 9,
-    spitterGlobDamage: 15,
-    spitterGlobKnockback: 1800,
-    spitterGlobTicks: 64,
-    spitterRecoilImpulse: 2200,
+    cooldownTicks: 34,
+    spitterGlobSpeed: 640,
+    spitterGlobRadius: 9.5,
+    spitterGlobDamage: 18,
+    spitterGlobKnockback: 3400,
+    spitterGlobTicks: 66,
+    spitterRecoilImpulse: 4600,
   },
   GRINDER_MAW: {
     id: "GRINDER_MAW",
     name: "Grinder Maw",
     shortLabel: "Maw",
     role: "Shred & Snare",
-    description: "Churning mandible cluster. Continuously shreds targets in contact while applying gripping snare impulse.",
+    keybindHint: "Passive Contact",
+    description:
+      "Churning mandible cluster that rapidly shreds targets in contact while applying gripping snare impulses to hold them in place.",
     accentColor: "#fb7185",
-    mass: 4.2,
+    mass: 4.0,
     radius: 13.5,
-    restitution: 0.25,
+    restitution: 0.3,
     socketDistance: 37,
     cooldownTicks: 7,
-    grinderDamagePerHit: 4.2,
-    grinderSnareImpulse: 880,
+    grinderDamagePerHit: 4.8,
+    grinderSnareImpulse: 1250,
     grinderTickCooldown: 7,
   },
   VOLATILE_BLISTER: {
@@ -235,18 +335,20 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     name: "Volatile Blister",
     shortLabel: "Blister",
     role: "Explosive Ring-Out",
-    description: "Detonates on hard impact or manual Fire (J/E/Shift) for massive radial blast + knockback. Regrows after 6s.",
+    keybindHint: "Hard Hit / J / E",
+    description:
+      "Detonates on high-speed impact or manual Fire for massive radial blast launch + AoE damage across the dish. Regrows after 6 seconds.",
     accentColor: "#ef4444",
     mass: 2.2,
     radius: 13,
-    restitution: 0.5,
+    restitution: 0.55,
     socketDistance: 37,
     cooldownTicks: 24,
-    blisterTriggerSpeed: 175,
-    blisterExplosionRadius: 175,
-    blisterExplosionImpulse: 6100,
-    blisterSelfRecoilImpulse: 2100,
-    blisterExplosionDamage: 26,
+    blisterTriggerSpeed: 180,
+    blisterExplosionRadius: 195,
+    blisterExplosionImpulse: 13200,
+    blisterSelfRecoilImpulse: 3400,
+    blisterExplosionDamage: 27,
     blisterRegrowTicks: 6 * 60,
   },
   CHITIN_PLATE: {
@@ -254,11 +356,13 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     name: "Chitin Plate",
     shortLabel: "Chitin",
     role: "Heavy Armor & Mass",
-    description: "Dense calcified carapace. Greatly boosts mass and inertia while cutting incoming hits on its arc by 75%.",
+    keybindHint: "Passive Shield",
+    description:
+      "Dense calcified carapace that boosts mass and rotational inertia while cutting incoming impact and projectile damage on its arc by 75%.",
     accentColor: "#94a3b8",
-    mass: 7.5,
+    mass: 7.4,
     radius: 14,
-    restitution: 0.18,
+    restitution: 0.2,
     socketDistance: 36,
     cooldownTicks: 0,
     chitinDamageReduction: 0.75,
@@ -275,3 +379,169 @@ export const ALL_ORGAN_IDS: readonly OrganId[] = [
   "VOLATILE_BLISTER",
   "CHITIN_PLATE",
 ];
+
+export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
+  BOMB_LOBBER: {
+    id: "BOMB_LOBBER",
+    name: "Bomb Lobber",
+    organA: "VOLATILE_BLISTER",
+    organB: "RECOIL_SPITTER",
+    color: "#f97316",
+    shortRule: "Explosive AoE globs + 1.4x recoil",
+    description:
+      "Adjacent Blister infuses Recoil Spitter shots into glowing explosive bombs that detonate on hit or expiry for AoE knockback and 1.4x self-recoil.",
+  },
+  SUPERHEATED_LANCE: {
+    id: "SUPERHEATED_LANCE",
+    name: "Superheated Lance",
+    organA: "JET_FLAGELLA",
+    organB: "BONE_SPIKE",
+    color: "#38bdf8",
+    shortRule: "+55% lance knockback & scorch at high speed",
+    description:
+      "During Boost or above 320 px/s, the adjacent Bone Spike ignites with plasma, dealing +55% puncture knockback and a bonus scorch burst.",
+  },
+  SLINGSHOT_WHIP: {
+    id: "SLINGSHOT_WHIP",
+    name: "Slingshot Whip",
+    organA: "HARPOON_TENDRIL",
+    organB: "BUMPER_SAC",
+    color: "#fbbf24",
+    shortRule: "Auto-fires overcharged Bumper blast on reeled foes",
+    description:
+      "When a harpooned enemy is pulled within Bumper range, the adjacent Bumper Sac automatically fires a free overcharged shockwave blast (2s cooldown).",
+  },
+  REACTIVE_CARAPACE: {
+    id: "REACTIVE_CARAPACE",
+    name: "Reactive Carapace",
+    organA: "CHITIN_PLATE",
+    organB: "VOLATILE_BLISTER",
+    color: "#f43f5e",
+    shortRule: "Blocking on Chitin triggers zero-recoil directional blast",
+    description:
+      "Blocking an attack on Chitin Plate unleashes a directional outward blast from the adjacent Blister with zero self-recoil (3s reactive cooldown, no regrow loss).",
+  },
+  MEAT_HOOK: {
+    id: "MEAT_HOOK",
+    name: "Meat Hook",
+    organA: "GRINDER_MAW",
+    organB: "HARPOON_TENDRIL",
+    color: "#fb7185",
+    shortRule: "Bonus shred & +10 HP/s leech on tethered prey",
+    description:
+      "Tethered enemies contacting Grinder Maw suffer bonus shred bursts and heal you for 10 HP per second of contact.",
+  },
+  PINBALL_THRUSTER: {
+    id: "PINBALL_THRUSTER",
+    name: "Pinball Thruster",
+    organA: "JET_FLAGELLA",
+    organB: "BUMPER_SAC",
+    color: "#fde047",
+    shortRule: "Bumper bounces reset Jet Boost & add spin",
+    description:
+      "Any Bumper Sac bounce above 120 px/s instantly resets the adjacent Jet Flagella's Boost cooldown and injects bonus spin impulse.",
+  },
+  SERRATED_RIPPER: {
+    id: "SERRATED_RIPPER",
+    name: "Serrated Ripper",
+    organA: "BONE_SPIKE",
+    organB: "GRINDER_MAW",
+    color: "#e879f9",
+    shortRule: "Spike hits violently spin victims + extra shred",
+    description:
+      "High-speed Bone Spike impacts impart a strong tangential spin impulse that whips targets off-aim plus extra shred damage.",
+  },
+  SIEGE_MORTAR: {
+    id: "SIEGE_MORTAR",
+    name: "Siege Mortar",
+    organA: "RECOIL_SPITTER",
+    organB: "CHITIN_PLATE",
+    color: "#a3e635",
+    shortRule: "Piercing 1.8x KB slug; Chitin braces 55% recoil",
+    description:
+      "Spitter launches a heavier, faster piercing slug with 1.8x knockback while the adjacent Chitin Plate braces 55% of the self-recoil.",
+  },
+};
+
+export const ALL_SYNERGY_IDS: readonly SynergyId[] = Object.keys(
+  SYNERGY_SPECS
+) as SynergyId[];
+
+export const MUTATION_SPECS: Record<MutationId, MutationSpec> = {
+  CENTRIFUGE_OVERCLOCK: {
+    id: "CENTRIFUGE_OVERCLOCK",
+    name: "Centrifuge Overclock",
+    shortLabel: "Centrifuge",
+    color: "#22d3ee",
+    shortRule: "High spin accelerates ALL cooldowns up to 3x",
+    description:
+      "High angular velocity accelerates every organ cooldown up to 3x faster, turning high-RPM spinners into bullet-hell tornadoes.",
+  },
+  CHAIN_REACTION: {
+    id: "CHAIN_REACTION",
+    name: "Chain Reaction",
+    shortLabel: "Chain React",
+    color: "#f97316",
+    shortRule: "Blister/Bumper blasts fire adjacent organs free",
+    description:
+      "Triggering a Volatile Blister or Bumper Sac blast immediately fires all adjacent active organs for free (1.5s internal cooldown).",
+  },
+  DOUBLE_TAP_REFLEX: {
+    id: "DOUBLE_TAP_REFLEX",
+    name: "Double-Tap Reflex",
+    shortLabel: "Double-Tap",
+    color: "#a3e635",
+    shortRule: "Spitter & Harpoon fire a 2nd shot 10 ticks later",
+    description:
+      "Active Fire weapons (Recoil Spitter, Harpoon Tendril) fire a second follow-up shot 10 ticks later with full Newton's 3rd Law recoil.",
+  },
+  BOUNCY_MEMBRANE: {
+    id: "BOUNCY_MEMBRANE",
+    name: "Bouncy Membrane",
+    shortLabel: "Bouncy Core",
+    color: "#fbbf24",
+    shortRule: "Core restitution 1.15 + spin sparks & slam KB",
+    description:
+      "Raises your core restitution to 1.15; every creature or pillar collision erupts with spin sparks and bonus slam knockback.",
+  },
+  KINETIC_VAMPIRISM: {
+    id: "KINETIC_VAMPIRISM",
+    name: "Kinetic Vampirism",
+    shortLabel: "Vampirism",
+    color: "#fb7185",
+    shortRule: "Heavy hits heal 20% + 1.5s thrust surge",
+    description:
+      "Heavy impacts (>220 px/s) heal you for 20% of damage dealt and ignite a 1.5-second +38% thrust surge.",
+  },
+  GRAVITY_STOMACH: {
+    id: "GRAVITY_STOMACH",
+    name: "Gravity Stomach",
+    shortLabel: "Grav Pull",
+    color: "#c084fc",
+    shortRule: "Holding Boost pulls mines, shots & nearby foes",
+    description:
+      "Holding Space emits a 220px gravitational vortex that slurps Spore Mines, projectiles, and enemies inward so you can whip them back out.",
+  },
+  RIM_WALKER: {
+    id: "RIM_WALKER",
+    name: "Rim Walker",
+    shortLabel: "Rim Walker",
+    color: "#f43f5e",
+    shortRule: "-65% acid rim damage & +45% thrust in rim",
+    description:
+      "Take 65% less corrosive rim damage and gain +45% propulsion thrust while skimming outside the safe circle for daring edge-guards.",
+  },
+  MITOSIS_BUD: {
+    id: "MITOSIS_BUD",
+    name: "Mitosis Bud",
+    shortLabel: "Mitosis",
+    color: "#2dd4bf",
+    shortRule: "Buds a fast mini-clone with your Front organ",
+    description:
+      "Once every 10s when taking a heavy hit or dropping below 50% HP, buds off a fast mini-clone carrying a copy of your Front organ for 5s.",
+  },
+};
+
+export const ALL_MUTATION_IDS: readonly MutationId[] = Object.keys(
+  MUTATION_SPECS
+) as MutationId[];

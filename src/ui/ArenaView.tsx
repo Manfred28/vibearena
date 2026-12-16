@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { RotateCcw, ArrowLeft, Trophy, Skull, Pause, Play } from "lucide-react";
-import { ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
+import { RotateCcw, ArrowLeft, Trophy, Skull, Pause, Play, MessageSquare } from "lucide-react";
+import { MUTATION_SPECS, ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS } from "../config.ts";
 import { soundEngine } from "../audio/soundEngine.ts";
 import { renderArenaSnapshot } from "../render/canvasRenderer.ts";
 import { ParticlePool } from "../render/particles.ts";
 import { computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation } from "../sim/engine.ts";
+import { computeActiveSynergies } from "../sim/synergies.ts";
 import type {
   ControlInput,
   CreatureBlueprint,
@@ -59,10 +60,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [paused, setPaused] = useState(false);
+  const [showCallouts, setShowCallouts] = useState(true);
   const pausedRef = useRef(false);
   pausedRef.current = paused;
+  const showCalloutsRef = useRef(true);
+  showCalloutsRef.current = showCallouts;
 
   const { inputRef, activeKeys } = useKeyboardInput(!paused, () => soundEngine.unlock());
+
+  const playerSynergies = useMemo(
+    () => computeActiveSynergies(playerBlueprint.organs),
+    [playerBlueprint.organs]
+  );
 
   const [hud, setHud] = useState<HudState>(() => ({
     tick: 0,
@@ -88,9 +97,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   const spawnsKey = useMemo(
     () =>
-      `${seed}|${playerBlueprint.id}|${playerBlueprint.organs.length}|${opponentBlueprints
-        .map((b) => b.id)
-        .join(",")}`,
+      `${seed}|${playerBlueprint.id}|${playerBlueprint.organs.length}|${(
+        playerBlueprint.mutations ?? []
+      ).join(",")}|${opponentBlueprints.map((b) => b.id).join(",")}`,
     [seed, playerBlueprint, opponentBlueprints]
   );
 
@@ -105,7 +114,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         { blueprint: playerBlueprint, isPlayer: true },
         ...opponentBlueprints.map((bp) => ({ blueprint: bp, isPlayer: false })),
       ],
-      { seed, enableShrink: true }
+      { seed, enableShrink: true, enableArenaToys: true }
     );
 
     const particles = new ParticlePool();
@@ -122,15 +131,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
     const syncHud = (snap: SimSnapshot) => {
       const player = snap.creatures[0];
-      const opps = snap.creatures.slice(1).map((o) => ({
-        id: o.id,
-        name: o.name,
-        color: o.color,
-        hp: o.hp,
-        maxHp: o.maxHp,
-        alive: o.alive,
-        inRim: o.inCorrosiveRim,
-      }));
+      const opps = snap.creatures
+        .slice(1)
+        .filter((o) => !o.isClone)
+        .map((o) => ({
+          id: o.id,
+          name: o.name,
+          color: o.color,
+          hp: o.hp,
+          maxHp: o.maxHp,
+          alive: o.alive,
+          inRim: o.inCorrosiveRim,
+        }));
       setHud({
         tick: snap.tick,
         safeRadius: snap.safeRadius,
@@ -160,7 +172,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             for (const c of sim.creatures) {
               if (c.isPlayer) {
                 inputs[c.id] = inputRef.current;
-              } else {
+              } else if (!c.isClone) {
                 inputs[c.id] = computeBotInput(c, latestSnap);
               }
             }
@@ -168,18 +180,35 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             particles.ingestSnapshot(latestSnap);
             soundEngine.processSnapshot(latestSnap);
 
-            // Derive causal impact shake & KO summary
+            // Visceral damped camera shake scaled by impact drama
             for (const cue of latestSnap.cues) {
-              if (cue.kind === "BLISTER_EXPLODE") shakeAmp = Math.max(shakeAmp, 12);
-              else if (cue.kind === "BUMPER_BLAST" || cue.kind === "CREATURE_KO")
+              if (cue.kind === "BLISTER_EXPLODE" || cue.kind === "MINE_EXPLODE") {
+                shakeAmp = Math.max(shakeAmp, 16);
+              } else if (
+                cue.kind === "BOMB_EXPLODE" ||
+                cue.kind === "SLINGSHOT_BLAST" ||
+                cue.kind === "BUMPER_BLAST" ||
+                cue.kind === "CREATURE_KO"
+              ) {
+                shakeAmp = Math.max(shakeAmp, 12);
+              } else if (
+                cue.kind === "SUPERHEATED_HIT" ||
+                cue.kind === "REACTIVE_BLAST" ||
+                cue.kind === "SIEGE_HIT"
+              ) {
                 shakeAmp = Math.max(shakeAmp, 9);
-              else if (cue.kind === "SPIKE_HIT" || cue.kind === "BUMPER_BOING")
-                shakeAmp = Math.max(shakeAmp, 5 * cue.intensity);
+              } else if (
+                cue.kind === "SPIKE_HIT" ||
+                cue.kind === "BUMPER_BOING" ||
+                cue.kind === "CORAL_BOUNCE"
+              ) {
+                shakeAmp = Math.max(shakeAmp, 6 * cue.intensity);
+              }
             }
 
             if (latestSnap.winnerId !== null && !koCause) {
               const player = latestSnap.creatures[0];
-              const loser = latestSnap.creatures.find((c) => !c.alive);
+              const loser = latestSnap.creatures.find((c) => !c.isClone && !c.alive);
               if (loser?.inCorrosiveRim) {
                 koCause =
                   loser.id === player.id
@@ -224,6 +253,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           height: rect.height,
           timeSec: (now - startTime) / 1000,
           shakeAmp,
+          showCallouts: showCalloutsRef.current,
         });
         ctx.restore();
       }
@@ -246,16 +276,20 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const playerWon = hud.winnerId === playerBlueprint.id;
   const isGauntletFinalWin = mode === "GAUNTLET" && playerWon && roundIndex >= 4;
 
-  // Determine player's active organ summary for HUD hint
-  const hasBoostOrgan = playerBlueprint.organs.some(
-    (o) => o.organId === "JET_FLAGELLA" || o.organId === "BUMPER_SAC"
-  );
+  const hasBoostOrgan =
+    playerBlueprint.organs.some(
+      (o) => o.organId === "JET_FLAGELLA" || o.organId === "BUMPER_SAC"
+    ) || (playerBlueprint.mutations ?? []).includes("GRAVITY_STOMACH");
   const hasFireOrgan = playerBlueprint.organs.some(
     (o) =>
       o.organId === "HARPOON_TENDRIL" ||
       o.organId === "RECOIL_SPITTER" ||
       o.organId === "VOLATILE_BLISTER"
   );
+
+  // Smash-style knockback risk multiplier display
+  const playerKbRisk =
+    1 + Math.max(0, 1 - hud.playerHp / hud.playerMaxHp) * SIM_CONFIG.lowHpKnockbackScale;
 
   return (
     <div className="relative flex-1 min-h-0 w-full bg-[#071018] overflow-hidden select-none">
@@ -264,42 +298,37 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
       {/* Top Non-Obstructive Combat HUD */}
       <div className="absolute top-3 left-4 right-4 flex items-start justify-between gap-4 pointer-events-none">
-        {/* Player Vitals Card */}
-        <div className="w-64 bg-[#0b1722]/85 backdrop-blur-sm border border-slate-800/90 rounded-xl px-3.5 py-2.5">
+        {/* Player Vitals Card (Electric Cyan + White Identity Accent) */}
+        <div className="w-68 bg-[#0b1722]/88 backdrop-blur-sm border border-cyan-400/50 rounded-xl px-3.5 py-2.5">
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xs font-semibold text-cyan-300 truncate">
-              {playerBlueprint.name}
+            <span className="text-xs font-semibold text-cyan-200 truncate">
+              {playerBlueprint.name} (You)
             </span>
-            <span className="text-xs font-mono tabular-nums text-slate-200">
+            <span className="text-xs font-mono tabular-nums text-slate-100">
               {Math.ceil(hud.playerHp)} / {hud.playerMaxHp}
             </span>
           </div>
           <div className="mt-1.5 h-2 rounded-full bg-slate-900 overflow-hidden">
             <div
-              className={`h-full transition-[width] duration-75 ${
-                hud.playerInRim
-                  ? "bg-rose-500"
-                  : hud.playerHp / hud.playerMaxHp > 0.35
-                  ? "bg-cyan-400"
-                  : "bg-amber-400"
-              }`}
+              className="h-full transition-[width] duration-75"
               style={{
                 width: `${Math.max(0, Math.min(100, (hud.playerHp / hud.playerMaxHp) * 100))}%`,
+                backgroundColor: hud.playerInRim ? "#f43f5e" : playerBlueprint.color,
               }}
             />
           </div>
           <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-400">
             <span>{Math.round(hud.playerSpeed)} px/s</span>
             <span>{hud.playerSpin.toFixed(1)} rad/s</span>
-            {hud.playerInRim && (
-              <span className="text-rose-400 font-semibold">ACID RIM</span>
-            )}
+            <span className={playerKbRisk >= 1.6 ? "text-amber-300 font-semibold" : ""}>
+              KB {playerKbRisk.toFixed(1)}x
+            </span>
           </div>
         </div>
 
-        {/* Center Arena Timer & Rim Shrink Status */}
+        {/* Center Arena Timer, Callouts Toggle & Pause */}
         <div className="flex items-center gap-2 pointer-events-auto">
-          <div className="bg-[#0b1722]/85 backdrop-blur-sm border border-slate-800/90 rounded-xl px-4 py-2 text-center">
+          <div className="bg-[#0b1722]/88 backdrop-blur-sm border border-slate-800/90 rounded-xl px-4 py-2 text-center">
             <div className="text-sm font-mono font-bold tabular-nums text-slate-100">
               {elapsedSec.toFixed(1)}s
             </div>
@@ -315,28 +344,45 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           </div>
 
           <button
+            onClick={() => setShowCallouts((s) => !s)}
+            title={showCallouts ? "Hide Floating Callouts" : "Show Floating Callouts"}
+            className={`px-2.5 py-2.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              showCallouts
+                ? "bg-[#0b1722]/88 border-cyan-500/40 text-cyan-200 hover:bg-slate-800"
+                : "bg-[#0b1722]/88 border-slate-800 text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            Callouts
+          </button>
+
+          <button
             onClick={() => setPaused((p) => !p)}
             title={paused ? "Resume" : "Pause"}
-            className="p-2.5 rounded-xl bg-[#0b1722]/85 hover:bg-slate-800 border border-slate-800/90 text-slate-200 transition-colors cursor-pointer"
+            className="p-2.5 rounded-xl bg-[#0b1722]/88 hover:bg-slate-800 border border-slate-800/90 text-slate-200 transition-colors cursor-pointer"
           >
             {paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
           </button>
         </div>
 
-        {/* Opponent Vitals Card(s) */}
+        {/* Color-Matched Opponent Vitals Cards */}
         <div className="w-64 flex flex-col gap-1.5">
           {hud.opponents.map((opp) => (
             <div
               key={opp.id}
-              className={`bg-[#0b1722]/85 backdrop-blur-sm border border-slate-800/90 rounded-xl px-3.5 py-2 ${
-                !opp.alive ? "opacity-45" : ""
+              className={`bg-[#0b1722]/88 backdrop-blur-sm border rounded-xl px-3.5 py-2 ${
+                !opp.alive ? "opacity-40" : ""
               }`}
+              style={{ borderColor: opp.alive ? `${opp.color}55` : "rgba(30,41,59,0.7)" }}
             >
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-100 truncate">
+                <span
+                  className="text-xs font-semibold truncate"
+                  style={{ color: opp.color }}
+                >
                   {opp.name}
                 </span>
-                <span className="text-xs font-mono tabular-nums text-slate-300">
+                <span className="text-xs font-mono tabular-nums text-slate-200">
                   {opp.alive ? `${Math.ceil(opp.hp)} / ${opp.maxHp}` : "KO"}
                 </span>
               </div>
@@ -430,15 +476,23 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       {/* Paused Overlay */}
       {paused && !matchEnded && (
         <div className="absolute inset-0 bg-[#040a10]/70 backdrop-blur-xs flex items-center justify-center">
-          <div className="bg-[#0b1722] border border-slate-700/80 rounded-2xl p-6 w-80 text-center flex flex-col gap-4">
+          <div className="bg-[#0b1722] border border-slate-700/80 rounded-2xl p-6 w-88 text-center flex flex-col gap-3">
             <h2 className="text-xl font-display font-bold text-slate-100">Match Paused</h2>
             <p className="text-xs text-slate-400">
-              Mounted: {playerBlueprint.organs.map((o) => ORGAN_SPECS[o.organId].shortLabel).join(" · ")}
+              {playerBlueprint.organs.map((o) => ORGAN_SPECS[o.organId].shortLabel).join(" · ")}
             </p>
-            <div className="flex flex-col gap-2">
+            {(playerSynergies.length > 0 || (playerBlueprint.mutations?.length ?? 0) > 0) && (
+              <p className="text-xs text-amber-300">
+                {[
+                  ...playerSynergies.map((s) => SYNERGY_SPECS[s.id].name),
+                  ...(playerBlueprint.mutations ?? []).map((m) => MUTATION_SPECS[m].name),
+                ].join(" · ")}
+              </p>
+            )}
+            <div className="flex flex-col gap-2 pt-1">
               <button
                 onClick={() => setPaused(false)}
-                className="w-full py-2.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-semibold text-sm cursor-pointer"
+                className="w-full py-2.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-sm cursor-pointer"
               >
                 Resume Fight
               </button>
@@ -489,16 +543,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               {mode === "GAUNTLET" && playerWon ? (
                 <button
                   onClick={() => onMatchComplete(true)}
-                  className="w-full py-2.5 px-4 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-display font-bold text-sm transition-colors cursor-pointer"
+                  className="w-full py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm transition-colors cursor-pointer"
                 >
                   {isGauntletFinalWin
                     ? "Start New Gauntlet"
-                    : `Draft Organ & Prepare Round ${roundIndex + 2}`}
+                    : `Draft Organ / Mutation & Round ${roundIndex + 2}`}
                 </button>
               ) : (
                 <button
                   onClick={onRematch}
-                  className="w-full py-2.5 px-4 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  className="w-full py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
                   {mode === "GAUNTLET" ? `Retry Round ${roundIndex + 1}` : "Rematch"}

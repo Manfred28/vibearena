@@ -1,5 +1,9 @@
 import { ORGAN_SPECS, SIM_CONFIG, getSocketAngleRad } from "../config.ts";
+import { getCreatureThrustMultiplier, hasMutation } from "./mutations.ts";
+import { computeActiveSynergies } from "./synergies.ts";
 import type {
+  ArenaToyEntity,
+  ArenaToyKind,
   ContactEvent,
   ContactPartRef,
   ControlInput,
@@ -9,14 +13,17 @@ import type {
   PhysicsStepOptions,
   ProjectileEntity,
   TetherConstraint,
+  ToyContactEvent,
 } from "./types.ts";
 
 /**
  * STRICT SOLVER ENCAPSULATION (Anti-Rot Contract):
  * ONLY this module (`src/sim/physics.ts`) is permitted to mutate:
- *   body.x, body.y, body.vx, body.vy, body.angle, body.angularVelocity
- * All organs, tethers, projectiles, and arena effects MUST act via
- * `applyForceAtWorldPoint`, `applyTorque`, or `applyImpulseAtWorldPoint`.
+ *   x, y, vx, vy, angle, angularVelocity
+ * on CreatureEntity, ArenaToyEntity, and ProjectileEntity.
+ * All organs, synergies, mutations, tethers, and arena toys MUST act via
+ * `applyForceAtWorldPoint`, `applyTorque`, `applyImpulseAtWorldPoint`,
+ * `applyForceToToy`, `applyImpulseToToy`, or `applyForceToProjectile`.
  */
 
 interface CircleCollider {
@@ -33,12 +40,13 @@ export interface SubstepForceCallback {
 
 export interface PhysicsStepResult {
   contacts: ContactEvent[];
+  toyContacts: ToyContactEvent[];
   maxPenetration: number;
 }
 
 /**
  * Creates a fully initialized CreatureEntity from a blueprint with exact
- * composite circle offsets, mass, and parallel-axis moment of inertia.
+ * composite circle offsets, mass, parallel-axis moment of inertia, synergies, and mutations.
  */
 export function createCreatureEntity(params: {
   id: number;
@@ -50,12 +58,27 @@ export function createCreatureEntity(params: {
   vx?: number;
   vy?: number;
   angularVelocity?: number;
+  isClone?: boolean;
+  ownerCreatureId?: number | null;
+  cloneTicksRemaining?: number;
 }): CreatureEntity {
+  const isClone = params.isClone ?? false;
+  const coreRadius = isClone
+    ? SIM_CONFIG.mutationMitosisCloneRadius
+    : SIM_CONFIG.coreRadius;
+  const maxHp = isClone ? SIM_CONFIG.mutationMitosisCloneHp : SIM_CONFIG.coreMaxHp;
+  const mutations = isClone ? [] : (params.blueprint.mutations ?? []).slice(0, 2);
+  const coreRestitution =
+    !isClone && mutations.includes("BOUNCY_MEMBRANE")
+      ? SIM_CONFIG.mutationBouncyCoreRestitution
+      : SIM_CONFIG.coreRestitution;
+
   const organs: MountedOrganState[] = params.blueprint.organs.slice(0, 8).map((mount) => {
     const spec = ORGAN_SPECS[mount.organId];
     const socketAngle = getSocketAngleRad(mount.socket);
-    const localX = Math.cos(socketAngle) * spec.socketDistance;
-    const localY = Math.sin(socketAngle) * spec.socketDistance;
+    const distScale = isClone ? 0.65 : 1;
+    const localX = Math.cos(socketAngle) * spec.socketDistance * distScale;
+    const localY = Math.sin(socketAngle) * spec.socketDistance * distScale;
     return {
       mount: { ...mount },
       localX,
@@ -63,14 +86,20 @@ export function createCreatureEntity(params: {
       worldX: params.x + localX,
       worldY: params.y + localY,
       worldAngle: params.angle + socketAngle + mount.mountAngleOffsetRad,
-      radius: spec.radius,
-      mass: spec.mass,
+      radius: isClone ? spec.radius * 0.8 : spec.radius,
+      mass: isClone ? spec.mass * 0.5 : spec.mass,
       restitution: spec.restitution,
       cooldownTicks: 0,
       disabledTicks: 0,
       flashTicks: 0,
+      synergyCooldownTicks: 0,
+      superheated: false,
     };
   });
+
+  const activeSynergies = isClone
+    ? []
+    : computeActiveSynergies(params.blueprint.organs);
 
   const creature: CreatureEntity = {
     id: params.id,
@@ -78,6 +107,9 @@ export function createCreatureEntity(params: {
     name: params.blueprint.name,
     color: params.blueprint.color,
     isPlayer: params.isPlayer,
+    isClone,
+    ownerCreatureId: params.ownerCreatureId ?? null,
+    cloneTicksRemaining: params.cloneTicksRemaining ?? 0,
     x: params.x,
     y: params.y,
     vx: params.vx ?? 0,
@@ -87,14 +119,20 @@ export function createCreatureEntity(params: {
     forceX: 0,
     forceY: 0,
     torque: 0,
-    coreRadius: SIM_CONFIG.coreRadius,
-    totalMass: SIM_CONFIG.coreMass,
-    invMass: 1 / SIM_CONFIG.coreMass,
+    coreRadius,
+    coreRestitution,
+    totalMass: isClone ? SIM_CONFIG.mutationMitosisCloneMass : SIM_CONFIG.coreMass,
+    invMass: 1 / (isClone ? SIM_CONFIG.mutationMitosisCloneMass : SIM_CONFIG.coreMass),
     momentOfInertia: 1,
     invInertia: 1,
-    hp: SIM_CONFIG.coreMaxHp,
-    maxHp: SIM_CONFIG.coreMaxHp,
+    hp: maxHp,
+    maxHp,
     organs,
+    mutations,
+    activeSynergies,
+    chainReactionCooldownTicks: 0,
+    mitosisCooldownTicks: 0,
+    vampirismSurgeTicks: 0,
     hitFlashTicks: 0,
     wobblePhase: (params.id * 1.37) % (Math.PI * 2),
     wobbleAmp: 0.04,
@@ -110,13 +148,79 @@ export function createCreatureEntity(params: {
 }
 
 /**
+ * Creates a physical Arena Toy (Drifting Spore Mine or Static Bouncy Coral Pillar).
+ */
+export function createArenaToyEntity(params: {
+  id: number;
+  kind: ArenaToyKind;
+  x: number;
+  y: number;
+  vx?: number;
+  vy?: number;
+}): ArenaToyEntity {
+  const isStatic = params.kind === "CORAL_PILLAR";
+  const radius = isStatic ? SIM_CONFIG.coralPillarRadius : SIM_CONFIG.sporeMineRadius;
+  const mass = isStatic ? 0 : SIM_CONFIG.sporeMineMass;
+  const invMass = isStatic ? 0 : 1 / mass;
+  const momentOfInertia = isStatic ? 0 : 0.5 * mass * radius * radius;
+  const invInertia = isStatic ? 0 : 1 / momentOfInertia;
+  const restitution = isStatic
+    ? SIM_CONFIG.coralPillarRestitution
+    : SIM_CONFIG.sporeMineRestitution;
+
+  return {
+    id: params.id,
+    kind: params.kind,
+    x: params.x,
+    y: params.y,
+    vx: params.vx ?? 0,
+    vy: params.vy ?? 0,
+    angle: 0,
+    angularVelocity: 0,
+    forceX: 0,
+    forceY: 0,
+    torque: 0,
+    radius,
+    mass,
+    invMass,
+    momentOfInertia,
+    invInertia,
+    restitution,
+    isStatic,
+    disabledTicks: 0,
+    flashTicks: 0,
+    pulsePhase: (params.id * 1.9) % (Math.PI * 2),
+    homeX: params.x,
+    homeY: params.y,
+  };
+}
+
+/**
+ * Safely respawns a detonated Spore Mine at a new safe arena coordinate inside physics.ts.
+ */
+export function respawnArenaToy(toy: ArenaToyEntity, x: number, y: number): void {
+  toy.x = x;
+  toy.y = y;
+  toy.vx = 0;
+  toy.vy = 0;
+  toy.angle = 0;
+  toy.angularVelocity = 0;
+  toy.forceX = 0;
+  toy.forceY = 0;
+  toy.torque = 0;
+  toy.disabledTicks = 0;
+  toy.flashTicks = 12;
+}
+
+/**
  * Recomputes total mass and parallel-axis moment of inertia around the core center.
- *   totalMass = coreMass + sum(organ.mass)
- *   I = 0.5 * coreMass * coreRadius^2 + sum(organ.mass * (0.5 * organ.radius^2 + distSq))
  */
 export function recomputeMassProperties(body: CreatureEntity): void {
-  let totalMass = SIM_CONFIG.coreMass;
-  let inertia = 0.5 * SIM_CONFIG.coreMass * body.coreRadius * body.coreRadius;
+  const baseMass = body.isClone
+    ? SIM_CONFIG.mutationMitosisCloneMass
+    : SIM_CONFIG.coreMass;
+  let totalMass = baseMass;
+  let inertia = 0.5 * baseMass * body.coreRadius * body.coreRadius;
 
   for (let i = 0; i < body.organs.length; i++) {
     const organ = body.organs[i];
@@ -195,6 +299,79 @@ export function applyImpulseAtWorldPoint(
 }
 
 /**
+ * Applies a continuous force to a dynamic Arena Toy (e.g., Gravity Stomach pull or Tether).
+ */
+export function applyForceToToy(toy: ArenaToyEntity, fx: number, fy: number): void {
+  if (toy.isStatic || toy.disabledTicks > 0) return;
+  if (!Number.isFinite(fx) || !Number.isFinite(fy)) return;
+  toy.forceX += fx;
+  toy.forceY += fy;
+}
+
+/**
+ * Applies an instant impulse to a dynamic Arena Toy (e.g., Bumper blast, Spore Mine chain, projectile hit).
+ */
+export function applyImpulseToToy(
+  toy: ArenaToyEntity,
+  ix: number,
+  iy: number,
+  wx?: number,
+  wy?: number
+): void {
+  if (toy.isStatic || toy.disabledTicks > 0) return;
+  if (!Number.isFinite(ix) || !Number.isFinite(iy)) return;
+  toy.vx += ix * toy.invMass;
+  toy.vy += iy * toy.invMass;
+  if (wx !== undefined && wy !== undefined) {
+    const rx = wx - toy.x;
+    const ry = wy - toy.y;
+    toy.angularVelocity += (rx * iy - ry * ix) * toy.invInertia;
+  }
+  clampToyVelocities(toy);
+}
+
+/**
+ * Applies a force acceleration to a projectile (e.g., Gravity Stomach slurping shots).
+ */
+export function applyForceToProjectile(
+  proj: ProjectileEntity,
+  fx: number,
+  fy: number,
+  dt: number
+): void {
+  if (!Number.isFinite(fx) || !Number.isFinite(fy)) return;
+  proj.vx += fx * dt;
+  proj.vy += fy * dt;
+  const spd = Math.hypot(proj.vx, proj.vy);
+  if (spd > SIM_CONFIG.maxSpeed * 1.45) {
+    const s = (SIM_CONFIG.maxSpeed * 1.45) / spd;
+    proj.vx *= s;
+    proj.vy *= s;
+  }
+}
+
+/**
+ * Reflects a projectile cleanly off a bouncy Coral Pillar (strictly inside physics.ts).
+ */
+export function bounceProjectileOffToy(
+  proj: ProjectileEntity,
+  toy: ArenaToyEntity,
+  nx: number,
+  ny: number
+): void {
+  const vn = proj.vx * nx + proj.vy * ny;
+  if (vn < 0) {
+    const bounce = Math.min(1.25, toy.restitution);
+    proj.vx -= (1 + bounce) * vn * nx;
+    proj.vy -= (1 + bounce) * vn * ny;
+  }
+  // Push cleanly outside pillar surface
+  const minDist = proj.radius + toy.radius + 1;
+  proj.x = toy.x + nx * minDist;
+  proj.y = toy.y + ny * minDist;
+}
+
+/**
  * Applies forgiving core keyboard swim and rotational steering forces.
  */
 export function applyCoreControlForces(
@@ -203,21 +380,26 @@ export function applyCoreControlForces(
 ): void {
   const throttle = Math.max(-1, Math.min(1, input.throttle));
   const turn = Math.max(-1, Math.min(1, input.turn));
+  const thrustMult = getCreatureThrustMultiplier(body);
 
   if (throttle !== 0) {
-    const mag =
+    const baseMag =
       throttle > 0
-        ? throttle * SIM_CONFIG.coreForwardForce
-        : throttle * SIM_CONFIG.coreReverseForce;
+        ? throttle * SIM_CONFIG.coreForwardForce * (body.isClone ? 0.65 : 1)
+        : throttle * SIM_CONFIG.coreReverseForce * (body.isClone ? 0.65 : 1);
+    const mag = baseMag * thrustMult;
     const fx = Math.cos(body.angle) * mag;
     const fy = Math.sin(body.angle) * mag;
     applyForceAtWorldPoint(body, fx, fy, body.x, body.y);
   }
 
   if (turn !== 0) {
-    // Scale steering torque mildly with inertia so heavy builds still feel controllable yet hefty
     const inertiaScale = Math.sqrt(body.momentOfInertia / 12000);
-    const tau = turn * SIM_CONFIG.coreSteerTorque * Math.max(0.85, Math.min(1.85, inertiaScale));
+    const tau =
+      turn *
+      SIM_CONFIG.coreSteerTorque *
+      Math.max(0.75, Math.min(1.85, inertiaScale)) *
+      (body.isClone ? 0.55 : 1);
     applyTorque(body, tau);
   }
 }
@@ -238,9 +420,23 @@ function clampBodyVelocities(body: CreatureEntity): void {
   }
 }
 
+function clampToyVelocities(toy: ArenaToyEntity): void {
+  const speedSq = toy.vx * toy.vx + toy.vy * toy.vy;
+  const maxSpeed = SIM_CONFIG.maxSpeed;
+  if (speedSq > maxSpeed * maxSpeed) {
+    const scale = maxSpeed / Math.sqrt(speedSq);
+    toy.vx *= scale;
+    toy.vy *= scale;
+  }
+  const maxAng = SIM_CONFIG.maxAngularSpeed;
+  if (toy.angularVelocity > maxAng) toy.angularVelocity = maxAng;
+  else if (toy.angularVelocity < -maxAng) toy.angularVelocity = -maxAng;
+}
+
 function applyTetherSpringDamperForces(
   tethers: readonly TetherConstraint[],
-  creatures: readonly CreatureEntity[]
+  creatures: readonly CreatureEntity[],
+  arenaToys: readonly ArenaToyEntity[]
 ): void {
   if (tethers.length === 0) return;
 
@@ -249,13 +445,13 @@ function applyTetherSpringDamperForces(
     if (tether.ticksRemaining <= 0) continue;
 
     let source: CreatureEntity | undefined;
-    let target: CreatureEntity | undefined;
     for (let c = 0; c < creatures.length; c++) {
-      const cr = creatures[c];
-      if (cr.id === tether.sourceCreatureId) source = cr;
-      if (cr.id === tether.targetCreatureId) target = cr;
+      if (creatures[c].id === tether.sourceCreatureId) {
+        source = creatures[c];
+        break;
+      }
     }
-    if (!source || !target || !source.alive || !target.alive) continue;
+    if (!source || !source.alive) continue;
 
     // Anchor on the source creature's harpoon socket (creates whip torque when spinning!)
     let ax = source.x;
@@ -269,30 +465,51 @@ function applyTetherSpringDamperForces(
       }
     }
 
-    const bx = target.x;
-    const by = target.y;
+    // Target can be either another CreatureEntity OR a drifting Spore Mine!
+    let targetCreature: CreatureEntity | undefined;
+    let targetToy: ArenaToyEntity | undefined;
+    if (tether.targetToyId && tether.targetToyId > 0) {
+      for (let t = 0; t < arenaToys.length; t++) {
+        if (arenaToys[t].id === tether.targetToyId) {
+          targetToy = arenaToys[t];
+          break;
+        }
+      }
+      if (!targetToy || targetToy.disabledTicks > 0) continue;
+    } else {
+      for (let c = 0; c < creatures.length; c++) {
+        if (creatures[c].id === tether.targetCreatureId) {
+          targetCreature = creatures[c];
+          break;
+        }
+      }
+      if (!targetCreature || !targetCreature.alive) continue;
+    }
+
+    const bx = targetToy ? targetToy.x : targetCreature!.x;
+    const by = targetToy ? targetToy.y : targetCreature!.y;
+    const targetVx = targetToy ? targetToy.vx : targetCreature!.vx;
+    const targetVy = targetToy ? targetToy.vy : targetCreature!.vy;
 
     const dx = bx - ax;
     const dy = by - ay;
     const dist = Math.hypot(dx, dy);
     if (dist < 1e-5) continue;
 
-    const nx = dx / dist; // Unit vector A -> B
+    const nx = dx / dist;
     const ny = dy / dist;
 
-    // Elastic tension activates when stretched past restLength
     const rawStretch = dist - tether.restLength;
     if (rawStretch <= 0) continue;
 
     const stretch = Math.min(rawStretch, SIM_CONFIG.maxTetherStretch);
 
-    // Anchor point velocity on source includes spin
     const rAx = ax - source.x;
     const rAy = ay - source.y;
     const vAx = source.vx - source.angularVelocity * rAy;
     const vAy = source.vy + source.angularVelocity * rAx;
 
-    const relVelAlongTether = (target.vx - vAx) * nx + (target.vy - vAy) * ny;
+    const relVelAlongTether = (targetVx - vAx) * nx + (targetVy - vAy) * ny;
     let forceMag = tether.stiffness * stretch + tether.damping * relVelAlongTether;
     if (forceMag < 0) forceMag = 0;
     if (forceMag > SIM_CONFIG.maxTetherForce) forceMag = SIM_CONFIG.maxTetherForce;
@@ -300,9 +517,12 @@ function applyTetherSpringDamperForces(
     const fx = nx * forceMag;
     const fy = ny * forceMag;
 
-    // Pull source toward target at socket point, and target toward source at center
     applyForceAtWorldPoint(source, fx, fy, ax, ay);
-    applyForceAtWorldPoint(target, -fx, -fy, bx, by);
+    if (targetToy) {
+      applyForceToToy(targetToy, -fx, -fy);
+    } else if (targetCreature) {
+      applyForceAtWorldPoint(targetCreature, -fx, -fy, bx, by);
+    }
   }
 }
 
@@ -311,13 +531,30 @@ function applyArenaSoftContainment(
   arenaRadius: number
 ): void {
   const dist = Math.hypot(body.x, body.y);
-  const softStart = arenaRadius + (SIM_CONFIG.corrosiveRimSoftWallStart - SIM_CONFIG.arenaRadius);
+  const softStart =
+    arenaRadius + (SIM_CONFIG.corrosiveRimSoftWallStart - SIM_CONFIG.arenaRadius);
   if (dist > softStart && dist > 1e-5) {
     const overshoot = dist - softStart;
     const nx = body.x / dist;
     const ny = body.y / dist;
-    const forceMag = Math.min(overshoot * SIM_CONFIG.corrosiveRimWallStiffness * body.totalMass, 14000);
+    const forceMag = Math.min(
+      overshoot * SIM_CONFIG.corrosiveRimWallStiffness * body.totalMass,
+      36000
+    );
     applyForceAtWorldPoint(body, -nx * forceMag, -ny * forceMag, body.x, body.y);
+  }
+}
+
+function applyToyArenaSoftContainment(toy: ArenaToyEntity, arenaRadius: number): void {
+  if (toy.isStatic || toy.disabledTicks > 0) return;
+  const dist = Math.hypot(toy.x, toy.y);
+  const bound = arenaRadius - 25;
+  if (dist > bound && dist > 1e-5) {
+    const overshoot = dist - bound;
+    const nx = toy.x / dist;
+    const ny = toy.y / dist;
+    const forceMag = Math.min(overshoot * 65 * toy.mass, 6000);
+    applyForceToToy(toy, -nx * forceMag, -ny * forceMag);
   }
 }
 
@@ -328,7 +565,7 @@ function buildColliders(body: CreatureEntity): CircleCollider[] {
       wx: body.x,
       wy: body.y,
       radius: body.coreRadius,
-      restitution: SIM_CONFIG.coreRestitution,
+      restitution: body.coreRestitution,
     },
   ];
   for (let i = 0; i < body.organs.length; i++) {
@@ -347,11 +584,12 @@ function buildColliders(body: CreatureEntity): CircleCollider[] {
 
 /**
  * Executes 4 physics substeps (240 Hz) with semi-implicit Euler integration,
- * 2-iteration rotational circle-vs-circle contact impulse resolution,
+ * 2-iteration rotational circle-vs-circle contact impulse resolution (creatures & arena toys),
  * and Baumgarte positional slop correction.
  */
 export function stepPhysicsSubsteps(
   creatures: CreatureEntity[],
+  arenaToys: ArenaToyEntity[],
   tethers: readonly TetherConstraint[],
   arenaRadius: number,
   gatherSubstepForces: SubstepForceCallback,
@@ -367,10 +605,10 @@ export function stepPhysicsSubsteps(
   const angularDragFactor = dragEnabled
     ? Math.exp(-SIM_CONFIG.angularDampingRate * subDt)
     : 1;
+  const toyDragFactor = dragEnabled ? Math.exp(-0.55 * subDt) : 1;
 
-  // Deduplicate contacts across substeps within the tick by (bodyA, partA, bodyB, partB),
-  // keeping the highest closingSpeed encounter so organ hooks fire cleanly.
   const contactMap = new Map<string, ContactEvent>();
+  const toyContactMap = new Map<string, ToyContactEvent>();
   let maxPenetration = 0;
 
   for (let step = 0; step < SIM_CONFIG.substeps; step++) {
@@ -384,9 +622,17 @@ export function stepPhysicsSubsteps(
       }
     }
 
-    applyTetherSpringDamperForces(tethers, creatures);
+    for (let i = 0; i < arenaToys.length; i++) {
+      const toy = arenaToys[i];
+      if (toy.isStatic || toy.disabledTicks > 0) continue;
+      if (arenaContainmentEnabled) {
+        applyToyArenaSoftContainment(toy, arenaRadius);
+      }
+    }
 
-    // b. Semi-Implicit Euler Integration
+    applyTetherSpringDamperForces(tethers, creatures, arenaToys);
+
+    // b. Semi-Implicit Euler Integration (Creatures)
     for (let i = 0; i < creatures.length; i++) {
       const body = creatures[i];
       if (!body.alive) continue;
@@ -405,7 +651,6 @@ export function stepPhysicsSubsteps(
       body.y += body.vy * subDt;
       body.angle += body.angularVelocity * subDt;
 
-      // Normalize angle into [-PI, PI] to preserve floating-point precision over long matches
       if (body.angle > Math.PI) body.angle -= Math.PI * 2;
       else if (body.angle < -Math.PI) body.angle += Math.PI * 2;
 
@@ -417,8 +662,33 @@ export function stepPhysicsSubsteps(
       syncOrganWorldTransforms(body);
     }
 
+    // b2. Semi-Implicit Euler Integration (Dynamic Arena Toys: Spore Mines)
+    for (let i = 0; i < arenaToys.length; i++) {
+      const toy = arenaToys[i];
+      if (toy.isStatic || toy.disabledTicks > 0) continue;
+
+      toy.vx += toy.forceX * toy.invMass * subDt;
+      toy.vy += toy.forceY * toy.invMass * subDt;
+      toy.angularVelocity += toy.torque * toy.invInertia * subDt;
+
+      toy.vx *= toyDragFactor;
+      toy.vy *= toyDragFactor;
+      toy.angularVelocity *= toyDragFactor;
+
+      clampToyVelocities(toy);
+
+      toy.x += toy.vx * subDt;
+      toy.y += toy.vy * subDt;
+      toy.angle += toy.angularVelocity * subDt;
+
+      toy.forceX = 0;
+      toy.forceY = 0;
+      toy.torque = 0;
+    }
+
     // d. Iterative Circle-vs-Circle Contact Solver (2 iterations per substep)
     for (let iter = 0; iter < SIM_CONFIG.contactIterations; iter++) {
+      // d1. Creature vs Creature
       for (let a = 0; a < creatures.length; a++) {
         const bodyA = creatures[a];
         if (!bodyA.alive) continue;
@@ -427,7 +697,14 @@ export function stepPhysicsSubsteps(
           const bodyB = creatures[b];
           if (!bodyB.alive) continue;
 
-          // Broadphase bounding radius check
+          // Friendly clones don't collide with their own creator
+          if (
+            (bodyA.isClone && bodyA.ownerCreatureId === bodyB.id) ||
+            (bodyB.isClone && bodyB.ownerCreatureId === bodyA.id)
+          ) {
+            continue;
+          }
+
           const maxReach = SIM_CONFIG.coreRadius + 56;
           const dxBroad = bodyB.x - bodyA.x;
           const dyBroad = bodyB.y - bodyA.y;
@@ -437,7 +714,6 @@ export function stepPhysicsSubsteps(
 
           const collidersA = buildColliders(bodyA);
           const collidersB = buildColliders(bodyB);
-
           let posCorrected = false;
 
           for (let ca = 0; ca < collidersA.length; ca++) {
@@ -474,8 +750,6 @@ export function stepPhysicsSubsteps(
               const rBx = contactX - bodyB.x;
               const rBy = contactY - bodyB.y;
 
-              // Contact point relative velocity including spin:
-              // vRel = (vB + (-wB*rBy, wB*rBx)) - (vA + (-wA*rAy, wA*rAx))
               const vAx = bodyA.vx - bodyA.angularVelocity * rAy;
               const vAy = bodyA.vy + bodyA.angularVelocity * rAx;
               const vBx = bodyB.vx - bodyB.angularVelocity * rBy;
@@ -496,11 +770,9 @@ export function stepPhysicsSubsteps(
 
                 const restitution = Math.max(colA.restitution, colB.restitution);
                 const j = (-(1 + restitution) * velAlongNormal) / invMassSum;
-
                 const ix = j * nx;
                 const iy = j * ny;
 
-                // Apply -j*n to A and +j*n to B via exact impulse primitive
                 applyImpulseAtWorldPoint(bodyA, -ix, -iy, contactX, contactY);
                 applyImpulseAtWorldPoint(bodyB, ix, iy, contactX, contactY);
 
@@ -523,7 +795,6 @@ export function stepPhysicsSubsteps(
                 }
               }
 
-              // Positional slop correction to prevent sinking & jitter
               const correctionDepth = Math.max(penetration - SIM_CONFIG.positionSlop, 0);
               if (correctionDepth > 0) {
                 const totalInvMass = bodyA.invMass + bodyB.invMass;
@@ -548,6 +819,156 @@ export function stepPhysicsSubsteps(
           }
         }
       }
+
+      // d2. Creature vs Arena Toy (Drifting Spore Mines & Bouncy Coral Pillars)
+      for (let c = 0; c < creatures.length; c++) {
+        const body = creatures[c];
+        if (!body.alive) continue;
+        const colliders = buildColliders(body);
+        let posCorrected = false;
+
+        for (let t = 0; t < arenaToys.length; t++) {
+          const toy = arenaToys[t];
+          if (toy.disabledTicks > 0) continue;
+
+          for (let ci = 0; ci < colliders.length; ci++) {
+            const col = colliders[ci];
+            const dx = toy.x - col.wx;
+            const dy = toy.y - col.wy;
+            const minDist = col.radius + toy.radius;
+            const distSq = dx * dx + dy * dy;
+            if (distSq >= minDist * minDist) continue;
+
+            const dist = Math.sqrt(distSq);
+            const nx = dist > 1e-6 ? dx / dist : 1;
+            const ny = dist > 1e-6 ? dy / dist : 0;
+            const penetration = minDist - dist;
+
+            const contactX = col.wx + nx * (col.radius - penetration * 0.5);
+            const contactY = col.wy + ny * (col.radius - penetration * 0.5);
+
+            const rAx = contactX - body.x;
+            const rAy = contactY - body.y;
+            const vAx = body.vx - body.angularVelocity * rAy;
+            const vAy = body.vy + body.angularVelocity * rAx;
+
+            const relVx = toy.vx - vAx;
+            const relVy = toy.vy - vAy;
+            const velAlongNormal = relVx * nx + relVy * ny;
+
+            if (velAlongNormal < 0) {
+              const rACrossN = rAx * ny - rAy * nx;
+              const invMassSum =
+                body.invMass +
+                toy.invMass +
+                rACrossN * rACrossN * body.invInertia;
+              const restitution = Math.max(col.restitution, toy.restitution);
+              const j = (-(1 + restitution) * velAlongNormal) / invMassSum;
+
+              applyImpulseAtWorldPoint(body, -j * nx, -j * ny, contactX, contactY);
+              if (!toy.isStatic) {
+                applyImpulseToToy(toy, j * nx, j * ny, contactX, contactY);
+              }
+
+              // BOUNCY_MEMBRANE gives extra spin spark on Coral Pillar bounces!
+              if (toy.isStatic && hasMutation(body, "BOUNCY_MEMBRANE")) {
+                applyImpulseAtWorldPoint(
+                  body,
+                  -ny * SIM_CONFIG.mutationBouncySpinImpulse * 0.35,
+                  nx * SIM_CONFIG.mutationBouncySpinImpulse * 0.35,
+                  contactX,
+                  contactY
+                );
+              }
+
+              const closingSpeed = -velAlongNormal;
+              const key = `${body.id}:${col.part.kind}:${col.part.organIndex ?? -1}|toy:${toy.id}`;
+              const prev = toyContactMap.get(key);
+              if (!prev || closingSpeed > prev.closingSpeed) {
+                toyContactMap.set(key, {
+                  toyId: toy.id,
+                  toyKind: toy.kind,
+                  creatureId: body.id,
+                  creaturePart: col.part,
+                  worldX: contactX,
+                  worldY: contactY,
+                  normalX: nx,
+                  normalY: ny,
+                  closingSpeed,
+                  impulseMagnitude: j,
+                });
+              }
+            }
+
+            const correctionDepth = Math.max(penetration - SIM_CONFIG.positionSlop, 0);
+            if (correctionDepth > 0) {
+              const totalInvMass = body.invMass + toy.invMass;
+              if (totalInvMass > 0) {
+                const corrMag =
+                  (correctionDepth * SIM_CONFIG.positionCorrectionPercent) / totalInvMass;
+                body.x -= corrMag * nx * body.invMass;
+                body.y -= corrMag * ny * body.invMass;
+                if (!toy.isStatic) {
+                  toy.x += corrMag * nx * toy.invMass;
+                  toy.y += corrMag * ny * toy.invMass;
+                }
+                posCorrected = true;
+              }
+            }
+          }
+        }
+
+        if (posCorrected) {
+          syncOrganWorldTransforms(body);
+        }
+      }
+
+      // d3. Arena Toy vs Arena Toy (Spore Mines bouncing off Coral Pillars & each other)
+      for (let a = 0; a < arenaToys.length; a++) {
+        const toyA = arenaToys[a];
+        if (toyA.disabledTicks > 0) continue;
+        for (let b = a + 1; b < arenaToys.length; b++) {
+          const toyB = arenaToys[b];
+          if (toyB.disabledTicks > 0) continue;
+          if (toyA.isStatic && toyB.isStatic) continue;
+
+          const dx = toyB.x - toyA.x;
+          const dy = toyB.y - toyA.y;
+          const minDist = toyA.radius + toyB.radius;
+          const distSq = dx * dx + dy * dy;
+          if (distSq >= minDist * minDist) continue;
+
+          const dist = Math.sqrt(distSq);
+          const nx = dist > 1e-6 ? dx / dist : 1;
+          const ny = dist > 1e-6 ? dy / dist : 0;
+          const pen = minDist - dist;
+
+          const relVx = toyB.vx - toyA.vx;
+          const relVy = toyB.vy - toyA.vy;
+          const velAlongNormal = relVx * nx + relVy * ny;
+          const invMassSum = toyA.invMass + toyB.invMass;
+
+          if (velAlongNormal < 0 && invMassSum > 0) {
+            const e = Math.max(toyA.restitution, toyB.restitution);
+            const j = (-(1 + e) * velAlongNormal) / invMassSum;
+            if (!toyA.isStatic) applyImpulseToToy(toyA, -j * nx, -j * ny);
+            if (!toyB.isStatic) applyImpulseToToy(toyB, j * nx, j * ny);
+          }
+
+          const corr = Math.max(pen - SIM_CONFIG.positionSlop, 0);
+          if (corr > 0 && invMassSum > 0) {
+            const cm = (corr * SIM_CONFIG.positionCorrectionPercent) / invMassSum;
+            if (!toyA.isStatic) {
+              toyA.x -= cm * nx * toyA.invMass;
+              toyA.y -= cm * ny * toyA.invMass;
+            }
+            if (!toyB.isStatic) {
+              toyB.x += cm * nx * toyB.invMass;
+              toyB.y += cm * ny * toyB.invMass;
+            }
+          }
+        }
+      }
     }
 
     // Measure post-resolution max penetration for invariant monitoring
@@ -559,6 +980,12 @@ export function stepPhysicsSubsteps(
         for (let b = a + 1; b < creatures.length; b++) {
           const bodyB = creatures[b];
           if (!bodyB.alive) continue;
+          if (
+            (bodyA.isClone && bodyA.ownerCreatureId === bodyB.id) ||
+            (bodyB.isClone && bodyB.ownerCreatureId === bodyA.id)
+          ) {
+            continue;
+          }
           const collidersB = buildColliders(bodyB);
           for (let ca = 0; ca < collidersA.length; ca++) {
             for (let cb = 0; cb < collidersB.length; cb++) {
@@ -579,12 +1006,13 @@ export function stepPhysicsSubsteps(
 
   return {
     contacts: Array.from(contactMap.values()),
+    toyContacts: Array.from(toyContactMap.values()),
     maxPenetration,
   };
 }
 
 /**
- * Advances projectile kinematics in sub-checked deterministic steps.
+ * Advances projectile kinematics deterministically inside physics.ts.
  */
 export function advanceProjectilePositions(
   projectiles: ProjectileEntity[],
