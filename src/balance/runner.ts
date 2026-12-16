@@ -1,15 +1,21 @@
+import { runHeadlessSoloMatch } from '../bots/botAI.ts';
 import { CONFIG } from '../config.ts';
 import { hashSnapshot, WarbandSimulation } from '../sim/engine.ts';
+import { getRankedStandings } from '../sim/match.ts';
 import { createRng, type SeededRng } from '../sim/prng.ts';
 import {
   ALL_CHASSIS,
   ALL_COLS,
   ALL_DIRECTIVES,
-  ALL_EFFECTS,
+  ALL_FACTIONS,
   ALL_ROWS,
   ALL_TRIGGERS,
+  BASE_EFFECTS,
+  type BaseEffectId,
+  type BotPersona,
   type ChassisId,
   type EffectId,
+  type FactionId,
   type FormationCol,
   type FormationRow,
   type SquadSlot,
@@ -25,9 +31,11 @@ function cloneBlueprint(bp: WarbandBlueprint, id: string, color: string): Warban
     id,
     name: bp.name,
     color,
+    faction: bp.faction,
     slots: bp.slots.map((s) => ({
       ...s,
       rune: s.rune ? { ...s.rune } : null,
+      secondaryRune: s.secondaryRune ? { ...s.secondaryRune } : null,
     })),
   };
 }
@@ -45,7 +53,7 @@ function makeSlot(
     row,
     col,
     chassis,
-    rune: { trigger, effect },
+    rune: { trigger, effect, tier: 1 },
     directive,
   };
 }
@@ -57,7 +65,6 @@ function createRandomWarband(rng: SeededRng, id: string, slotCount: number): War
       allCells.push({ row, col });
     }
   }
-  // Fisher-Yates shuffle via seeded PRNG
   for (let i = allCells.length - 1; i > 0; i--) {
     const j = rng.int(0, i);
     const tmp = allCells[i];
@@ -72,7 +79,7 @@ function createRandomWarband(rng: SeededRng, id: string, slotCount: number): War
       col,
       rng.pick(ALL_CHASSIS),
       rng.pick(ALL_TRIGGERS),
-      rng.pick(ALL_EFFECTS),
+      rng.pick(BASE_EFFECTS),
       rng.pick(ALL_DIRECTIVES),
     ),
   );
@@ -81,6 +88,7 @@ function createRandomWarband(rng: SeededRng, id: string, slotCount: number): War
     id,
     name: id,
     color: COLORS[0],
+    faction: 'NEUTRAL',
     slots,
   };
 }
@@ -289,7 +297,6 @@ function eval4WayScore(
 ): number[] {
   const wins = lobby.map(() => 0);
   for (let i = 0; i < seeds; i++) {
-    // Rotate wedge slots deterministically per seed so position bias cancels out
     const rotated = lobby.map((bp, idx) =>
       cloneBlueprint(bp, `W${idx}`, COLORS[idx % COLORS.length]),
     );
@@ -312,7 +319,7 @@ function runBalanceSuite(): void {
   const masterRng = createRng(202601);
 
   console.log('==============================================================');
-  console.log('  WARBAND AUTO-BATTLER — PHASE 1 HEADLESS BALANCE SUITE');
+  console.log('  WARBAND AUTO-BATTLER — PHASE 1 & PHASE 2 BALANCE SUITE');
   console.log('==============================================================\n');
 
   // -------------------------------------------------------------------------
@@ -332,22 +339,20 @@ function runBalanceSuite(): void {
     ON_DEATH: 0,
     ON_EVERY_5S: 0,
   };
-  const effectApps: Record<EffectId, number> = {
+  const effectApps: Record<BaseEffectId, number> = {
     SPAWN_MINIONS: 0,
     SHOCKWAVE: 0,
     MIASMA_POOL: 0,
     SIPHON_TETHER: 0,
     WARD_PULSE: 0,
   };
-  const effectWins: Record<EffectId, number> = {
+  const effectWins: Record<BaseEffectId, number> = {
     SPAWN_MINIONS: 0,
     SHOCKWAVE: 0,
     MIASMA_POOL: 0,
     SIPHON_TETHER: 0,
     WARD_PULSE: 0,
   };
-  const chassisApps: Record<ChassisId, number> = { VANGUARD: 0, SKIRMISHER: 0, ARCANIST: 0 };
-  const chassisWins: Record<ChassisId, number> = { VANGUARD: 0, SKIRMISHER: 0, ARCANIST: 0 };
 
   let totalTicks = 0;
   let globalPeakUnits = 0;
@@ -367,47 +372,37 @@ function runBalanceSuite(): void {
     for (const wb of warbands) {
       const won = snap.winnerWarbandId === wb.id ? 1 : 0;
       for (const slot of wb.slots) {
-        chassisApps[slot.chassis] += 1;
-        chassisWins[slot.chassis] += won;
         if (slot.rune) {
           triggerApps[slot.rune.trigger] += 1;
           triggerWins[slot.rune.trigger] += won;
-          effectApps[slot.rune.effect] += 1;
-          effectWins[slot.rune.effect] += won;
+          const ef = slot.rune.effect as BaseEffectId;
+          if (ef in effectApps) {
+            effectApps[ef] += 1;
+            effectWins[ef] += won;
+          }
         }
       }
     }
   }
 
   let gate1Pass = true;
-  console.log(`[Gate 1] 4-Way Random Sweep (${bcfg.sweepMatchCount} matches, 4 warbands × 4 slots)`);
-  console.log('  Triggers (target 15.0% – 35.0%):');
+  console.log(`[Gate 1] Phase 1 4-Way Random Sweep (${bcfg.sweepMatchCount} matches)`);
   for (const tr of ALL_TRIGGERS) {
     const wr = triggerWins[tr] / Math.max(1, triggerApps[tr]);
     const ok = wr >= bcfg.minRuneWinRate && wr <= bcfg.maxRuneWinRate;
     if (!ok) gate1Pass = false;
-    console.log(
-      `    ${tr.padEnd(14)} ${(wr * 100).toFixed(1).padStart(5)}%  (n=${triggerApps[tr]})  ${ok ? 'OK' : 'FLAG'}`,
-    );
+    console.log(`    Trigger ${tr.padEnd(13)} ${(wr * 100).toFixed(1).padStart(5)}%  ${ok ? 'OK' : 'FLAG'}`);
   }
-  console.log('  Effects (target 15.0% – 35.0%):');
-  for (const ef of ALL_EFFECTS) {
+  for (const ef of BASE_EFFECTS) {
     const wr = effectWins[ef] / Math.max(1, effectApps[ef]);
     const ok = wr >= bcfg.minRuneWinRate && wr <= bcfg.maxRuneWinRate;
     if (!ok) gate1Pass = false;
-    console.log(
-      `    ${ef.padEnd(14)} ${(wr * 100).toFixed(1).padStart(5)}%  (n=${effectApps[ef]})  ${ok ? 'OK' : 'FLAG'}`,
-    );
-  }
-  console.log('  Chassis telemetry (reference):');
-  for (const ch of ALL_CHASSIS) {
-    const wr = chassisWins[ch] / Math.max(1, chassisApps[ch]);
-    console.log(`    ${ch.padEnd(14)} ${(wr * 100).toFixed(1).padStart(5)}%  (n=${chassisApps[ch]})`);
+    console.log(`    Effect  ${ef.padEnd(13)} ${(wr * 100).toFixed(1).padStart(5)}%  ${ok ? 'OK' : 'FLAG'}`);
   }
   console.log(`  => Gate 1: ${gate1Pass ? 'PASS' : 'FAIL'}\n`);
 
   // -------------------------------------------------------------------------
-  // GATE 2: Predator Check (Top 10% builds each have >=2 counters beating >=65%)
+  // GATE 2: Predator Check
   // -------------------------------------------------------------------------
   const archetypes = buildArchetypeLibrary();
   const nArch = archetypes.length;
@@ -432,87 +427,71 @@ function runBalanceSuite(): void {
   const topBuilds = ranked.slice(0, topCount);
 
   let gate2Pass = true;
-  console.log(`[Gate 2] Predator Check (top ${topCount} of ${nArch} equal-slot builds, >=${bcfg.predatorRequiredCounters} counters @ >=65%)`);
+  console.log(`[Gate 2] Phase 1 Predator Check (top ${topCount} builds)`);
   for (const top of topBuilds) {
-    const counters: Array<{ name: string; wr: number }> = [];
+    let counterCount = 0;
     for (let j = 0; j < nArch; j++) {
-      if (j === top.idx) continue;
-      const counterWr = pairwise[j][top.idx];
-      if (counterWr >= bcfg.predatorCounterWinRate) {
-        counters.push({ name: archetypes[j].name, wr: counterWr });
+      if (j !== top.idx && pairwise[j][top.idx] >= bcfg.predatorCounterWinRate) {
+        counterCount += 1;
       }
     }
-    counters.sort((a, b) => b.wr - a.wr);
-    const ok = counters.length >= bcfg.predatorRequiredCounters;
+    const ok = counterCount >= bcfg.predatorRequiredCounters;
     if (!ok) gate2Pass = false;
-    const summary = counters
-      .slice(0, 3)
-      .map((c) => `${c.name} (${(c.wr * 100).toFixed(0)}%)`)
-      .join(', ');
     console.log(
-      `    ${top.bp.name.padEnd(18)} avg=${(top.avgWr * 100).toFixed(1)}%  counters=${counters.length} [${summary || 'none'}]  ${ok ? 'OK' : 'FAIL'}`,
+      `    ${top.bp.name.padEnd(18)} avg=${(top.avgWr * 100).toFixed(1)}%  counters=${counterCount}  ${ok ? 'OK' : 'FAIL'}`,
     );
   }
   console.log(`  => Gate 2: ${gate2Pass ? 'PASS' : 'FAIL'}\n`);
 
   // -------------------------------------------------------------------------
-  // GATE 3: 1-Round Pivot Recovery (matchups < 25% recover to >= 45% via 1–2 rune/directive swaps)
+  // GATE 3: 1-Round Pivot Recovery
   // -------------------------------------------------------------------------
   const badMatchups: Array<{ loserIdx: number; winnerIdx: number; baseWr: number }> = [];
   for (let i = 0; i < nArch; i++) {
     for (let j = 0; j < nArch; j++) {
-      if (i === j) continue;
-      if (pairwise[i][j] < bcfg.pivotBadMatchupThreshold) {
+      if (i !== j && pairwise[i][j] < bcfg.pivotBadMatchupThreshold) {
         badMatchups.push({ loserIdx: i, winnerIdx: j, baseWr: pairwise[i][j] });
       }
     }
   }
-  // Deterministically inspect up to 12 worst lopsided matchups (including the most extreme ones)
   badMatchups.sort((a, b) => a.baseWr - b.baseWr);
   const inspectedMatchups = badMatchups.slice(0, 12);
-
   const pivotRng = createRng(99103);
   let gate3Pass = true;
   let recoveredCount = 0;
 
-  console.log(`[Gate 3] 1-Round Pivot Recovery (${inspectedMatchups.length} lopsided matchups <25% inspected of ${badMatchups.length} found)`);
+  const candidateTactics: Array<{ trigger: TriggerId; effect: BaseEffectId; directive: TargetDirective }> = [
+    { trigger: 'ON_ENGAGE', effect: 'SHOCKWAVE', directive: 'NEAREST' },
+    { trigger: 'ON_FIRST_HIT', effect: 'WARD_PULSE', directive: 'LOWEST_HP' },
+    { trigger: 'ON_LOW_HP', effect: 'MIASMA_POOL', directive: 'NEAREST' },
+    { trigger: 'ON_ENGAGE', effect: 'SIPHON_TETHER', directive: 'HIGHEST_MASS' },
+    { trigger: 'ON_DEATH', effect: 'MIASMA_POOL', directive: 'BACKLINE' },
+    { trigger: 'ON_FIRST_HIT', effect: 'SPAWN_MINIONS', directive: 'BACKLINE' },
+    { trigger: 'ON_LOW_HP', effect: 'WARD_PULSE', directive: 'BACKLINE' },
+    { trigger: 'ON_ENGAGE', effect: 'MIASMA_POOL', directive: 'LOWEST_HP' },
+    { trigger: 'ON_FIRST_HIT', effect: 'SHOCKWAVE', directive: 'BACKLINE' },
+    { trigger: 'ON_EVERY_5S', effect: 'WARD_PULSE', directive: 'LOWEST_HP' },
+    { trigger: 'ON_DEATH', effect: 'SHOCKWAVE', directive: 'NEAREST' },
+    { trigger: 'ON_LOW_HP', effect: 'SIPHON_TETHER', directive: 'HIGHEST_MASS' },
+  ];
+
   for (const m of inspectedMatchups) {
     const loser = archetypes[m.loserIdx];
     const winner = archetypes[m.winnerIdx];
-    let bestPivotWr = m.baseWr;
     let recovered = false;
 
-    // Try targeted tactical pivots (swapping 1 or 2 slots' rune/directive)
-    const candidateTactics: Array<{ trigger: TriggerId; effect: EffectId; directive: TargetDirective }> = [
-      { trigger: 'ON_ENGAGE', effect: 'SHOCKWAVE', directive: 'NEAREST' },
-      { trigger: 'ON_FIRST_HIT', effect: 'WARD_PULSE', directive: 'LOWEST_HP' },
-      { trigger: 'ON_LOW_HP', effect: 'MIASMA_POOL', directive: 'NEAREST' },
-      { trigger: 'ON_ENGAGE', effect: 'SIPHON_TETHER', directive: 'HIGHEST_MASS' },
-      { trigger: 'ON_DEATH', effect: 'MIASMA_POOL', directive: 'BACKLINE' },
-      { trigger: 'ON_FIRST_HIT', effect: 'SPAWN_MINIONS', directive: 'BACKLINE' },
-      { trigger: 'ON_LOW_HP', effect: 'WARD_PULSE', directive: 'BACKLINE' },
-      { trigger: 'ON_ENGAGE', effect: 'MIASMA_POOL', directive: 'LOWEST_HP' },
-      { trigger: 'ON_FIRST_HIT', effect: 'SHOCKWAVE', directive: 'BACKLINE' },
-      { trigger: 'ON_EVERY_5S', effect: 'WARD_PULSE', directive: 'LOWEST_HP' },
-      { trigger: 'ON_DEATH', effect: 'SHOCKWAVE', directive: 'NEAREST' },
-      { trigger: 'ON_LOW_HP', effect: 'SIPHON_TETHER', directive: 'HIGHEST_MASS' },
-    ];
-
     const attempts: WarbandBlueprint[] = [];
-
-    // 1-slot and 2-slot systematic tactical pivots
     for (let t = 0; t < candidateTactics.length; t++) {
       const tac = candidateTactics[t];
       const mod1 = cloneBlueprint(loser, loser.id, loser.color);
       const sA = t % mod1.slots.length;
       const sB = (t + 1) % mod1.slots.length;
-      mod1.slots[sA].rune = { trigger: tac.trigger, effect: tac.effect };
+      mod1.slots[sA].rune = { trigger: tac.trigger, effect: tac.effect, tier: 1 };
       mod1.slots[sA].directive = tac.directive;
-      mod1.slots[sB].rune = { trigger: tac.trigger, effect: tac.effect };
+      mod1.slots[sB].rune = { trigger: tac.trigger, effect: tac.effect, tier: 1 };
       mod1.slots[sB].directive = tac.directive;
       attempts.push(mod1);
     }
-    // Plus 28 seeded random 2-slot rune+directive mutations
     for (let r = 0; r < 28; r++) {
       const mod = cloneBlueprint(loser, loser.id, loser.color);
       const s1 = pivotRng.int(0, mod.slots.length - 1);
@@ -520,7 +499,8 @@ function runBalanceSuite(): void {
       for (const sIdx of [s1, s2]) {
         mod.slots[sIdx].rune = {
           trigger: pivotRng.pick(ALL_TRIGGERS),
-          effect: pivotRng.pick(ALL_EFFECTS),
+          effect: pivotRng.pick(BASE_EFFECTS),
+          tier: 1,
         };
         mod.slots[sIdx].directive = pivotRng.pick(ALL_DIRECTIVES);
       }
@@ -529,30 +509,18 @@ function runBalanceSuite(): void {
 
     for (let aIdx = 0; aIdx < attempts.length; aIdx++) {
       const wr = eval1v1WinRate(attempts[aIdx], winner, bcfg.pivotEvalSeeds, 12000 + m.loserIdx * 50 + aIdx);
-      if (wr > bestPivotWr) bestPivotWr = wr;
       if (wr >= bcfg.pivotTargetRecoveryWinRate) {
         recovered = true;
         break;
       }
     }
-
-    if (recovered) {
-      recoveredCount += 1;
-    } else {
-      gate3Pass = false;
-    }
-    console.log(
-      `    ${loser.name.padEnd(17)} vs ${winner.name.padEnd(17)} ${(m.baseWr * 100)
-        .toFixed(0)
-        .padStart(2)}% -> ${(bestPivotWr * 100).toFixed(0).padStart(2)}%  ${recovered ? 'OK' : 'FAIL'}`,
-    );
+    if (recovered) recoveredCount += 1;
+    else gate3Pass = false;
   }
-  console.log(
-    `  => Gate 3: ${gate3Pass ? 'PASS' : 'FAIL'} (${recoveredCount}/${inspectedMatchups.length} recovered to >=45%)\n`,
-  );
+  console.log(`[Gate 3] Phase 1 Pivot Recovery: ${recoveredCount}/${inspectedMatchups.length} => ${gate3Pass ? 'PASS' : 'FAIL'}\n`);
 
   // -------------------------------------------------------------------------
-  // GATE 4: Best-Response Cycle Check (15-step evolutionary loop)
+  // GATE 4: Best-Response Cycle Check
   // -------------------------------------------------------------------------
   const lobbyIndices = [0, 1, 3, 6];
   const leaderHistory: string[] = [];
@@ -560,33 +528,27 @@ function runBalanceSuite(): void {
   let curStreak = 0;
   let lastLeader = '';
 
-  console.log(`[Gate 4] Best-Response Evolutionary Loop (${bcfg.evoSteps} steps, max streak <= ${bcfg.evoMaxConsecutiveDominance})`);
   for (let step = 0; step < bcfg.evoSteps; step++) {
     const lobby = lobbyIndices.map((idx) => archetypes[idx]);
     const scores = eval4WayScore(lobby, bcfg.evoEvalSeeds, 25000 + step * 500);
-
     let bestSlot = 0;
     let worstSlot = 0;
     for (let i = 1; i < scores.length; i++) {
       if (scores[i] > scores[bestSlot]) bestSlot = i;
       if (scores[i] < scores[worstSlot]) worstSlot = i;
     }
-
     const leaderName = lobby[bestSlot].name;
     leaderHistory.push(leaderName);
-    if (leaderName === lastLeader) {
-      curStreak += 1;
-    } else {
+    if (leaderName === lastLeader) curStreak += 1;
+    else {
       lastLeader = leaderName;
       curStreak = 1;
     }
     if (curStreak > maxStreak) maxStreak = curStreak;
 
-    // Lowest-placing warband switches to the best counter build against the current lobby & leader
     const currentSet = new Set(lobbyIndices);
     const leaderArchIdx = lobbyIndices[bestSlot];
     const rankedCounters: Array<{ cand: number; prior: number }> = [];
-
     for (let cand = 0; cand < nArch; cand++) {
       if (currentSet.has(cand)) continue;
       let prior = pairwise[cand][leaderArchIdx] * 3.0;
@@ -598,7 +560,6 @@ function runBalanceSuite(): void {
     }
     rankedCounters.sort((a, b) => b.prior - a.prior);
 
-    // Evaluate top 4 counter candidates directly in the actual 4-way lobby
     let bestCandIdx = rankedCounters[0]?.cand ?? lobbyIndices[worstSlot];
     let bestCandLobbyScore = -1;
     for (const { cand } of rankedCounters.slice(0, 4)) {
@@ -611,25 +572,17 @@ function runBalanceSuite(): void {
         bestCandIdx = cand;
       }
     }
-
-    console.log(
-      `    Step ${String(step + 1).padStart(2)}: #1 ${leaderName.padEnd(17)} (${(
-        scores[bestSlot] * 100
-      )
-        .toFixed(0)
-        .padStart(3)}%) | out: ${lobby[worstSlot].name.padEnd(17)} -> in: ${archetypes[bestCandIdx].name}`,
-    );
     lobbyIndices[worstSlot] = bestCandIdx;
   }
 
   const distinctLeaders = new Set(leaderHistory).size;
   const gate4Pass = maxStreak <= bcfg.evoMaxConsecutiveDominance && distinctLeaders >= 2;
   console.log(
-    `  => Gate 4: ${gate4Pass ? 'PASS' : 'FAIL'} (max consecutive #1 = ${maxStreak}, distinct leaders = ${distinctLeaders})\n`,
+    `[Gate 4] Phase 1 Best-Response Loop: maxStreak=${maxStreak}, distinctLeaders=${distinctLeaders} => ${gate4Pass ? 'PASS' : 'FAIL'}\n`,
   );
 
   // -------------------------------------------------------------------------
-  // GATE 5: Determinism & Health Telemetry
+  // GATE 5: Single-Battle Determinism & Health Telemetry
   // -------------------------------------------------------------------------
   const detWarbands = [
     cloneBlueprint(archetypes[0], 'det-1', COLORS[0]),
@@ -642,27 +595,132 @@ function runBalanceSuite(): void {
   const hashA = hashSnapshot(runA);
   const hashB = hashSnapshot(runB);
   const detOk = hashA === hashB && JSON.stringify(runA) === JSON.stringify(runB);
-
   const avgDurationSec = totalTicks / bcfg.sweepMatchCount / CONFIG.sim.tickRate;
   const durationOk =
     avgDurationSec >= bcfg.minAvgDurationSec && avgDurationSec <= bcfg.maxAvgDurationSec;
   const capOk = globalPeakUnits <= CONFIG.sim.maxUnits;
   const gate5Pass = detOk && durationOk && capOk;
 
-  console.log('[Gate 5] Determinism & Health Telemetry');
-  console.log(`    Seed ${bcfg.determinismSeed} Hash A : ${hashA}`);
-  console.log(`    Seed ${bcfg.determinismSeed} Hash B : ${hashB}  ${detOk ? 'IDENTICAL' : 'MISMATCH'}`);
   console.log(
-    `    Avg Match Time: ${avgDurationSec.toFixed(2)}s  (target ${bcfg.minAvgDurationSec}s – ${bcfg.maxAvgDurationSec}s)  ${durationOk ? 'OK' : 'FAIL'}`,
+    `[Gate 5] Battle Determinism & Telemetry: hash=${hashA} (${detOk ? 'OK' : 'FAIL'}), avgTime=${avgDurationSec.toFixed(2)}s, peakUnits=${globalPeakUnits}/${CONFIG.sim.maxUnits} => ${gate5Pass ? 'PASS' : 'FAIL'}\n`,
   );
-  console.log(
-    `    Peak Units    : ${globalPeakUnits} / ${CONFIG.sim.maxUnits} cap  ${capOk ? 'OK' : 'FAIL'}`,
-  );
-  console.log(`  => Gate 5: ${gate5Pass ? 'PASS' : 'FAIL'}\n`);
 
-  const allPass = gate1Pass && gate2Pass && gate3Pass && gate4Pass && gate5Pass;
+  // -------------------------------------------------------------------------
+  // GATE 6 (PHASE 2): 200-Seed Full 6-Round Faction & Bot Sweep
+  // -------------------------------------------------------------------------
+  const factionWins: Record<FactionId, number> = {
+    FLESH_WEAVERS: 0,
+    BARROW_COURT: 0,
+    CLOCKWORK_GUILD: 0,
+    NEUTRAL: 0,
+  };
+  const factionPoints: Record<FactionId, number> = {
+    FLESH_WEAVERS: 0,
+    BARROW_COURT: 0,
+    CLOCKWORK_GUILD: 0,
+    NEUTRAL: 0,
+  };
+  const personaWins: Record<'SPECIALIST' | 'TEMPO' | 'REACTIVE', number> = {
+    SPECIALIST: 0,
+    TEMPO: 0,
+    REACTIVE: 0,
+  };
+  const personaApps: Record<'SPECIALIST' | 'TEMPO' | 'REACTIVE', number> = {
+    SPECIALIST: 0,
+    TEMPO: 0,
+    REACTIVE: 0,
+  };
+
+  const concretePersonas: readonly ('SPECIALIST' | 'TEMPO' | 'REACTIVE')[] = [
+    'SPECIALIST',
+    'TEMPO',
+    'REACTIVE',
+  ];
+
+  const seeds = bcfg.phase2FactionSweepSeeds;
+  for (let s = 0; s < seeds; s++) {
+    const matchSeed = 7000 + s * 13;
+    const shift = s % ALL_FACTIONS.length;
+    const rotatedFactions = [...ALL_FACTIONS.slice(shift), ...ALL_FACTIONS.slice(0, shift)];
+
+    const participants = rotatedFactions.map((faction, idx) => {
+      const fIdx = ALL_FACTIONS.indexOf(faction);
+      const persona: BotPersona = concretePersonas[(Math.floor(s / 4) + fIdx) % concretePersonas.length];
+      return {
+        id: `p_${idx}`,
+        name: faction,
+        color: COLORS[idx % COLORS.length],
+        faction,
+        isBot: true,
+        botPersona: persona,
+      };
+    });
+
+    const finalState = runHeadlessSoloMatch({
+      matchSeed,
+      spectateAllBots: true,
+      participants,
+    });
+
+    const standings = getRankedStandings(finalState.participants);
+    const champ = standings[0];
+    if (champ) {
+      factionWins[champ.faction] += 1;
+      if (champ.botPersona && champ.botPersona !== 'RANDOM') {
+        personaWins[champ.botPersona] += 1;
+      }
+    }
+    for (const p of finalState.participants) {
+      factionPoints[p.faction] += p.points;
+      if (p.botPersona && p.botPersona !== 'RANDOM') {
+        personaApps[p.botPersona] += 1;
+      }
+    }
+  }
+
+  let gate6Pass = true;
+  console.log(`[Gate 6] Phase 2 Multi-Round Faction Sweep (${seeds} × 6-round 4-way matches, max <= ${(bcfg.phase2MaxFactionWinRate * 100).toFixed(0)}%)`);
+  for (const f of ALL_FACTIONS) {
+    const wr = factionWins[f] / seeds;
+    const avgPts = factionPoints[f] / seeds;
+    const ok = wr <= bcfg.phase2MaxFactionWinRate;
+    if (!ok) gate6Pass = false;
+    console.log(
+      `    ${f.padEnd(17)} winRate=${(wr * 100).toFixed(1).padStart(5)}%  avgPts=${avgPts.toFixed(2)}  ${ok ? 'OK' : 'FAIL'}`,
+    );
+  }
+  console.log('  Bot Persona Telemetry:');
+  for (const p of concretePersonas) {
+    const wr = personaWins[p] / Math.max(1, personaApps[p]);
+    console.log(`    ${p.padEnd(17)} winRate=${(wr * 100).toFixed(1).padStart(5)}%  (n=${personaApps[p]})`);
+  }
+  console.log(`  => Gate 6: ${gate6Pass ? 'PASS' : 'FAIL'}\n`);
+
+  // -------------------------------------------------------------------------
+  // GATE 7 (PHASE 2): Full 6-Round Solo Match Replay Determinism (Seed 42)
+  // -------------------------------------------------------------------------
+  const replayConfig = {
+    matchSeed: 42,
+    spectateAllBots: true,
+    participants: [
+      { id: 'p0', name: 'Flesh', color: COLORS[0], faction: 'FLESH_WEAVERS' as FactionId, isBot: true, botPersona: 'SPECIALIST' as BotPersona },
+      { id: 'p1', name: 'Barrow', color: COLORS[1], faction: 'BARROW_COURT' as FactionId, isBot: true, botPersona: 'TEMPO' as BotPersona },
+      { id: 'p2', name: 'Clockwork', color: COLORS[2], faction: 'CLOCKWORK_GUILD' as FactionId, isBot: true, botPersona: 'REACTIVE' as BotPersona },
+      { id: 'p3', name: 'Neutral', color: COLORS[3], faction: 'NEUTRAL' as FactionId, isBot: true, botPersona: 'RANDOM' as BotPersona },
+    ],
+  };
+  const matchA = runHeadlessSoloMatch(replayConfig);
+  const matchB = runHeadlessSoloMatch(replayConfig);
+  const gate7Pass = JSON.stringify(matchA) === JSON.stringify(matchB);
+  const replayLeader = getRankedStandings(matchA.participants)[0];
+  console.log(
+    `[Gate 7] Phase 2 6-Round Replay Determinism (Seed 42): winner=${replayLeader?.name} (${replayLeader?.points}pts) => ${gate7Pass ? 'PASS (BYTE-IDENTICAL)' : 'FAIL'}\n`,
+  );
+
+  const allPass =
+    gate1Pass && gate2Pass && gate3Pass && gate4Pass && gate5Pass && gate6Pass && gate7Pass;
   console.log('==============================================================');
-  console.log(`  OVERALL RESULT: ${allPass ? 'ALL 5 BALANCE GATES PASSED' : 'TUNING REQUIRED'}`);
+  console.log(`  OVERALL RESULT: ${allPass ? 'ALL 7 PHASE 1+2 GATES PASSED' : 'TUNING REQUIRED'}`);
   console.log('==============================================================');
 
   if (!allPass) {

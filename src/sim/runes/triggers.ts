@@ -1,10 +1,14 @@
 import { CONFIG } from '../../config.ts';
-import type { TriggerId, UnitEntity } from '../types.ts';
+import type { FactionHook } from '../factions/hooks.ts';
+import type { RuneSocket, RuneTier, TriggerId, UnitEntity } from '../types.ts';
 
 export type TriggerPhase = 'TICK' | 'DAMAGE_DEALT' | 'DAMAGE_TAKEN' | 'DEATH';
 
 export interface TriggerContext {
   unit: UnitEntity;
+  socketIndex: number;
+  rune: RuneSocket;
+  factionHook: FactionHook;
   tick: number;
   phase: TriggerPhase;
   nearestEnemyDist: number;
@@ -17,8 +21,8 @@ export interface TriggerPlugin {
   readonly phases: readonly TriggerPhase[];
   readonly repeatable: boolean;
   shouldFire(ctx: TriggerContext): boolean;
-  onFired(unit: UnitEntity): void;
-  getPotency(unit: UnitEntity): number;
+  onFired(ctx: TriggerContext): void;
+  getPotency(ctx: TriggerContext): number;
   getDurationMult(): number;
 }
 
@@ -27,12 +31,21 @@ export interface TriggerEvaluation {
   potency: number;
   durationMult: number;
   repeatable: boolean;
+  tier: RuneTier;
 }
 
-function scaledPotency(triggerId: TriggerId, unit: UnitEntity): number {
-  const basePotency = CONFIG.triggers[triggerId].potency;
+function scaledPotency(triggerId: TriggerId, unit: UnitEntity, factionHook: FactionHook): number {
+  let basePotency: number = CONFIG.triggers[triggerId].potency;
+  if (factionHook.modifyTriggerPotency) {
+    basePotency = factionHook.modifyTriggerPotency(unit, triggerId, basePotency);
+  }
   const chassisScale = unit.isMinion ? 0.5 : CONFIG.chassis[unit.chassis].runePotencyScale;
   return basePotency * chassisScale;
+}
+
+function syncPrimaryMirrors(unit: UnitEntity): void {
+  unit.oneShotFired = unit.runeOneShotFired[0] ?? false;
+  unit.runeCooldown = unit.runeCooldowns[0] ?? 0;
 }
 
 export const TRIGGER_REGISTRY: Record<TriggerId, TriggerPlugin> = {
@@ -41,19 +54,20 @@ export const TRIGGER_REGISTRY: Record<TriggerId, TriggerPlugin> = {
     phases: ['TICK'],
     repeatable: CONFIG.triggers.ON_ENGAGE.repeatable,
     shouldFire(ctx) {
-      if (ctx.unit.oneShotFired || ctx.unit.hp <= 0) return false;
-      const baseRange = CONFIG.triggers.ON_ENGAGE.engageRange ?? 180;
+      if (ctx.unit.runeOneShotFired[ctx.socketIndex] || ctx.unit.hp <= 0) return false;
+      const baseRange = CONFIG.triggers.ON_ENGAGE.engageRange ?? 185;
       const chassisRange = ctx.unit.isMinion
         ? CONFIG.minion.attackRange
         : CONFIG.chassis[ctx.unit.chassis].attackRange;
       const effectiveRange = Math.max(baseRange, chassisRange * 0.88);
       return ctx.nearestEnemyDist <= effectiveRange;
     },
-    onFired(unit) {
-      unit.oneShotFired = true;
+    onFired(ctx) {
+      ctx.unit.runeOneShotFired[ctx.socketIndex] = true;
+      syncPrimaryMirrors(ctx.unit);
     },
-    getPotency(unit) {
-      return scaledPotency('ON_ENGAGE', unit);
+    getPotency(ctx) {
+      return scaledPotency('ON_ENGAGE', ctx.unit, ctx.factionHook);
     },
     getDurationMult() {
       return CONFIG.triggers.ON_ENGAGE.durationMult;
@@ -65,14 +79,15 @@ export const TRIGGER_REGISTRY: Record<TriggerId, TriggerPlugin> = {
     phases: ['DAMAGE_DEALT', 'DAMAGE_TAKEN'],
     repeatable: CONFIG.triggers.ON_FIRST_HIT.repeatable,
     shouldFire(ctx) {
-      if (ctx.unit.oneShotFired) return false;
+      if (ctx.unit.runeOneShotFired[ctx.socketIndex]) return false;
       return (ctx.damageAmount ?? 0) > 0;
     },
-    onFired(unit) {
-      unit.oneShotFired = true;
+    onFired(ctx) {
+      ctx.unit.runeOneShotFired[ctx.socketIndex] = true;
+      syncPrimaryMirrors(ctx.unit);
     },
-    getPotency(unit) {
-      return scaledPotency('ON_FIRST_HIT', unit);
+    getPotency(ctx) {
+      return scaledPotency('ON_FIRST_HIT', ctx.unit, ctx.factionHook);
     },
     getDurationMult() {
       return CONFIG.triggers.ON_FIRST_HIT.durationMult;
@@ -84,15 +99,16 @@ export const TRIGGER_REGISTRY: Record<TriggerId, TriggerPlugin> = {
     phases: ['DAMAGE_TAKEN'],
     repeatable: CONFIG.triggers.ON_LOW_HP.repeatable,
     shouldFire(ctx) {
-      if (ctx.unit.oneShotFired || ctx.unit.hp <= 0) return false;
+      if (ctx.unit.runeOneShotFired[ctx.socketIndex] || ctx.unit.hp <= 0) return false;
       const threshold = CONFIG.triggers.ON_LOW_HP.hpThreshold ?? 0.4;
       return ctx.unit.hp / ctx.unit.maxHp < threshold;
     },
-    onFired(unit) {
-      unit.oneShotFired = true;
+    onFired(ctx) {
+      ctx.unit.runeOneShotFired[ctx.socketIndex] = true;
+      syncPrimaryMirrors(ctx.unit);
     },
-    getPotency(unit) {
-      return scaledPotency('ON_LOW_HP', unit);
+    getPotency(ctx) {
+      return scaledPotency('ON_LOW_HP', ctx.unit, ctx.factionHook);
     },
     getDurationMult() {
       return CONFIG.triggers.ON_LOW_HP.durationMult;
@@ -104,14 +120,15 @@ export const TRIGGER_REGISTRY: Record<TriggerId, TriggerPlugin> = {
     phases: ['DEATH'],
     repeatable: CONFIG.triggers.ON_DEATH.repeatable,
     shouldFire(ctx) {
-      if (ctx.unit.oneShotFired) return false;
+      if (ctx.unit.runeOneShotFired[ctx.socketIndex]) return false;
       return ctx.unit.hp <= 0;
     },
-    onFired(unit) {
-      unit.oneShotFired = true;
+    onFired(ctx) {
+      ctx.unit.runeOneShotFired[ctx.socketIndex] = true;
+      syncPrimaryMirrors(ctx.unit);
     },
-    getPotency(unit) {
-      return scaledPotency('ON_DEATH', unit);
+    getPotency(ctx) {
+      return scaledPotency('ON_DEATH', ctx.unit, ctx.factionHook);
     },
     getDurationMult() {
       return CONFIG.triggers.ON_DEATH.durationMult;
@@ -125,13 +142,18 @@ export const TRIGGER_REGISTRY: Record<TriggerId, TriggerPlugin> = {
     shouldFire(ctx) {
       if (ctx.unit.hp <= 0) return false;
       if (ctx.tick <= 0) return false;
-      return ctx.unit.runeCooldown <= 0;
+      return (ctx.unit.runeCooldowns[ctx.socketIndex] ?? 0) <= 0;
     },
-    onFired(unit) {
-      unit.runeCooldown = CONFIG.triggers.ON_EVERY_5S.intervalTicks ?? 300;
+    onFired(ctx) {
+      let interval = CONFIG.triggers.ON_EVERY_5S.intervalTicks ?? 300;
+      if (ctx.factionHook.modifyTriggerInterval) {
+        interval = ctx.factionHook.modifyTriggerInterval(ctx.unit, 'ON_EVERY_5S', interval);
+      }
+      ctx.unit.runeCooldowns[ctx.socketIndex] = interval;
+      syncPrimaryMirrors(ctx.unit);
     },
-    getPotency(unit) {
-      return scaledPotency('ON_EVERY_5S', unit);
+    getPotency(ctx) {
+      return scaledPotency('ON_EVERY_5S', ctx.unit, ctx.factionHook);
     },
     getDurationMult() {
       return CONFIG.triggers.ON_EVERY_5S.durationMult;
@@ -140,22 +162,20 @@ export const TRIGGER_REGISTRY: Record<TriggerId, TriggerPlugin> = {
 };
 
 export function evaluateUnitTrigger(ctx: TriggerContext): TriggerEvaluation {
-  const rune = ctx.unit.rune;
-  if (!rune) {
-    return { fired: false, potency: 0, durationMult: 1, repeatable: false };
-  }
-  const plugin = TRIGGER_REGISTRY[rune.trigger];
+  const plugin = TRIGGER_REGISTRY[ctx.rune.trigger];
+  const tier: RuneTier = ctx.rune.tier === 2 ? 2 : 1;
   if (!plugin || !plugin.phases.includes(ctx.phase)) {
-    return { fired: false, potency: 0, durationMult: 1, repeatable: false };
+    return { fired: false, potency: 0, durationMult: 1, repeatable: false, tier };
   }
   if (!plugin.shouldFire(ctx)) {
-    return { fired: false, potency: 0, durationMult: 1, repeatable: plugin.repeatable };
+    return { fired: false, potency: 0, durationMult: 1, repeatable: plugin.repeatable, tier };
   }
-  plugin.onFired(ctx.unit);
+  plugin.onFired(ctx);
   return {
     fired: true,
-    potency: plugin.getPotency(ctx.unit),
+    potency: plugin.getPotency(ctx),
     durationMult: plugin.getDurationMult(),
     repeatable: plugin.repeatable,
+    tier,
   };
 }

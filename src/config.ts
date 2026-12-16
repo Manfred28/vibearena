@@ -1,4 +1,4 @@
-import type { ChassisId, EffectId, TriggerId } from './sim/types.ts';
+import type { ChassisId, EffectId, FactionId, TriggerId } from './sim/types.ts';
 
 export interface ChassisConfig {
   hp: number;
@@ -46,6 +46,7 @@ export const CONFIG = {
     meleeLungeTicks: 10,
     shieldFlashTicks: 12,
     hitFlashTicks: 8,
+    maxShieldHpRatio: 0.95,
   },
 
   arena: {
@@ -194,12 +195,16 @@ export const CONFIG = {
       maxCount: 4,
       spawnSpreadRadius: 28,
       potencyHpScale: 0.22,
+      tier2VolatileShockwavePotency: 0.5,
     },
     SHOCKWAVE: {
       baseRadius: 92,
       maxRadius: 195,
       baseDamage: 23.5,
       baseImpulse: 315,
+      tier2AftershockDelayTicks: 60,
+      tier2PullImpulse: 120,
+      tier2SecondBlastScale: 0.8,
     },
     MIASMA_POOL: {
       baseRadius: 56,
@@ -207,6 +212,8 @@ export const CONFIG = {
       baseDamagePerPulse: 6.2,
       pulseIntervalTicks: 15,
       baseDurationTicks: 200,
+      tier2DriftSpeed: 28,
+      tier2ShieldReduction: 0.5,
     },
     SIPHON_TETHER: {
       baseRange: 210,
@@ -216,14 +223,122 @@ export const CONFIG = {
       healRatio: 0.65,
       slowFactor: 0.62,
       onDeathBurstSeconds: 1.25,
+      tier2MaxTargets: 2,
     },
     WARD_PULSE: {
       baseRadius: 118,
       maxRadius: 225,
       baseShieldHp: 31,
       baseDurationTicks: 230,
+      tier2SpeedBonus: 0.25,
+      tier2MeleeReflectRatio: 0.25,
+    },
+    // Phase 2 Faction-exclusive Rune Effects
+    ACID_BILE: {
+      baseRange: 290,
+      baseDamage: 20,
+      shieldDamageMult: 2.5,
+      armorBreakBonus: 0.2,
+      armorBreakDurationTicks: 180, // 3.0s
+      projectileSpeed: 350,
+      projectileRadius: 8,
+      projectileLifetimeTicks: 70,
+      tier2SplashRadius: 52,
+      tier2ArmorBreakDurationTicks: 270, // 4.5s
+    },
+    SOUL_SHACKLE: {
+      baseRange: 260,
+      baseDurationTicks: 240, // 4.0s
+      baseInitialDamage: 12,
+      skeletonHpScale: 1.15,
+      tier2MaxTargets: 2,
+      tier2SkeletonHpScale: 1.5,
+    },
+    ARC_TESLA: {
+      baseRange: 270,
+      chainJumpRange: 185,
+      baseDamage: 24,
+      maxChains: 3,
+      chainDamageDecay: 0.9,
+      tier2MaxChains: 4,
+      tier2DamageBonus: 1.25,
+      tier2SlowTicks: 42,
+      tier2SlowFactor: 0.7,
     },
   } satisfies Record<EffectId, Record<string, number>>,
+
+  // Phase 2 Match, Economy & Workshop constants
+  match: {
+    totalRounds: 6,
+    startingEssence: 3,
+    roundIncome: 3,
+    essenceBankCap: 2, // Max 5 total at round start (2 banked + 3 income)
+    mirroredDraftSize: 4,
+    startingSlotCount: 3,
+    maxGridSlots: 5,
+    maxExpansionsPerMatch: 3,
+    bolsterHpMassBonus: 0.3, // +30% HP & mass for Vanguard/Arcanist; +1 unit for Skirmisher
+    costs: {
+      draftNewRune: 2,
+      swapRune: 1,
+      empowerTier2: 3,
+      expandWarband: 2,
+      fleshSplice: 2,
+      barrowHarvest: 1,
+      clockworkRewire: 1,
+    },
+    placementPoints: {
+      2: [3, 1],
+      3: [4, 2, 0],
+      4: [4, 2, 1, 0],
+    } as Record<number, readonly number[]>,
+  },
+
+  factions: {
+    NEUTRAL: {
+      name: 'Free Company',
+      subtitle: 'Balanced Baseline',
+      maxSlots: 5,
+      hpMult: 1.0,
+      massMult: 1.0,
+    },
+    FLESH_WEAVERS: {
+      name: 'Flesh-Weavers',
+      subtitle: 'Chimera Cult',
+      maxSlots: 3,
+      hpMult: 1.25,
+      massMult: 1.25,
+      maxSplicedSlots: 2,
+      maxRunesPerSlot: 2,
+      exclusiveEffect: 'ACID_BILE' as EffectId,
+    },
+    BARROW_COURT: {
+      name: 'Barrow Court',
+      subtitle: 'Necromancers',
+      maxSlots: 5,
+      onDeathPotency: 3.2,
+      maxHarvestsPerRound: 2,
+      risenHpRatio: 0.75,
+      risenDecayPctPerSec: 0.02,
+      exclusiveEffect: 'SOUL_SHACKLE' as EffectId,
+    },
+    CLOCKWORK_GUILD: {
+      name: 'Clockwork Guild',
+      subtitle: 'Artificers',
+      maxSlots: 5,
+      overclockIntervalTicks: 210, // 3.5s
+      overclockBurstTicks: 60, // 1.0s
+      overclockSpeedBonus: 0.3,
+      overclockAttackSpeedBonus: 0.3,
+      exclusiveEffect: 'ARC_TESLA' as EffectId,
+    },
+  } satisfies Record<FactionId, Record<string, unknown>>,
+
+  bots: {
+    specialistSaveForTier2Prob: 0.45,
+    tempoExpandPriority: 0.9,
+    reactiveCounterWeight: 2.2,
+  },
 
   balance: {
     sweepMatchCount: 400,
@@ -239,10 +354,12 @@ export const CONFIG = {
     pivotTargetRecoveryWinRate: 0.45,
     pivotEvalSeeds: 20,
     evoSteps: 15,
-    evoMaxConsecutiveDominance: 5, // Must not freeze for 6+ steps
+    evoMaxConsecutiveDominance: 5,
     evoEvalSeeds: 12,
     determinismSeed: 42,
     minAvgDurationSec: 12,
     maxAvgDurationSec: 24,
+    phase2FactionSweepSeeds: 200,
+    phase2MaxFactionWinRate: 0.65,
   },
 } as const;

@@ -215,13 +215,16 @@ export const EFFECT_LABELS: Record<EffectId, string> = {
   MIASMA_POOL: 'Miasma Pool',
   SIPHON_TETHER: 'Siphon Tether',
   WARD_PULSE: 'Ward Pulse',
+  ACID_BILE: 'Acid Bile',
+  SOUL_SHACKLE: 'Soul Shackle',
+  ARC_TESLA: 'Arc Tesla',
 };
 
 export const DIRECTIVE_LABELS: Record<TargetDirective, string> = {
   NEAREST: 'Nearest',
-  HIGHEST_MASS: 'Highest Mass',
-  LOWEST_HP: 'Lowest HP',
-  BACKLINE: 'Backline',
+  HIGHEST_MASS: 'Giant-Slayer',
+  LOWEST_HP: 'Finisher',
+  BACKLINE: 'Flanker',
 };
 
 export type PlaybackSpeed = 1 | 2 | 4;
