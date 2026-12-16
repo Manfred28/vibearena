@@ -95,7 +95,7 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
         { socket: 1, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
         { socket: 7, organId: "BUMPER_SAC", mountAngleOffsetRad: 0 },
         // Socket 2 Jet adjacent to Socket 1 Bumper -> PINBALL_THRUSTER!
-        { socket: 2, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
+        { socket: 2, organId: "JET_FLAGELLA", mountAngleOffsetRad: 0 },
         { socket: 4, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 },
       ],
       mutations: ["GRAVITY_STOMACH"],

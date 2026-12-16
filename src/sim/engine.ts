@@ -841,7 +841,30 @@ export class ArenaSimulation {
         const input =
           inputsByCreatureId[creature.id] ??
           (creature.isClone ? this.computeCloneInput(creature) : EMPTY_INPUT);
-        applyCoreControlForces(creature, input);
+        let autoAimAngle: number | undefined;
+        if (creature.isPlayer && (input.scheme ?? "DIRECTIONAL") === "DIRECTIONAL") {
+          let bestDist: number = SIM_CONFIG.directionalTargetAimMaxDist;
+          let bestTarget: CreatureEntity | null = null;
+          for (let c = 0; c < this.creatures.length; c++) {
+            const other = this.creatures[c];
+            if (!other.alive || other.id === creature.id) continue;
+            if (other.isClone && other.ownerCreatureId === creature.id) continue;
+            const d = Math.hypot(other.x - creature.x, other.y - creature.y);
+            if (d < bestDist) {
+              bestDist = d;
+              bestTarget = other;
+            }
+          }
+          if (bestTarget) {
+            autoAimAngle = Math.atan2(bestTarget.y - creature.y, bestTarget.x - creature.x);
+          }
+        }
+        applyCoreControlForces(
+          creature,
+          input,
+          autoAimAngle,
+          this.physicsOptions.dragEnabled ?? true
+        );
         for (let o = 0; o < creature.organs.length; o++) {
           const organ = creature.organs[o];
           if (organ.disabledTicks > 0) continue;

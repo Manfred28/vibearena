@@ -123,19 +123,24 @@ export const SIM_CONFIG = {
   maxTetherForce: 3450,
   maxTetherStretch: 440,
 
-  // Core keyboard swim/steer forces & Directional 8-way assist
-  coreForwardForce: 2950,
-  coreReverseForce: 2250,
-  coreSteerTorque: 122000,
-  directionalTractionFullSpeed: 340,   // Full lateral traction below 340 px/s
-  directionalTractionZeroSpeed: 380,   // Zero lateral traction above 380 px/s (preserves knockback!)
-  directionalLateralTractionRate: 4.8, // Crisp turn-in without ice-skating
-  directionalAutoFaceKp: 118000,       // Proportional auto-facing torque
-  directionalAutoFaceKd: 24000,        // Derivative damping to prevent overshoot
-  directionalAutoFaceSpinFadeStart: 2.0, // rad/s where assist starts fading
-  directionalAutoFaceSpinFadeEnd: 4.5,   // rad/s where assist reaches 0 (preserves Beyblade spin!)
-  directionalJetDotThreshold: 0.15,    // Jets fire when aligned with move vector
-  directionalJetLeverThreshold: 0.45,  // Or when mounted tangentially for spin builds
+  // Core keyboard swim/steer forces & Directional 8-way assist (snappy arcade accel + dual-regime falloff)
+  coreForwardForce: 5400,
+  coreReverseForce: 4000,
+  coreSteerTorque: 155000,
+  directionalCoreCruiseSpeed: 250,       // Snappy ramp up to ~250 px/s cruise; Jets/Boost/Knockback push higher!
+  directionalTractionFullSpeed: 330,     // Full lateral traction & braking below 330 px/s
+  directionalTractionZeroSpeed: 385,     // Zero traction above 385 px/s (preserves huge knockback launches!)
+  directionalLateralTractionRate: 7.2,   // Crisp cornering without ice-skating
+  directionalSwimBrakeRate: 3.4,         // Quick stop on key release (~0.3s) at swim speeds
+  directionalReverseBrakeBoost: 1.6,     // Snappy 180-degree direction reversals
+  directionalAutoFaceKp: 185000,         // Snappy proportional auto-facing torque
+  directionalAutoFaceKd: 36000,          // Critically damped derivative term (no overshoot)
+  directionalAutoFaceSpinFadeStart: 3.2, // rad/s where assist starts fading
+  directionalAutoFaceSpinFadeEnd: 6.5,   // rad/s where assist reaches 0 (preserves Beyblade spin!)
+  directionalTargetAimMaxDist: 560,      // Max distance for pure-WASD smart enemy-tracking aim
+  directionalJetDotThreshold: 0.15,      // Jets fire when aligned with move vector
+  directionalJetLeverThreshold: 0.45,    // Or when mounted tangentially for spin builds
+  spinJetAngleThresholdRad: (45 * Math.PI) / 180, // >= 45 deg offset = explicit Spin Jet; < 45 deg = clean Gimbal Jet
 
   // Bot AI self-preservation constants
   botPredictHorizonSec: 0.45,
@@ -192,9 +197,9 @@ export const SIM_CONFIG = {
   synergySuperheatedSpeedThreshold: 320,
   synergySuperheatedKnockbackMult: 1.55,
   synergySuperheatedBonusDamage: 9,
-  synergySlingshotRange: 145,
-  synergySlingshotCooldownTicks: 120, // 2s internal cooldown
-  synergySlingshotImpulseMult: 1.25,
+  synergySlingshotRange: 165,
+  synergySlingshotCooldownTicks: 90, // 1.5s internal cooldown
+  synergySlingshotImpulseMult: 1.38,
   synergyReactiveCarapaceCooldownTicks: 130, // ~2.2s reactive cooldown
   synergyReactiveCarapaceImpulse: 9600,
   synergyReactiveCarapaceDamage: 20,
@@ -285,10 +290,10 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     radius: 13.5,
     restitution: 1.15,
     socketDistance: 37,
-    cooldownTicks: 118,
-    bumperBlastRadius: 175,
-    bumperBlastImpulse: 9200,
-    bumperBlastDamage: 8,
+    cooldownTicks: 106,
+    bumperBlastRadius: 185,
+    bumperBlastImpulse: 11200,
+    bumperBlastDamage: 14,
   },
   HARPOON_TENDRIL: {
     id: "HARPOON_TENDRIL",
@@ -303,12 +308,12 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     radius: 11.5,
     restitution: 0.5,
     socketDistance: 37,
-    cooldownTicks: 132,
-    harpoonSpeed: 820,
-    harpoonRangeTicks: 42,
-    harpoonTetherTicks: 150,
-    harpoonRestLength: 92,
-    harpoonStiffness: 34,
+    cooldownTicks: 108,
+    harpoonSpeed: 900,
+    harpoonRangeTicks: 44,
+    harpoonTetherTicks: 155,
+    harpoonRestLength: 88,
+    harpoonStiffness: 36,
     harpoonDamping: 3.6,
   },
   RECOIL_SPITTER: {
@@ -324,10 +329,10 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     radius: 12,
     restitution: 0.5,
     socketDistance: 37,
-    cooldownTicks: 39,
+    cooldownTicks: 46,
     spitterGlobSpeed: 640,
     spitterGlobRadius: 9.5,
-    spitterGlobDamage: 15,
+    spitterGlobDamage: 12.5,
     spitterGlobKnockback: 3400,
     spitterGlobTicks: 66,
     spitterRecoilImpulse: 4600,

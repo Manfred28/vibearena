@@ -496,7 +496,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
         <div className="flex items-center gap-1.5">
           <kbd
-            className={`px-2 py-0.5 rounded font-mono text-[11px] border ${
+            className={`px-2 py-0.5 rounded font-mono text-[11px] border whitespace-nowrap ${
               activeKeys.fire
                 ? "bg-lime-500/25 border-lime-400 text-lime-200"
                 : "bg-slate-900 border-slate-700 text-slate-300"
