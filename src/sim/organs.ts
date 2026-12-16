@@ -45,7 +45,8 @@ export interface OrganHookContext {
     hitPart: ContactPartRef,
     sourceX: number,
     sourceY: number,
-    attacker?: CreatureEntity
+    attacker?: CreatureEntity,
+    isAoEBlast?: boolean
   ): number;
   applyScaledKnockback(
     target: CreatureEntity,
@@ -174,7 +175,15 @@ export function fireBumperBlast(
     );
 
     const hitPart = findFacingPart(target, organ.worldX, organ.worldY);
-    ctx.applyDamage(target, damage * falloff, hitPart, organ.worldX, organ.worldY, creature);
+    ctx.applyDamage(
+      target,
+      damage * falloff,
+      hitPart,
+      organ.worldX,
+      organ.worldY,
+      creature,
+      true
+    );
   }
 
   // Blast nearby Spore Mines across the dish!
@@ -294,7 +303,8 @@ export function detonateBlister(
       facingPart,
       organ.worldX,
       organ.worldY,
-      owner
+      owner,
+      true
     );
   }
 
@@ -366,14 +376,38 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       const thrustMag = (spec.continuousThrust ?? 3350) * getCreatureThrustMultiplier(creature);
       const tx = -Math.cos(organ.worldAngle);
       const ty = -Math.sin(organ.worldAngle);
-      const fxBody = Math.cos(creature.angle);
-      const fyBody = Math.sin(creature.angle);
-      const forwardDot = tx * fxBody + ty * fyBody;
-
       const rx = organ.worldX - creature.x;
       const ry = organ.worldY - creature.y;
       const rLen = Math.hypot(rx, ry) || 1;
       const torqueLever = Math.abs((rx * ty - ry * tx) / rLen);
+
+      const scheme = input.scheme ?? "DIRECTIONAL";
+      if (scheme === "DIRECTIONAL") {
+        const moveLen = Math.hypot(input.moveX, input.moveY);
+        if (moveLen > 0.05) {
+          const ux = input.moveX / moveLen;
+          const uy = input.moveY / moveLen;
+          const dirDot = tx * ux + ty * uy;
+          if (
+            dirDot >= SIM_CONFIG.directionalJetDotThreshold ||
+            torqueLever >= SIM_CONFIG.directionalJetLeverThreshold
+          ) {
+            const scale = Math.min(1, moveLen);
+            applyForceAtWorldPoint(
+              creature,
+              tx * thrustMag * scale,
+              ty * thrustMag * scale,
+              organ.worldX,
+              organ.worldY
+            );
+          }
+        }
+        return;
+      }
+
+      const fxBody = Math.cos(creature.angle);
+      const fyBody = Math.sin(creature.angle);
+      const forwardDot = tx * fxBody + ty * fyBody;
 
       if (input.throttle > 0.05 && (forwardDot >= -0.35 || torqueLever >= 0.45)) {
         const scale = Math.min(1, input.throttle);
@@ -435,10 +469,16 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         "SERRATED_RIPPER"
       );
 
+      const spinBonus =
+        Math.abs(self.angularVelocity) >= 4.0
+          ? 1 + Math.min(0.28, (Math.abs(self.angularVelocity) - 4.0) * 0.04)
+          : 1;
+
       let rawDamage =
-        ((spec.spikeBaseDamage ?? 7) +
-          event.closingSpeed * (spec.spikeSpeedScale ?? 0.068)) *
-        alignment;
+        ((spec.spikeBaseDamage ?? 8.5) +
+          event.closingSpeed * (spec.spikeSpeedScale ?? 0.078)) *
+        alignment *
+        spinBonus;
 
       if (isSuperheated) {
         rawDamage += SIM_CONFIG.synergySuperheatedBonusDamage;
@@ -767,7 +807,14 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
     id: "VOLATILE_BLISTER",
     onTickActive(ctx, creature, organ, _organIndex, input, forceFreeFire) {
       if (organ.disabledTicks > 0) return;
-      if (!forceFreeFire && (!input.firePrimary || organ.cooldownTicks > 0)) return;
+      if (!forceFreeFire) {
+        if (!input.firePrimary || organ.cooldownTicks > 0) return;
+        // When fueling a Bomb Lobber Spitter, don't waste the Blister on empty air on Fire—
+        // it still detonates violently on hard contact, Reactive Carapace, or Chain Reaction!
+        if (socketHasSynergy(creature.activeSynergies, organ.mount.socket, "BOMB_LOBBER")) {
+          return;
+        }
+      }
       detonateBlister(ctx, creature, organ, { fromChain: Boolean(forceFreeFire) });
     },
     onContact(ctx, self, selfOrgan, _other, _otherPart, event) {

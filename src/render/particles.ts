@@ -32,7 +32,7 @@ interface FloatingCallout {
 }
 
 const MAX_PARTICLES = 400;
-const MAX_CALLOUTS = 28;
+const MAX_CALLOUTS = 36;
 
 /**
  * Object-pooled visual particle & floating combat callout system (max 400 particles).
@@ -122,16 +122,34 @@ export class ParticlePool {
   }
 
   private spawnCallout(x: number, y: number, text: string, color: string, scale = 1): void {
+    const cx = x + (this.rand() - 0.5) * 14;
+    let cy = y;
+
+    // Stagger vertically when spawning within 42px X and 20px Y of an active callout
+    for (let pass = 0; pass < 5; pass++) {
+      let overlapped = false;
+      for (let i = 0; i < MAX_CALLOUTS; i++) {
+        const other = this.callouts[i];
+        if (!other.active) continue;
+        if (Math.abs(other.x - cx) < 42 && Math.abs(other.y - cy) < 20) {
+          cy -= 18;
+          overlapped = true;
+          break;
+        }
+      }
+      if (!overlapped) break;
+    }
+
     const c = this.callouts[this.calloutCursor];
     this.calloutCursor = (this.calloutCursor + 1) % MAX_CALLOUTS;
     c.active = true;
-    c.x = x + (this.rand() - 0.5) * 18;
-    c.y = y;
-    c.vy = -44;
+    c.x = cx;
+    c.y = cy;
+    c.vy = -38;
     c.text = text;
     c.color = color;
-    c.life = 0.8;
-    c.maxLife = 0.8;
+    c.life = 0.85;
+    c.maxLife = 0.85;
     c.scale = scale;
   }
 
@@ -731,7 +749,15 @@ export class ParticlePool {
         const c = this.callouts[i];
         if (!c.active) continue;
         const t = 1 - c.life / c.maxLife;
-        const alpha = t < 0.15 ? t / 0.15 : 1 - (t - 0.15) / 0.85;
+        let alpha: number;
+        if (t < 0.08) {
+          alpha = t / 0.08;
+        } else if (t < 0.35) {
+          alpha = 1;
+        } else {
+          const u = (t - 0.35) / 0.65;
+          alpha = (1 - u) * (1 - u);
+        }
         ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
         const fontSize = Math.round(14 * c.scale);
         ctx.font = `800 ${fontSize}px "Outfit", system-ui, sans-serif`;

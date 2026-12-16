@@ -36,6 +36,7 @@ import {
   previewSynergiesAtSocket,
 } from "../sim/synergies.ts";
 import type {
+  ControlScheme,
   CreatureBlueprint,
   GameMode,
   MutationId,
@@ -49,12 +50,19 @@ export type DraftOffer =
   | { kind: "ORGAN"; organId: OrganId }
   | { kind: "MUTATION"; mutationId: MutationId };
 
+export interface DraftBatch {
+  title: string;
+  subtitle: string;
+  offers: DraftOffer[];
+}
+
 interface CreatureLabProps {
   mode: GameMode;
+  controlScheme: ControlScheme;
   roundIndex: number;
   blueprint: CreatureBlueprint;
   ownedBench: OrganId[];
-  draftOffers: DraftOffer[] | null;
+  draftBatch: DraftBatch | null;
   opponentIndex: number;
   onChangeOpponentIndex: (idx: number) => void;
   onUpdateBlueprint: (next: CreatureBlueprint) => void;
@@ -90,10 +98,11 @@ const TEST_DUMMY_BLUEPRINT: CreatureBlueprint = {
 
 export const CreatureLab: React.FC<CreatureLabProps> = ({
   mode,
+  controlScheme,
   roundIndex,
   blueprint,
   ownedBench,
-  draftOffers,
+  draftBatch,
   opponentIndex,
   onChangeOpponentIndex,
   onUpdateBlueprint,
@@ -108,8 +117,14 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
   const [hoveredSynergyBadge, setHoveredSynergyBadge] = useState<string | null>(null);
   const [dragState, setDragState] = useState<PointerDragState | null>(null);
   const [testDriveResetNonce, setTestDriveResetNonce] = useState(0);
+  const [testTelemetry, setTestTelemetry] = useState<{ speed: number; spin: number }>({
+    speed: 0,
+    spin: 0,
+  });
 
-  const { inputRef, activeKeys } = useKeyboardInput(true, () => soundEngine.unlock());
+  const { inputRef, activeKeys } = useKeyboardInput(true, controlScheme, () =>
+    soundEngine.unlock()
+  );
 
   const testCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scoutCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -158,6 +173,8 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
         nextOrgans[fromIdx].socket = targetSocket;
         onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
         setSelectedSocket(targetSocket);
+        setInspectedOrganId(organId);
+        setHoveredMutationId(null);
         return;
       }
 
@@ -187,6 +204,8 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
         onUpdateBench(nextBench);
         onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
         setSelectedSocket(targetSocket);
+        setInspectedOrganId(picked);
+        setHoveredMutationId(null);
       } else {
         if (existingAtTargetIdx !== -1) {
           nextOrgans[existingAtTargetIdx] = {
@@ -203,6 +222,8 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
         }
         onUpdateBlueprint({ ...blueprint, organs: nextOrgans });
         setSelectedSocket(targetSocket);
+        setInspectedOrganId(organId);
+        setHoveredMutationId(null);
       }
     },
     [blueprint, mode, onUpdateBench, onUpdateBlueprint, ownedBench]
@@ -368,6 +389,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
     let lastTime = performance.now();
     let acc = 0;
     let shakeAmp = 0;
+    let telemetryTick = 0;
     const startTime = lastTime;
 
     const loop = (now: number) => {
@@ -390,6 +412,17 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
             shakeAmp = Math.max(shakeAmp, 6);
         }
         acc -= SIM_CONFIG.dt;
+      }
+
+      telemetryTick++;
+      if (telemetryTick % 5 === 0) {
+        const player = sim.creatures[0];
+        if (player) {
+          setTestTelemetry({
+            speed: Math.hypot(player.vx, player.vy),
+            spin: Math.abs(player.angularVelocity),
+          });
+        }
       }
 
       particles.update(frameDt);
@@ -554,23 +587,26 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
             : "border-slate-800/80"
         }`}
       >
-        {/* Between-Round Gauntlet Draft (2 Organs + 1 Core Mutation) */}
-        {mode === "GAUNTLET" && draftOffers && draftOffers.length > 0 ? (
+        {/* Starter / Between-Round / Milestone Gauntlet Draft */}
+        {mode === "GAUNTLET" && draftBatch && draftBatch.offers.length > 0 ? (
           <div className="flex flex-col gap-1.5 pb-2 border-b border-slate-800/80 shrink-0">
-            <div className="flex items-baseline justify-between">
+            <div className="flex items-baseline justify-between gap-2">
               <h2 className="text-xs font-semibold text-cyan-300 tracking-tight">
-                Round {roundIndex + 1} Draft — Pick 1
+                {draftBatch.title}
               </h2>
-              <span className="text-[11px] text-slate-400">2 Organs · 1 Mutation</span>
+              <span className="text-[11px] text-slate-400 shrink-0">
+                {draftBatch.subtitle}
+              </span>
             </div>
             <div className="flex flex-col gap-1.5">
-              {draftOffers.map((offer, idx) => {
+              {draftBatch.offers.map((offer, idx) => {
                 if (offer.kind === "ORGAN") {
                   const spec = ORGAN_SPECS[offer.organId];
                   return (
                     <button
                       key={`draft-org-${offer.organId}-${idx}`}
                       onMouseEnter={() => {
+                        if (dragState?.isDragging) return;
                         setInspectedOrganId(offer.organId);
                         setHoveredMutationId(null);
                       }}
@@ -681,6 +717,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     <div
                       key={`${orgId}-${idx}`}
                       onMouseEnter={() => {
+                        if (dragState?.isDragging) return;
                         setInspectedOrganId(orgId);
                         setHoveredMutationId(null);
                       }}
@@ -726,6 +763,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   <div
                     key={orgId}
                     onMouseEnter={() => {
+                      if (dragState?.isDragging) return;
                       setInspectedOrganId(orgId);
                       setHoveredMutationId(null);
                     }}
@@ -1210,6 +1248,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   }}
                   transform={`translate(${sx}, ${sy})`}
                   onMouseEnter={() => {
+                    if (dragState?.isDragging) return;
                     if (mount) {
                       setInspectedOrganId(mount.organId);
                       setHoveredMutationId(null);
@@ -1449,7 +1488,11 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
               <h2 className="text-sm font-semibold text-slate-100 tracking-tight">
                 Live Test-Drive
               </h2>
-              <span className="text-xs text-slate-400">Try WASD · Space · J</span>
+              <span className="text-xs text-slate-400">
+                {controlScheme === "DIRECTIONAL"
+                  ? "WASD · Q/E · Space · J"
+                  : "W/S · A/D · Space · J/E"}
+              </span>
             </div>
             <button
               onClick={() => setTestDriveResetNonce((n) => n + 1)}
@@ -1462,19 +1505,38 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
           </div>
           <div className="flex-1 min-h-0 relative bg-[#071018]">
             <canvas ref={testCanvasRef} className="w-full h-full block" />
+            {/* Live Test-Drive Speed & Spin Telemetry Badge */}
+            <div className="absolute top-2 right-2 flex items-center gap-2 pointer-events-none text-[11px] font-mono tabular-nums bg-[#071018]/85 border border-slate-800/90 rounded-md px-2.5 py-1 text-slate-300">
+              <span className={testTelemetry.speed >= 320 ? "text-cyan-300 font-semibold" : ""}>
+                {Math.round(testTelemetry.speed)} px/s
+              </span>
+              <span className="text-slate-700">·</span>
+              <span className={testTelemetry.spin >= 6 ? "text-amber-300 font-semibold" : ""}>
+                {testTelemetry.spin.toFixed(1)} rad/s
+              </span>
+            </div>
             <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between pointer-events-none text-[11px] font-mono">
               <div className="flex items-center gap-1 bg-[#071018]/85 border border-slate-800/90 rounded-md px-2 py-1">
                 <span className={activeKeys.up ? "text-cyan-300 font-bold" : "text-slate-500"}>W</span>
                 <span className={activeKeys.left ? "text-cyan-300 font-bold" : "text-slate-500"}>A</span>
                 <span className={activeKeys.down ? "text-cyan-300 font-bold" : "text-slate-500"}>S</span>
                 <span className={activeKeys.right ? "text-cyan-300 font-bold" : "text-slate-500"}>D</span>
-                <span className="mx-1 text-slate-700">·</span>
+                {controlScheme === "DIRECTIONAL" && (
+                  <>
+                    <span className="mx-0.5 text-slate-700">·</span>
+                    <span className={activeKeys.rotLeft ? "text-cyan-300 font-bold" : "text-slate-500"}>Q</span>
+                    <span className={activeKeys.rotRight ? "text-cyan-300 font-bold" : "text-slate-500"}>E</span>
+                  </>
+                )}
+                <span className="mx-0.5 text-slate-700">·</span>
                 <span className={activeKeys.boost ? "text-amber-300 font-bold" : "text-slate-500"}>SPACE</span>
-                <span className="mx-1 text-slate-700">·</span>
-                <span className={activeKeys.fire ? "text-lime-300 font-bold" : "text-slate-500"}>J/E</span>
+                <span className="mx-0.5 text-slate-700">·</span>
+                <span className={activeKeys.fire ? "text-lime-300 font-bold" : "text-slate-500"}>
+                  {controlScheme === "DIRECTIONAL" ? "J/SHF" : "J/E"}
+                </span>
               </div>
               <span className="text-slate-400 bg-[#071018]/85 px-2 py-1 rounded-md border border-slate-800/70">
-                Mine & Coral Live
+                Elastic Tank
               </span>
             </div>
           </div>

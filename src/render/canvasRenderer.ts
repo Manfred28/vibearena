@@ -940,6 +940,7 @@ export function renderBlueprintPreviewCanvas(
     chainReactionCooldownTicks: 0,
     mitosisCooldownTicks: 0,
     vampirismSurgeTicks: 0,
+    recentBlastHitTicks: 0,
     hitFlashTicks: 0,
     wobblePhase: timeSec * 3,
     wobbleAmp: 0.045,

@@ -133,6 +133,7 @@ export function createCreatureEntity(params: {
     chainReactionCooldownTicks: 0,
     mitosisCooldownTicks: 0,
     vampirismSurgeTicks: 0,
+    recentBlastHitTicks: 0,
     hitFlashTicks: 0,
     wobblePhase: (params.id * 1.37) % (Math.PI * 2),
     wobbleAmp: 0.04,
@@ -371,34 +372,154 @@ export function bounceProjectileOffToy(
   proj.y = toy.y + ny * minDist;
 }
 
+function wrapAngleLocal(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 /**
- * Applies forgiving core keyboard swim and rotational steering forces.
+ * Applies core keyboard swim and rotational steering forces.
+ * Supports both modern 8-way DIRECTIONAL steering (with spin-friendly auto-facing & smart lateral traction)
+ * and classic Asteroids-style TANK steering.
  */
 export function applyCoreControlForces(
   body: CreatureEntity,
   input: ControlInput
 ): void {
-  const throttle = Math.max(-1, Math.min(1, input.throttle));
+  const scheme = input.scheme ?? "DIRECTIONAL";
   const turn = Math.max(-1, Math.min(1, input.turn));
   const thrustMult = getCreatureThrustMultiplier(body);
+  const inertiaScale = Math.max(
+    0.75,
+    Math.min(1.85, Math.sqrt(body.momentOfInertia / 12000))
+  );
 
-  if (throttle !== 0) {
-    const baseMag =
-      throttle > 0
-        ? throttle * SIM_CONFIG.coreForwardForce * (body.isClone ? 0.65 : 1)
-        : throttle * SIM_CONFIG.coreReverseForce * (body.isClone ? 0.65 : 1);
-    const mag = baseMag * thrustMult;
-    const fx = Math.cos(body.angle) * mag;
-    const fy = Math.sin(body.angle) * mag;
-    applyForceAtWorldPoint(body, fx, fy, body.x, body.y);
+  if (scheme === "TANK") {
+    const throttle = Math.max(-1, Math.min(1, input.throttle));
+    if (throttle !== 0) {
+      const baseMag =
+        throttle > 0
+          ? throttle * SIM_CONFIG.coreForwardForce * (body.isClone ? 0.65 : 1)
+          : throttle * SIM_CONFIG.coreReverseForce * (body.isClone ? 0.65 : 1);
+      const mag = baseMag * thrustMult;
+      const fx = Math.cos(body.angle) * mag;
+      const fy = Math.sin(body.angle) * mag;
+      applyForceAtWorldPoint(body, fx, fy, body.x, body.y);
+    }
+
+    if (turn !== 0) {
+      const tau =
+        turn *
+        SIM_CONFIG.coreSteerTorque *
+        inertiaScale *
+        (body.isClone ? 0.55 : 1);
+      applyTorque(body, tau);
+    }
+    return;
   }
 
-  if (turn !== 0) {
-    const inertiaScale = Math.sqrt(body.momentOfInertia / 12000);
+  // DIRECTIONAL 8-way mode
+  const rawMx = Number.isFinite(input.moveX) ? input.moveX : 0;
+  const rawMy = Number.isFinite(input.moveY) ? input.moveY : 0;
+  const moveLen = Math.hypot(rawMx, rawMy);
+
+  if (moveLen > 0.05) {
+    const clampedMag = Math.min(1, moveLen);
+    const ux = rawMx / moveLen;
+    const uy = rawMy / moveLen;
+
+    // 1. Direct screen-space core swim force (never shoots sideways into rim just from spinning!)
+    const swimMag =
+      clampedMag *
+      SIM_CONFIG.coreForwardForce *
+      (body.isClone ? 0.65 : 1) *
+      thrustMult;
+    applyForceAtWorldPoint(body, ux * swimMag, uy * swimMag, body.x, body.y);
+
+    // 2. Smart lateral traction below 380 px/s (crisp cornering, zero impact on high-speed knockback!)
+    const speed = Math.hypot(body.vx, body.vy);
+    if (speed < SIM_CONFIG.directionalTractionZeroSpeed) {
+      const tractionWeight =
+        speed <= SIM_CONFIG.directionalTractionFullSpeed
+          ? 1
+          : (SIM_CONFIG.directionalTractionZeroSpeed - speed) /
+            (SIM_CONFIG.directionalTractionZeroSpeed -
+              SIM_CONFIG.directionalTractionFullSpeed);
+      const latX = -uy;
+      const latY = ux;
+      const vLat = body.vx * latX + body.vy * latY;
+      const latForce =
+        -vLat *
+        body.totalMass *
+        SIM_CONFIG.directionalLateralTractionRate *
+        tractionWeight *
+        clampedMag;
+      applyForceAtWorldPoint(
+        body,
+        latX * latForce,
+        latY * latForce,
+        body.x,
+        body.y
+      );
+    }
+
+    // 3. Spin-friendly auto-facing PD torque (yields smoothly to high spin or off-center jets!)
+    if (Math.abs(turn) < 0.01) {
+      const absOmega = Math.abs(body.angularVelocity);
+      const fadeStart = SIM_CONFIG.directionalAutoFaceSpinFadeStart;
+      const fadeEnd = SIM_CONFIG.directionalAutoFaceSpinFadeEnd;
+      const spinFade =
+        absOmega <= fadeStart
+          ? 1
+          : absOmega >= fadeEnd
+          ? 0
+          : (fadeEnd - absOmega) / (fadeEnd - fadeStart);
+
+      let netJetLever = 0;
+      for (let i = 0; i < body.organs.length; i++) {
+        const org = body.organs[i];
+        if (org.disabledTicks > 0 || org.mount.organId !== "JET_FLAGELLA") continue;
+        const tx = -Math.cos(org.worldAngle);
+        const ty = -Math.sin(org.worldAngle);
+        const rx = org.worldX - body.x;
+        const ry = org.worldY - body.y;
+        const rLen = Math.hypot(rx, ry) || 1;
+        const signedLever = (rx * ty - ry * tx) / rLen;
+        const dirDot = tx * ux + ty * uy;
+        if (
+          dirDot >= SIM_CONFIG.directionalJetDotThreshold ||
+          Math.abs(signedLever) >= SIM_CONFIG.directionalJetLeverThreshold
+        ) {
+          netJetLever += signedLever;
+        }
+      }
+
+      const offCenterJetFiring = Math.abs(netJetLever) >= 0.35;
+      const assistWeight = offCenterJetFiring ? 0 : spinFade;
+      if (assistWeight > 0.01) {
+        const desiredAngle = Math.atan2(uy, ux);
+        const angleErr = wrapAngleLocal(desiredAngle - body.angle);
+        const rawTau =
+          (angleErr * SIM_CONFIG.directionalAutoFaceKp -
+            body.angularVelocity * SIM_CONFIG.directionalAutoFaceKd) *
+          inertiaScale *
+          assistWeight *
+          (body.isClone ? 0.6 : 1);
+        const maxTau = SIM_CONFIG.coreSteerTorque * 1.35 * inertiaScale;
+        const clampedTau = Math.max(-maxTau, Math.min(maxTau, rawTau));
+        applyTorque(body, clampedTau);
+      }
+    }
+  }
+
+  // 4. Manual rotation (Q / E in Directional mode) always takes full priority
+  if (Math.abs(turn) >= 0.01) {
     const tau =
       turn *
       SIM_CONFIG.coreSteerTorque *
-      Math.max(0.75, Math.min(1.85, inertiaScale)) *
+      inertiaScale *
       (body.isClone ? 0.55 : 1);
     applyTorque(body, tau);
   }
@@ -660,6 +781,27 @@ export function stepPhysicsSubsteps(
 
       // c. Sync Composite Circles
       syncOrganWorldTransforms(body);
+
+      // c2. Elastic inner containment wall in Live Test-Drive mode (keeps creature inside dotted boundary)
+      if (options.testDriveContainmentRadius && options.testDriveContainmentRadius > 0) {
+        const maxCenterR = Math.max(
+          24,
+          options.testDriveContainmentRadius - (body.coreRadius + 14)
+        );
+        const dist = Math.hypot(body.x, body.y);
+        if (dist > maxCenterR && dist > 1e-5) {
+          const nx = body.x / dist;
+          const ny = body.y / dist;
+          const vn = body.vx * nx + body.vy * ny;
+          if (vn > 0) {
+            const j = -(1 + SIM_CONFIG.testDriveWallRestitution) * vn * body.totalMass;
+            applyImpulseAtWorldPoint(body, nx * j, ny * j, body.x, body.y);
+          }
+          body.x = nx * maxCenterR;
+          body.y = ny * maxCenterR;
+          syncOrganWorldTransforms(body);
+        }
+      }
     }
 
     // b2. Semi-Implicit Euler Integration (Dynamic Arena Toys: Spore Mines)
@@ -684,6 +826,22 @@ export function stepPhysicsSubsteps(
       toy.forceX = 0;
       toy.forceY = 0;
       toy.torque = 0;
+
+      if (options.testDriveContainmentRadius && options.testDriveContainmentRadius > 0) {
+        const maxToyR = Math.max(20, options.testDriveContainmentRadius - toy.radius - 4);
+        const dist = Math.hypot(toy.x, toy.y);
+        if (dist > maxToyR && dist > 1e-5) {
+          const nx = toy.x / dist;
+          const ny = toy.y / dist;
+          const vn = toy.vx * nx + toy.vy * ny;
+          if (vn > 0) {
+            const j = -(1 + SIM_CONFIG.testDriveWallRestitution) * vn * toy.mass;
+            applyImpulseToToy(toy, nx * j, ny * j);
+          }
+          toy.x = nx * maxToyR;
+          toy.y = ny * maxToyR;
+        }
+      }
     }
 
     // d. Iterative Circle-vs-Circle Contact Solver (2 iterations per substep)

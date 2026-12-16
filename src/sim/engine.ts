@@ -72,10 +72,13 @@ interface PendingDelayedFire {
 }
 
 export const EMPTY_INPUT: ControlInput = {
+  moveX: 0,
+  moveY: 0,
   throttle: 0,
   turn: 0,
   boost: false,
   firePrimary: false,
+  scheme: "DIRECTIONAL",
 };
 
 /**
@@ -122,6 +125,12 @@ export class ArenaSimulation {
     this.testDriveMode = options.testDriveMode ?? false;
     this.enableArenaToys = options.enableArenaToys ?? !this.testDriveMode;
     this.physicsOptions = { ...options.physicsOptions };
+    if (
+      this.testDriveMode &&
+      this.physicsOptions.testDriveContainmentRadius === undefined
+    ) {
+      this.physicsOptions.testDriveContainmentRadius = this.safeRadiusStart;
+    }
 
     const count = spawns.length;
     const spawnDist =
@@ -340,12 +349,19 @@ export class ArenaSimulation {
     hitPart: ContactPartRef,
     sourceX: number,
     sourceY: number,
-    attacker?: CreatureEntity
+    attacker?: CreatureEntity,
+    isAoEBlast = false
   ): number {
     if (!target.alive || rawDamage <= 0 || this.testDriveMode) return 0;
 
     const hookCtx = this.createHookContext();
     let finalDamage = rawDamage;
+    if (isAoEBlast) {
+      if (target.recentBlastHitTicks > 0) {
+        finalDamage *= SIM_CONFIG.aoeBlastDampenFactor;
+      }
+      target.recentBlastHitTicks = SIM_CONFIG.aoeBlastDampenWindowTicks;
+    }
     if (hitPart.kind === "ORGAN" && hitPart.organIndex !== null && hitPart.organId !== null) {
       const organ = target.organs[hitPart.organIndex];
       const plugin = ORGAN_PLUGINS[hitPart.organId];
@@ -496,7 +512,7 @@ export class ArenaSimulation {
       );
 
       const part = findFacingPart(target, mine.x, mine.y);
-      this.applyDamage(target, damage * falloff, part, mine.x, mine.y);
+      this.applyDamage(target, damage * falloff, part, mine.x, mine.y, undefined, true);
     }
 
     // Pinball impulse onto other nearby Spore Mines!
@@ -547,7 +563,7 @@ export class ArenaSimulation {
         proj.y
       );
       const part = findFacingPart(target, proj.x, proj.y);
-      this.applyDamage(target, damage * falloff, part, proj.x, proj.y, owner);
+      this.applyDamage(target, damage * falloff, part, proj.x, proj.y, owner, true);
     }
 
     // Trigger Spore Mines caught in bomb AoE!
@@ -569,8 +585,8 @@ export class ArenaSimulation {
       arenaToys: this.arenaToys,
       tethers: this.tethers,
       knockbackScalingEnabled: this.physicsOptions.knockbackScalingEnabled ?? true,
-      applyDamage: (target, rawDamage, hitPart, sx, sy, attacker) =>
-        this.applyDamage(target, rawDamage, hitPart, sx, sy, attacker),
+      applyDamage: (target, rawDamage, hitPart, sx, sy, attacker, isAoEBlast) =>
+        this.applyDamage(target, rawDamage, hitPart, sx, sy, attacker, isAoEBlast),
       applyScaledKnockback: (target, ix, iy, wx, wy) =>
         this.applyScaledKnockback(target, ix, iy, wx, wy),
       healCreature: (target, amount) => this.healCreature(target, amount),
@@ -694,6 +710,7 @@ export class ArenaSimulation {
       if (c.chainReactionCooldownTicks > 0) c.chainReactionCooldownTicks--;
       if (c.mitosisCooldownTicks > 0) c.mitosisCooldownTicks--;
       if (c.vampirismSurgeTicks > 0) c.vampirismSurgeTicks--;
+      if (c.recentBlastHitTicks > 0) c.recentBlastHitTicks--;
 
       const speed = Math.hypot(c.vx, c.vy);
       c.wobblePhase += 0.14 + Math.min(0.28, speed * 0.0005);
@@ -704,7 +721,10 @@ export class ArenaSimulation {
       if (!input) {
         input = c.isClone ? this.computeCloneInput(c) : EMPTY_INPUT;
       }
-      c.lastThrottle = input.throttle;
+      c.lastThrottle = Math.max(
+        Math.abs(input.throttle),
+        Math.hypot(input.moveX, input.moveY)
+      );
       c.lastBoost = input.boost;
 
       // CENTRIFUGE_OVERCLOCK accelerates ALL organ cooldown ticks up to 3x at high spin!
@@ -1141,14 +1161,20 @@ export class ArenaSimulation {
       }
     }
     if (!target) return EMPTY_INPUT;
-    let diff = Math.atan2(target.y - clone.y, target.x - clone.x) - clone.angle;
+    const dx = target.x - clone.x;
+    const dy = target.y - clone.y;
+    const dist = Math.hypot(dx, dy) || 1;
+    let diff = Math.atan2(dy, dx) - clone.angle;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
     return {
+      moveX: dx / dist,
+      moveY: dy / dist,
       throttle: 1,
-      turn: Math.abs(diff) < 0.1 ? 0 : diff > 0 ? 1 : -1,
+      turn: 0,
       boost: bestD < 160,
       firePrimary: Math.abs(diff) < 0.35 && bestD < 260,
+      scheme: "DIRECTIONAL",
     };
   }
 

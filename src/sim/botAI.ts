@@ -1,3 +1,4 @@
+import { SIM_CONFIG } from "../config.ts";
 import type {
   ControlInput,
   CreatureBlueprint,
@@ -111,8 +112,9 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
       name: "Recoil Kiter",
       color: "#a3e635",
       organs: [
-        // Socket 3 & 5 Spitters adjacent to Socket 2 & 6 Blisters -> dual BOMB_LOBBER!
+        // Socket 3 & 5 Spitters adjacent to Socket 2 & 6 Blisters (BOMB_LOBBER) & Socket 4 Chitin (SIEGE_MORTAR)!
         { socket: 3, organId: "RECOIL_SPITTER", mountAngleOffsetRad: 30 * DEG },
+        { socket: 4, organId: "CHITIN_PLATE", mountAngleOffsetRad: 0 },
         { socket: 5, organId: "RECOIL_SPITTER", mountAngleOffsetRad: -30 * DEG },
         { socket: 2, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
         { socket: 6, organId: "VOLATILE_BLISTER", mountAngleOffsetRad: 0 },
@@ -162,14 +164,80 @@ function getStyleForBlueprint(blueprintId: string): BotArchetypeMeta["style"] {
 }
 
 /**
- * Pure deterministic Bot AI — emits the exact same `ControlInput` struct as a human keyboard.
+ * Checks whether pressing Space (Boost) would whip the creature outward into the corrosive rim.
+ */
+function hasHazardousRimBoost(
+  self: CreatureEntity,
+  outwardX: number,
+  outwardY: number
+): boolean {
+  for (let i = 0; i < self.organs.length; i++) {
+    const org = self.organs[i];
+    if (org.disabledTicks > 0 || org.mount.organId !== "JET_FLAGELLA") continue;
+    const tx = -Math.cos(org.worldAngle);
+    const ty = -Math.sin(org.worldAngle);
+    const rx = org.worldX - self.x;
+    const ry = org.worldY - self.y;
+    const rLen = Math.hypot(rx, ry) || 1;
+    const lever = Math.abs((rx * ty - ry * tx) / rLen);
+    const outwardDot = tx * outwardX + ty * outwardY;
+    if (lever >= 0.4 || outwardDot > 0.15) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes net recoil direction of all currently ready Recoil Spitters & Volatile Blisters.
+ */
+function computeNetReadyRecoilDir(self: CreatureEntity): { x: number; y: number; mag: number } {
+  let rx = 0;
+  let ry = 0;
+  for (let i = 0; i < self.organs.length; i++) {
+    const org = self.organs[i];
+    if (org.disabledTicks > 0 || org.cooldownTicks > 0) continue;
+    if (org.mount.organId === "RECOIL_SPITTER") {
+      rx += -Math.cos(org.worldAngle) * 1.4;
+      ry += -Math.sin(org.worldAngle) * 1.4;
+    } else if (org.mount.organId === "VOLATILE_BLISTER") {
+      const hasBombLobber = self.activeSynergies.some(
+        (s) =>
+          s.id === "BOMB_LOBBER" &&
+          (s.socketA === org.mount.socket || s.socketB === org.mount.socket)
+      );
+      if (hasBombLobber) continue;
+      const dx = self.x - org.worldX;
+      const dy = self.y - org.worldY;
+      const d = Math.hypot(dx, dy) || 1;
+      rx += (dx / d) * 1.0;
+      ry += (dy / d) * 1.0;
+    }
+  }
+  const mag = Math.hypot(rx, ry);
+  return mag > 1e-4 ? { x: rx / mag, y: ry / mag, mag } : { x: 0, y: 0, mag: 0 };
+}
+
+/**
+ * Pure deterministic Bot AI — emits 8-way DIRECTIONAL `ControlInput` with:
+ * 1. Velocity-predicted corrosive rim avoidance (0.45s lookahead + hazardous jet boost suppression)
+ * 2. Recoil-safe firing checks near the rim
+ * 3. Active Spore Mine awareness & avoidance (even when solo)
  */
 export function computeBotInput(
   self: CreatureEntity,
-  snapshot: Pick<SimSnapshot, "tick" | "safeRadius" | "creatures" | "tethers">
+  snapshot: Pick<SimSnapshot, "tick" | "safeRadius" | "creatures" | "tethers" | "arenaToys">
 ): ControlInput {
   if (!self.alive) {
-    return { throttle: 0, turn: 0, boost: false, firePrimary: false };
+    return {
+      moveX: 0,
+      moveY: 0,
+      throttle: 0,
+      turn: 0,
+      boost: false,
+      firePrimary: false,
+      scheme: "DIRECTIONAL",
+    };
   }
 
   let target: CreatureEntity | null = null;
@@ -184,35 +252,132 @@ export function computeBotInput(
     }
   }
 
-  if (!target) {
-    return { throttle: 0, turn: 0, boost: false, firePrimary: false };
+  const distFromCenter = Math.hypot(self.x, self.y);
+  const outX = distFromCenter > 1e-4 ? self.x / distFromCenter : 1;
+  const outY = distFromCenter > 1e-4 ? self.y / distFromCenter : 0;
+
+  // 1. Velocity-Predicted Rim Avoidance (0.45s ahead)
+  const predX = self.x + self.vx * SIM_CONFIG.botPredictHorizonSec;
+  const predY = self.y + self.vy * SIM_CONFIG.botPredictHorizonSec;
+  const predDist = Math.hypot(predX, predY);
+  const dangerMargin = Math.max(88, snapshot.safeRadius * 0.2);
+  const nearRimDanger =
+    predDist > snapshot.safeRadius - dangerMargin ||
+    distFromCenter > snapshot.safeRadius - dangerMargin;
+
+  // 2. Spore Mine Avoidance Vector (active both in combat and solo!)
+  let mineAvoidX = 0;
+  let mineAvoidY = 0;
+  let immediateMineThreat = false;
+  const avoidRadius = SIM_CONFIG.botMineAvoidRadius;
+  const toys = snapshot.arenaToys ?? [];
+
+  for (let i = 0; i < toys.length; i++) {
+    const toy = toys[i];
+    if (toy.kind !== "SPORE_MINE" || toy.disabledTicks > 0) continue;
+
+    // Evaluate both current and short-lookahead separation
+    const dx = self.x - toy.x;
+    const dy = self.y - toy.y;
+    const dist = Math.hypot(dx, dy);
+
+    const pDx = self.x + self.vx * 0.28 - (toy.x + toy.vx * 0.28);
+    const pDy = self.y + self.vy * 0.28 - (toy.y + toy.vy * 0.28);
+    const predMineDist = Math.hypot(pDx, pDy);
+
+    const effDist = Math.min(dist, predMineDist);
+    if (effDist < avoidRadius) {
+      // Check if an enemy is directly behind the mine (tactical mine-shot exception)
+      let enemyBehindMine = false;
+      if (target && targetDist < 260 && dist > 64) {
+        const toMineX = -dx / (dist || 1);
+        const toMineY = -dy / (dist || 1);
+        const mineToTargetX = target.x - toy.x;
+        const mineToTargetY = target.y - toy.y;
+        const mtd = Math.hypot(mineToTargetX, mineToTargetY) || 1;
+        const align = (toMineX * mineToTargetX + toMineY * mineToTargetY) / mtd;
+        if (align > 0.78 && mtd < 155) {
+          enemyBehindMine = true;
+        }
+      }
+
+      if (!enemyBehindMine) {
+        const weight = Math.pow(1 - effDist / avoidRadius, 1.35) * 2.2;
+        const ux = dist > 1e-4 ? dx / dist : 1;
+        const uy = dist > 1e-4 ? dy / dist : 0;
+        mineAvoidX += ux * weight;
+        mineAvoidY += uy * weight;
+        if (effDist < 84) {
+          immediateMineThreat = true;
+        }
+      }
+    }
   }
 
-  const distFromCenter = Math.hypot(self.x, self.y);
-  const dangerMargin = Math.max(75, snapshot.safeRadius * 0.17);
-  const style = getStyleForBlueprint(self.blueprintId);
-
-  // Emergency rim avoidance
-  if (distFromCenter > snapshot.safeRadius - dangerMargin) {
-    const angleToCenter = Math.atan2(-self.y, -self.x);
-    const diff = wrapAngle(angleToCenter - self.angle);
-    const turn = Math.abs(diff) < 0.14 ? 0 : diff > 0 ? 1 : -1;
-    const facingCenter = Math.abs(diff) < 1.05;
+  // Solo / no-target safe patrol & self-preservation
+  if (!target) {
+    let mx = mineAvoidX;
+    let my = mineAvoidY;
+    if (nearRimDanger || distFromCenter > snapshot.safeRadius * 0.55) {
+      mx += -outX * 1.4;
+      my += -outY * 1.4;
+    }
+    const len = Math.hypot(mx, my);
     return {
-      throttle: facingCenter ? 1 : 0.35,
-      turn,
-      boost: facingCenter && distFromCenter > snapshot.safeRadius - 35,
-      firePrimary: style === "KITER" && facingCenter,
+      moveX: len > 0.05 ? mx / len : 0,
+      moveY: len > 0.05 ? my / len : 0,
+      throttle: 0,
+      turn: 0,
+      boost: false,
+      firePrimary: false,
+      scheme: "DIRECTIONAL",
     };
   }
 
+  // Emergency predicted rim escape
+  if (nearRimDanger) {
+    let mx = -outX * 1.65 + mineAvoidX * 0.9;
+    let my = -outY * 1.65 + mineAvoidY * 0.9;
+    const len = Math.hypot(mx, my) || 1;
+    mx /= len;
+    my /= len;
+
+    // Suppress boost if off-center/outward jets would whip us deeper into the acid!
+    const safeToBoostInward =
+      !immediateMineThreat &&
+      distFromCenter > snapshot.safeRadius - 42 &&
+      !hasHazardousRimBoost(self, outX, outY);
+
+    // If ready Recoil Spitters push strongly INWARD toward safety, use Newton's 3rd Law rocket escape!
+    const rimRecoil = computeNetReadyRecoilDir(self);
+    const inwardRecoilRocket =
+      rimRecoil.mag > 0.1 && rimRecoil.x * outX + rimRecoil.y * outY < -0.45;
+
+    return {
+      moveX: mx,
+      moveY: my,
+      throttle: 0,
+      turn: 0,
+      boost: safeToBoostInward,
+      firePrimary: inwardRecoilRocket,
+      scheme: "DIRECTIONAL",
+    };
+  }
+
+  const style = getStyleForBlueprint(self.blueprintId);
   const leadTime = Math.min(0.32, targetDist / 680);
   const aimX = target.x + target.vx * leadTime;
   const aimY = target.y + target.vy * leadTime;
-  const angleToTarget = Math.atan2(aimY - self.y, aimX - self.x);
+  const toTargetX = aimX - self.x;
+  const toTargetY = aimY - self.y;
+  const toTargetLen = Math.hypot(toTargetX, toTargetY) || 1;
+  const dirToTargetX = toTargetX / toTargetLen;
+  const dirToTargetY = toTargetY / toTargetLen;
+  const angleToTarget = Math.atan2(toTargetY, toTargetX);
   const angleDiff = wrapAngle(angleToTarget - self.angle);
 
-  let throttle = 1;
+  let moveX = dirToTargetX;
+  let moveY = dirToTargetY;
   let turn = 0;
   let boost = false;
   let firePrimary = false;
@@ -223,63 +388,139 @@ export function computeBotInput(
       (t.targetCreatureId === self.id && t.sourceCreatureId === target!.id)
   );
 
+  const safeInnerZone = predDist < snapshot.safeRadius * 0.7;
+
   switch (style) {
     case "SPINNER": {
-      turn = Math.abs(angleDiff) < 0.25 ? 0.5 : angleDiff > 0 ? 1 : -1;
-      throttle = 1;
-      boost = targetDist < 250 || (snapshot.tick + self.id * 17) % 85 < 8;
+      // Translate cleanly toward target in Directional mode while letting tangential Jet + gentle spin shred!
+      moveX = dirToTargetX;
+      moveY = dirToTargetY;
+      turn = Math.abs(self.angularVelocity) < 6.5 ? 0.65 : 0;
+      boost =
+        safeInnerZone &&
+        !immediateMineThreat &&
+        targetDist < 240 &&
+        (snapshot.tick + self.id * 17) % 70 < 10;
       break;
     }
     case "JUGGERNAUT": {
-      turn = Math.abs(angleDiff) < 0.12 ? 0 : angleDiff > 0 ? 1 : -1;
-      throttle = Math.abs(angleDiff) < 1.25 ? 1 : 0.3;
-      boost = Math.abs(angleDiff) < 0.45 && targetDist < 290;
+      moveX = dirToTargetX;
+      moveY = dirToTargetY;
+      turn = 0;
+      boost =
+        safeInnerZone &&
+        !immediateMineThreat &&
+        Math.abs(angleDiff) < 0.9 &&
+        targetDist < 370;
+      firePrimary = safeInnerZone && targetDist < 140;
       break;
     }
     case "WHIP": {
       if (isTetheredToTarget) {
-        const angleToCenter = Math.atan2(-self.y, -self.x);
-        const centerDiff = wrapAngle(angleToCenter - self.angle);
-        turn = centerDiff >= 0 ? 1 : -1;
-        throttle = 1;
-        boost = targetDist < 190;
+        // Pull tethered enemy toward center/around while spinning to sling them out!
+        moveX = -outX * 0.75 + -dirToTargetY * 0.65;
+        moveY = -outY * 0.75 + dirToTargetX * 0.65;
+        turn = 1;
+        boost = safeInnerZone && !immediateMineThreat && targetDist < 195;
       } else {
-        turn = Math.abs(angleDiff) < 0.12 ? 0 : angleDiff > 0 ? 1 : -1;
-        throttle = Math.abs(angleDiff) < 1.1 ? 1 : 0.4;
-        firePrimary = Math.abs(angleDiff) < 0.35 && targetDist < 360;
-        boost = targetDist < 175;
+        moveX = dirToTargetX;
+        moveY = dirToTargetY;
+        turn = 0;
+        firePrimary = Math.abs(angleDiff) < 0.36 && targetDist < 360;
+        boost = safeInnerZone && !immediateMineThreat && targetDist < 175;
       }
       break;
     }
     case "KITER": {
-      // Turn rear Bomb Lobbers toward enemy so double explosive globs shred target & rocket self safely
+      // Hold inner-arena control & strafe so rear Bomb Lobbers fire toward enemy while recoil pushes inward!
+      const orbitSign = self.id % 2 === 0 ? 1 : -1;
+      const tangX = -dirToTargetY * orbitSign;
+      const tangY = dirToTargetX * orbitSign;
+      const centerPull = distFromCenter > snapshot.safeRadius * 0.42 ? 0.9 : 0.35;
+      if (targetDist < 195) {
+        moveX = -dirToTargetX * 0.45 + tangX * 0.65 - outX * centerPull;
+        moveY = -dirToTargetY * 0.45 + tangY * 0.65 - outY * centerPull;
+      } else {
+        moveX = dirToTargetX * 0.35 + tangX * 0.7 - outX * centerPull;
+        moveY = dirToTargetY * 0.35 + tangY * 0.7 - outY * centerPull;
+      }
       const rearAngleToTarget = wrapAngle(angleToTarget - (self.angle + Math.PI));
-      const desiredAngle = wrapAngle(angleToTarget + Math.PI + (targetDist < 160 ? 0.2 : 0.15));
+      const desiredAngle = wrapAngle(angleToTarget + Math.PI);
       const diff = wrapAngle(desiredAngle - self.angle);
-      turn = Math.abs(diff) < 0.12 ? 0 : diff > 0 ? 1 : -1;
-      throttle = targetDist < 160 ? 1 : 0.65;
-      firePrimary = Math.abs(rearAngleToTarget) < 0.85 || targetDist < 155;
+      // Smooth PD manual turn that stays >= 0.02 so directional auto-facing never flips Kiter away from rear-aim!
+      const rawTurn = diff * 2.2 - self.angularVelocity * 0.22;
+      const clampedTurn = Math.max(-1, Math.min(1, rawTurn));
+      turn = Math.abs(clampedTurn) < 0.02 ? (diff >= 0 ? 0.02 : -0.02) : clampedTurn;
+      firePrimary = Math.abs(rearAngleToTarget) < 0.85 && targetDist < 480;
       break;
     }
     case "BOMBER": {
-      turn = Math.abs(angleDiff) < 0.15 ? 0 : angleDiff > 0 ? 1 : -1;
-      throttle = 1;
-      boost = targetDist < 165;
-      firePrimary = targetDist < 155;
+      moveX = dirToTargetX;
+      moveY = dirToTargetY;
+      turn = 0;
+      boost = safeInnerZone && !immediateMineThreat && targetDist < 165;
+      firePrimary = targetDist < 150;
       break;
     }
   }
 
+  // Opportunistic aimed weapon fire for Harpoons & Spitters
   for (let i = 0; i < self.organs.length; i++) {
     const org = self.organs[i];
     if (org.disabledTicks > 0 || org.cooldownTicks > 0) continue;
     if (org.mount.organId === "RECOIL_SPITTER" || org.mount.organId === "HARPOON_TENDRIL") {
       const aimDiff = Math.abs(wrapAngle(angleToTarget - org.worldAngle));
-      if (aimDiff < 0.34 && targetDist < 380) {
+      if (aimDiff < 0.34 && targetDist < 390) {
         firePrimary = true;
       }
     }
   }
 
-  return { throttle, turn, boost, firePrimary };
+  // Blend in Spore Mine avoidance cleanly
+  if (Math.hypot(mineAvoidX, mineAvoidY) > 0.05) {
+    moveX += mineAvoidX;
+    moveY += mineAvoidY;
+    if (immediateMineThreat) {
+      boost = false;
+    }
+  }
+
+  // 3. Recoil-Safe Firing Guard (stops Recoil Kiter / Blisters from shooting themselves out of bounds!)
+  if (firePrimary) {
+    const recoil = computeNetReadyRecoilDir(self);
+    if (recoil.mag > 0.1) {
+      const nearRecoilRim =
+        distFromCenter > snapshot.safeRadius * SIM_CONFIG.botRecoilRimFrac ||
+        predDist > snapshot.safeRadius * (SIM_CONFIG.botRecoilRimFrac + 0.06);
+      const outwardRecoilDot = recoil.x * outX + recoil.y * outY;
+      if (nearRecoilRim && outwardRecoilDot > SIM_CONFIG.botRecoilOutwardDot) {
+        firePrimary = false;
+      }
+    }
+  }
+
+  // Additional hazardous boost suppression whenever approaching the rim
+  if (boost && predDist > snapshot.safeRadius * 0.72 && hasHazardousRimBoost(self, outX, outY)) {
+    boost = false;
+  }
+
+  const finalLen = Math.hypot(moveX, moveY);
+  if (finalLen > 1e-4) {
+    moveX /= finalLen;
+    moveY /= finalLen;
+  } else {
+    moveX = 0;
+    moveY = 0;
+  }
+
+  return {
+    moveX,
+    moveY,
+    throttle: 0,
+    turn,
+    boost,
+    firePrimary,
+    scheme: "DIRECTIONAL",
+  };
 }
+

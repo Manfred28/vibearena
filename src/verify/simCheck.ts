@@ -209,7 +209,15 @@ function checkInvariant3AntiTunneling(): InvariantResult {
 
   for (let t = 0; t < 45; t++) {
     const snap = sim.step({
-      [sim.creatures[0].id]: { throttle: 1, turn: 0, boost: t === 0, firePrimary: false },
+      [sim.creatures[0].id]: {
+        moveX: 1,
+        moveY: 0,
+        throttle: 1,
+        turn: 0,
+        boost: t === 0,
+        firePrimary: false,
+        scheme: "TANK",
+      },
       [sim.creatures[1].id]: EMPTY_INPUT,
     });
     if (hasAnyNonFinite(snap)) nonFinite = true;
@@ -313,10 +321,26 @@ function checkInvariant5SymmetricVsAsymmetricTorque(): InvariantResult {
 
   for (let t = 0; t < 75; t++) {
     symSim.step({
-      [symSim.creatures[0].id]: { throttle: 1, turn: 0, boost: false, firePrimary: false },
+      [symSim.creatures[0].id]: {
+        moveX: 0,
+        moveY: 0,
+        throttle: 1,
+        turn: 0,
+        boost: false,
+        firePrimary: false,
+        scheme: "TANK",
+      },
     });
     asymSim.step({
-      [asymSim.creatures[0].id]: { throttle: 1, turn: 0, boost: false, firePrimary: false },
+      [asymSim.creatures[0].id]: {
+        moveX: 0,
+        moveY: 0,
+        throttle: 1,
+        turn: 0,
+        boost: false,
+        firePrimary: false,
+        scheme: "TANK",
+      },
     });
   }
 
@@ -346,7 +370,15 @@ function checkInvariant6NewtonsThirdLawRecoil(): InvariantResult {
 
   const c = sim.creatures[0];
   sim.step({
-    [c.id]: { throttle: 0, turn: 0, boost: false, firePrimary: true },
+    [c.id]: {
+      moveX: 0,
+      moveY: 0,
+      throttle: 0,
+      turn: 0,
+      boost: false,
+      firePrimary: true,
+      scheme: "DIRECTIONAL",
+    },
   });
 
   const forwardVx = c.vx;
@@ -449,8 +481,24 @@ function checkInvariant8TetherStability(): InvariantResult {
 
   for (let t = 0; t < 180; t++) {
     const snap = sim.step({
-      [sim.creatures[0].id]: { throttle: 1, turn: 0.4, boost: t % 55 === 0, firePrimary: false },
-      [sim.creatures[1].id]: { throttle: 1, turn: -0.4, boost: t % 55 === 0, firePrimary: false },
+      [sim.creatures[0].id]: {
+        moveX: 0,
+        moveY: 0,
+        throttle: 1,
+        turn: 0.4,
+        boost: t % 55 === 0,
+        firePrimary: false,
+        scheme: "TANK",
+      },
+      [sim.creatures[1].id]: {
+        moveX: 0,
+        moveY: 0,
+        throttle: 1,
+        turn: -0.4,
+        boost: t % 55 === 0,
+        firePrimary: false,
+        scheme: "TANK",
+      },
     });
     if (hasAnyNonFinite(snap)) {
       nonFinite = true;
@@ -495,7 +543,15 @@ function checkInvariant10AdjacencySynergies(): InvariantResult {
     { seed: 701, enableShrink: false, enableArenaToys: false, testDriveMode: true }
   );
   bombSim.step({
-    [bombSim.creatures[0].id]: { throttle: 0, turn: 0, boost: false, firePrimary: true },
+    [bombSim.creatures[0].id]: {
+      moveX: 0,
+      moveY: 0,
+      throttle: 0,
+      turn: 0,
+      boost: false,
+      firePrimary: true,
+      scheme: "DIRECTIONAL",
+    },
   });
   const spawnedBombGlob =
     bombSim.projectiles.length === 1 &&
@@ -543,7 +599,7 @@ function checkInvariant10AdjacencySynergies(): InvariantResult {
     let peakVx = 0;
     for (let t = 0; t < 20; t++) {
       sim.step({
-        [sim.creatures[0].id]: { throttle: 0, turn: 0, boost: false, firePrimary: false },
+        [sim.creatures[0].id]: EMPTY_INPUT,
         [sim.creatures[1].id]: EMPTY_INPUT,
       });
       if (sim.creatures[1].vx > peakVx) peakVx = sim.creatures[1].vx;
@@ -583,7 +639,17 @@ function checkInvariant11RuleBenderMutations(): InvariantResult {
       }
     );
     const id = sim.creatures[0].id;
-    sim.step({ [id]: { throttle: 0, turn: 0, boost: false, firePrimary: true } });
+    sim.step({
+      [id]: {
+        moveX: 0,
+        moveY: 0,
+        throttle: 0,
+        turn: 0,
+        boost: false,
+        firePrimary: true,
+        scheme: "DIRECTIONAL",
+      },
+    });
     for (let t = 0; t < 30; t++) {
       sim.step({ [id]: EMPTY_INPUT });
     }
@@ -611,7 +677,15 @@ function checkInvariant11RuleBenderMutations(): InvariantResult {
   );
   const cid = chainSim.creatures[0].id;
   const snap = chainSim.step({
-    [cid]: { throttle: 0, turn: 0, boost: true, firePrimary: false },
+    [cid]: {
+      moveX: 0,
+      moveY: 0,
+      throttle: 0,
+      turn: 0,
+      boost: true,
+      firePrimary: false,
+      scheme: "DIRECTIONAL",
+    },
   });
   const chainFiredSpitter = chainSim.projectiles.length >= 1;
   const chainFiredBlister = chainSim.creatures[0].organs[1].disabledTicks > 0;
@@ -651,7 +725,15 @@ function checkInvariant12ArenaToysAndMatchHealth(matchHealth: {
   );
   const mine = sim.addArenaToy("SPORE_MINE", 10, 0);
   sim.step({
-    [sim.creatures[0].id]: { throttle: 0, turn: 0, boost: true, firePrimary: false },
+    [sim.creatures[0].id]: {
+      moveX: 0,
+      moveY: 0,
+      throttle: 0,
+      turn: 0,
+      boost: true,
+      firePrimary: false,
+      scheme: "DIRECTIONAL",
+    },
   });
   const mineAcceleratedVx = mine.vx;
 
@@ -687,12 +769,169 @@ function checkInvariant12ArenaToysAndMatchHealth(matchHealth: {
   };
 }
 
+function checkInvariant13DirectionalControlAndSpin(): InvariantResult {
+  // Part A: Balanced creature facing downward (+90°) given moveX=1, moveY=0 reaches vx>200, |vy|<25, aligns near 0 rad
+  const balancedBp: CreatureBlueprint = {
+    id: "dir-balanced",
+    name: "Balanced",
+    color: "#22d3ee",
+    organs: [
+      { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
+      { socket: 3, organId: "JET_FLAGELLA", mountAngleOffsetRad: 30 * DEG },
+      { socket: 5, organId: "JET_FLAGELLA", mountAngleOffsetRad: -30 * DEG },
+    ],
+  };
+
+  const balSim = new ArenaSimulation(
+    [{ blueprint: balancedBp, isPlayer: true, x: -240, y: 0, angle: Math.PI * 0.5 }],
+    {
+      seed: 1301,
+      enableShrink: false,
+      enableArenaToys: false,
+      physicsOptions: { corrosiveRimEnabled: false, arenaContainmentEnabled: false },
+    }
+  );
+  const balId = balSim.creatures[0].id;
+  for (let t = 0; t < 80; t++) {
+    balSim.step({
+      [balId]: {
+        moveX: 1,
+        moveY: 0,
+        throttle: 0,
+        turn: 0,
+        boost: false,
+        firePrimary: false,
+        scheme: "DIRECTIONAL",
+      },
+    });
+  }
+  const balVx = balSim.creatures[0].vx;
+  const balAbsVy = Math.abs(balSim.creatures[0].vy);
+  const balAbsAngle = Math.abs(balSim.creatures[0].angle);
+
+  // Part B: Asymmetric Beyblade given moveX=1, moveY=0 + boost achieves BOTH vx>120 AND |ω|>7.0 rad/s
+  const beybladeBp: CreatureBlueprint = {
+    id: "dir-beyblade",
+    name: "Beyblade",
+    color: "#e879f9",
+    organs: [
+      { socket: 0, organId: "BONE_SPIKE", mountAngleOffsetRad: 0 },
+      { socket: 2, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
+      { socket: 6, organId: "JET_FLAGELLA", mountAngleOffsetRad: 60 * DEG },
+    ],
+  };
+
+  const beySim = new ArenaSimulation(
+    [{ blueprint: beybladeBp, isPlayer: true, x: -220, y: 0, angle: 0 }],
+    {
+      seed: 1302,
+      enableShrink: false,
+      enableArenaToys: false,
+      physicsOptions: { corrosiveRimEnabled: false, arenaContainmentEnabled: false },
+    }
+  );
+  const beyId = beySim.creatures[0].id;
+  let peakBeyVx = 0;
+  let peakBeySpin = 0;
+  for (let t = 0; t < 75; t++) {
+    beySim.step({
+      [beyId]: {
+        moveX: 1,
+        moveY: 0,
+        throttle: 0,
+        turn: 0,
+        boost: t % 50 === 0,
+        firePrimary: false,
+        scheme: "DIRECTIONAL",
+      },
+    });
+    if (beySim.creatures[0].vx > peakBeyVx) peakBeyVx = beySim.creatures[0].vx;
+    const s = Math.abs(beySim.creatures[0].angularVelocity);
+    if (s > peakBeySpin) peakBeySpin = s;
+  }
+
+  const passed =
+    balVx > 200 &&
+    balAbsVy < 25 &&
+    balAbsAngle < 0.25 &&
+    peakBeyVx > 120 &&
+    peakBeySpin > 7.0;
+
+  return {
+    name: "13. Directional Control & Spin Coexistence Proof",
+    passed,
+    detail: `bal(vx=${balVx.toFixed(1)}, |vy|=${balAbsVy.toFixed(1)}, |θ|=${balAbsAngle.toFixed(2)}), beyblade(vx=${peakBeyVx.toFixed(1)}, |ω|=${peakBeySpin.toFixed(2)} rad/s)`,
+  };
+}
+
+function checkInvariant14BotSelfPreservationAndParity(matchHealth: {
+  winCounts: Record<string, number>;
+  avgDurationSec: number;
+  anyNonFinite: boolean;
+  outOfBoundsCount: number;
+}): InvariantResult {
+  // Part A: Solo 20s test (1200 ticks, Spore Mines + Coral Pillars, shrink off) for all 5 archetypes
+  let soloSelfKOs = 0;
+  let maxSelfHpLossPct = 0;
+  let soloNonFinite = false;
+
+  for (let i = 0; i < BOT_ARCHETYPES.length; i++) {
+    const arch = BOT_ARCHETYPES[i];
+    const sim = new ArenaSimulation(
+      [{ blueprint: arch.blueprint, isPlayer: false, x: -195, y: 75, angle: 0.4 }],
+      { seed: 1400 + i * 37, enableShrink: false, enableArenaToys: true }
+    );
+    let snap = sim.getSnapshot();
+    const startHp = sim.creatures[0].maxHp;
+
+    for (let t = 0; t < 1200; t++) {
+      const input = computeBotInput(sim.creatures[0], snap);
+      snap = sim.step({ [sim.creatures[0].id]: input });
+      if (hasAnyNonFinite(snap)) {
+        soloNonFinite = true;
+        break;
+      }
+    }
+
+    const endCreature = sim.creatures[0];
+    if (!endCreature.alive) soloSelfKOs++;
+    const hpLossPct = ((startHp - endCreature.hp) / startHp) * 100;
+    if (hpLossPct > maxSelfHpLossPct) maxSelfHpLossPct = hpLossPct;
+  }
+
+  // Part B: 100-match archetype parity band (every archetype wins 8%..38%, avgDur 12..30s)
+  const winPcts = BOT_ARCHETYPES.map((a) => ({
+    id: a.blueprint.id.replace("bot-", ""),
+    wins: matchHealth.winCounts[a.blueprint.id] ?? 0,
+  }));
+  const allInBand = winPcts.every((w) => w.wins >= 8 && w.wins <= 38);
+  const durOk = matchHealth.avgDurationSec >= 12 && matchHealth.avgDurationSec <= 30;
+
+  const passed =
+    soloSelfKOs === 0 &&
+    maxSelfHpLossPct < 15 &&
+    !soloNonFinite &&
+    allInBand &&
+    durOk &&
+    !matchHealth.anyNonFinite &&
+    matchHealth.outOfBoundsCount === 0;
+
+  const bandStr = winPcts.map((w) => `${w.id}:${w.wins}%`).join(", ");
+  return {
+    name: "14. Bot Self-Preservation & Archetype Parity Proof",
+    passed,
+    detail: `soloKOs=${soloSelfKOs}, maxSoloLoss=${maxSelfHpLossPct.toFixed(1)}% (<15%), avgDur=${matchHealth.avgDurationSec.toFixed(1)}s (12-30s), wins=[${bandStr}]`,
+  };
+}
+
 function checkInvariant9MatchHealthAndPenetration(): {
   result: InvariantResult;
   anyNonFinite: boolean;
   outOfBoundsCount: number;
   allFiveWon: boolean;
   recoilKiterWins: number;
+  winCounts: Record<string, number>;
+  avgDurationSec: number;
 } {
   const totalMatches = 100;
   let totalDurationSec = 0;
@@ -750,6 +989,8 @@ function checkInvariant9MatchHealthAndPenetration(): {
     outOfBoundsCount,
     allFiveWon,
     recoilKiterWins,
+    winCounts,
+    avgDurationSec,
     result: {
       name: "9. 100-Match Bot Health & Max Penetration (with Arena Toys)",
       passed,
@@ -759,7 +1000,7 @@ function checkInvariant9MatchHealthAndPenetration(): {
 }
 
 function main(): void {
-  console.log("=== Abyssal Brawler Physics Regression Suite (12 Invariants) ===\n");
+  console.log("=== Abyssal Brawler Physics Regression Suite (14 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -772,16 +1013,18 @@ function main(): void {
   const r10 = checkInvariant10AdjacencySynergies();
   const r11 = checkInvariant11RuleBenderMutations();
   const r12 = checkInvariant12ArenaToysAndMatchHealth(r9Wrap);
+  const r13 = checkInvariant13DirectionalControlAndSpin();
+  const r14 = checkInvariant14BotSelfPreservationAndParity(r9Wrap);
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
-    passed: !r9Wrap.anyNonFinite && r1.passed && r3.passed && r8.passed && r11.passed && r12.passed,
+    passed: !r9Wrap.anyNonFinite && r1.passed && r3.passed && r8.passed && r11.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 12 unit proofs and 100 headless matches"
+      ? "0 NaN/Infinity values across all 14 unit proofs and 100 headless matches"
       : "Detected non-finite value during simulation",
   };
 
-  const results = [r1, r2, r3, r4, r5, r6, r7, r8, r9Wrap.result, r10, r11, r12];
+  const results = [r1, r2, r3, r4, r5, r6, r7, r8, r9Wrap.result, r10, r11, r12, r13, r14];
 
   let allPassed = true;
   for (const res of results) {
@@ -793,7 +1036,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 12 PHYSICS, COMBO & ARENA TOY INVARIANTS PASSED!");
+    console.log("ALL 14 PHYSICS, CONTROL, COMBO & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

@@ -100,7 +100,7 @@ export const SIM_CONFIG = {
   coreRadius: 30,
   coreMass: 10,
   coreRestitution: 0.55,
-  coreMaxHp: 255,
+  coreMaxHp: 245,
   linearDampingRate: 0.85,   // Snappy glide & pinball carry (was 1.55)
   angularDampingRate: 1.25,  // High-RPM Beyblade spin builds (was 3.1)
   maxSpeed: 740,             // px/s cap (was 560)
@@ -109,6 +109,10 @@ export const SIM_CONFIG = {
   // Smash-style Low-HP Knockback Scaling: 1 + (1 - hp/maxHp) * 1.35
   lowHpKnockbackScale: 1.35,
   megaLaunchImpulseThreshold: 5800,
+
+  // AoE Blast Damage Dampening (keeps 100% knockback, prevents 1-frame burst KOs)
+  aoeBlastDampenWindowTicks: 20, // 0.33s window
+  aoeBlastDampenFactor: 0.35,    // Subsequent AoE blasts deal 35% damage, 100% knockback
 
   // Positional slop correction (Baumgarte-style)
   positionSlop: 0.25,
@@ -119,10 +123,25 @@ export const SIM_CONFIG = {
   maxTetherForce: 3450,
   maxTetherStretch: 440,
 
-  // Core keyboard swim/steer forces (forgiving & responsive even at high spin)
-  coreForwardForce: 2850,
+  // Core keyboard swim/steer forces & Directional 8-way assist
+  coreForwardForce: 2950,
   coreReverseForce: 2250,
   coreSteerTorque: 122000,
+  directionalTractionFullSpeed: 340,   // Full lateral traction below 340 px/s
+  directionalTractionZeroSpeed: 380,   // Zero lateral traction above 380 px/s (preserves knockback!)
+  directionalLateralTractionRate: 4.8, // Crisp turn-in without ice-skating
+  directionalAutoFaceKp: 118000,       // Proportional auto-facing torque
+  directionalAutoFaceKd: 24000,        // Derivative damping to prevent overshoot
+  directionalAutoFaceSpinFadeStart: 2.0, // rad/s where assist starts fading
+  directionalAutoFaceSpinFadeEnd: 4.5,   // rad/s where assist reaches 0 (preserves Beyblade spin!)
+  directionalJetDotThreshold: 0.15,    // Jets fire when aligned with move vector
+  directionalJetLeverThreshold: 0.45,  // Or when mounted tangentially for spin builds
+
+  // Bot AI self-preservation constants
+  botPredictHorizonSec: 0.45,
+  botMineAvoidRadius: 118,
+  botRecoilRimFrac: 0.68,
+  botRecoilOutwardDot: 0.25,
 
   // Arena & shrinking corrosive rim
   arenaRadius: 560,
@@ -148,6 +167,7 @@ export const SIM_CONFIG = {
   duelSpawnDistance: 220,
   ffaSpawnDistance: 275,
   testDriveArenaRadius: 245,
+  testDriveWallRestitution: 0.72,
 
   // Arena Toys (Drifting Spore Mines & Bouncy Coral Pillars)
   sporeMineCount: 3,
@@ -175,19 +195,19 @@ export const SIM_CONFIG = {
   synergySlingshotRange: 145,
   synergySlingshotCooldownTicks: 120, // 2s internal cooldown
   synergySlingshotImpulseMult: 1.25,
-  synergyReactiveCarapaceCooldownTicks: 180, // 3s reactive cooldown
-  synergyReactiveCarapaceImpulse: 7400,
-  synergyReactiveCarapaceDamage: 14,
+  synergyReactiveCarapaceCooldownTicks: 130, // ~2.2s reactive cooldown
+  synergyReactiveCarapaceImpulse: 9600,
+  synergyReactiveCarapaceDamage: 20,
   synergyMeatHookHealPerSec: 10,
   synergyMeatHookBonusShred: 3.5,
   synergyPinballTriggerSpeed: 120,
   synergyPinballSpinImpulse: 2200,
   synergyRipperSpinImpulse: 4200,
   synergyRipperBonusDamage: 5,
-  synergySiegeSpeedMult: 1.32,
-  synergySiegeKnockbackMult: 1.8,
+  synergySiegeSpeedMult: 1.28,
+  synergySiegeKnockbackMult: 1.55,
   synergySiegeRecoilMult: 0.45, // Chitin braces 55% of self-recoil
-  synergySiegeBonusDamage: 7,
+  synergySiegeBonusDamage: 4,
 
   // Rule-Bender Core Mutation tuning constants
   mutationCentrifugeMaxMult: 3.0,
@@ -197,10 +217,10 @@ export const SIM_CONFIG = {
   mutationBouncyCoreRestitution: 1.15,
   mutationBouncySlamImpulse: 2800,
   mutationBouncySpinImpulse: 1800,
-  mutationVampirismSpeedThreshold: 220,
-  mutationVampirismHealFrac: 0.2,
-  mutationVampirismSurgeTicks: 90, // 1.5s thrust surge
-  mutationVampirismThrustMult: 1.38,
+  mutationVampirismSpeedThreshold: 155,
+  mutationVampirismHealFrac: 0.28,
+  mutationVampirismSurgeTicks: 95, // ~1.6s thrust surge
+  mutationVampirismThrustMult: 1.45,
   mutationGravityRadius: 220,
   mutationGravityForceCreatures: 2900,
   mutationGravityForceMines: 4200,
@@ -221,7 +241,7 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     name: "Jet Flagella",
     shortLabel: "Jet",
     role: "Propulsion & Torque",
-    keybindHint: "W / Space",
+    keybindHint: "WASD / Space",
     description:
       "Directional propulsion nozzle with real rotational leverage. Mount off-center or angled to whip into a high-RPM buzzsaw; press Space for a massive burst impulse.",
     accentColor: "#38bdf8",
@@ -247,10 +267,10 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     radius: 12.5,
     restitution: 0.6,
     socketDistance: 39,
-    cooldownTicks: 10,
-    spikeBaseDamage: 7,
-    spikeSpeedScale: 0.068,
-    spikeBonusKnockback: 3100,
+    cooldownTicks: 9,
+    spikeBaseDamage: 9.2,
+    spikeSpeedScale: 0.078,
+    spikeBonusKnockback: 3250,
   },
   BUMPER_SAC: {
     id: "BUMPER_SAC",
@@ -265,17 +285,17 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     radius: 13.5,
     restitution: 1.15,
     socketDistance: 37,
-    cooldownTicks: 96,
+    cooldownTicks: 118,
     bumperBlastRadius: 175,
     bumperBlastImpulse: 9200,
-    bumperBlastDamage: 10,
+    bumperBlastDamage: 8,
   },
   HARPOON_TENDRIL: {
     id: "HARPOON_TENDRIL",
     name: "Harpoon Tendril",
     shortLabel: "Harpoon",
     role: "Tether & Whip",
-    keybindHint: "J / E / Shift",
+    keybindHint: "J / Shift / K",
     description:
       "Launches a barbed bio-tether that latches onto enemies OR Spore Mines for 2.5s. Spin and boost to sling tethered targets straight into the corrosive rim.",
     accentColor: "#2dd4bf",
@@ -296,7 +316,7 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     name: "Recoil Spitter",
     shortLabel: "Spitter",
     role: "Acid & Recoil Thrust",
-    keybindHint: "J / E / Shift",
+    keybindHint: "J / Shift / K",
     description:
       "Fires heavy acid globs with violent Newton's 3rd Law recoil. Mount on rear sockets to rocket-boost forward while shredding pursuers.",
     accentColor: "#a3e635",
@@ -304,10 +324,10 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     radius: 12,
     restitution: 0.5,
     socketDistance: 37,
-    cooldownTicks: 34,
+    cooldownTicks: 39,
     spitterGlobSpeed: 640,
     spitterGlobRadius: 9.5,
-    spitterGlobDamage: 18,
+    spitterGlobDamage: 15,
     spitterGlobKnockback: 3400,
     spitterGlobTicks: 66,
     spitterRecoilImpulse: 4600,
@@ -326,8 +346,8 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     restitution: 0.3,
     socketDistance: 37,
     cooldownTicks: 7,
-    grinderDamagePerHit: 4.8,
-    grinderSnareImpulse: 1250,
+    grinderDamagePerHit: 6.4,
+    grinderSnareImpulse: 1600,
     grinderTickCooldown: 7,
   },
   VOLATILE_BLISTER: {
@@ -335,7 +355,7 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     name: "Volatile Blister",
     shortLabel: "Blister",
     role: "Explosive Ring-Out",
-    keybindHint: "Hard Hit / J / E",
+    keybindHint: "Hard Hit / J / Shift",
     description:
       "Detonates on high-speed impact or manual Fire for massive radial blast launch + AoE damage across the dish. Regrows after 6 seconds.",
     accentColor: "#ef4444",
@@ -348,7 +368,7 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     blisterExplosionRadius: 195,
     blisterExplosionImpulse: 13200,
     blisterSelfRecoilImpulse: 3400,
-    blisterExplosionDamage: 27,
+    blisterExplosionDamage: 20,
     blisterRegrowTicks: 6 * 60,
   },
   CHITIN_PLATE: {
@@ -509,9 +529,9 @@ export const MUTATION_SPECS: Record<MutationId, MutationSpec> = {
     name: "Kinetic Vampirism",
     shortLabel: "Vampirism",
     color: "#fb7185",
-    shortRule: "Heavy hits heal 20% + 1.5s thrust surge",
+    shortRule: "Heavy hits heal 28% + 1.6s thrust surge",
     description:
-      "Heavy impacts (>220 px/s) heal you for 20% of damage dealt and ignite a 1.5-second +38% thrust surge.",
+      "Heavy impacts (>155 px/s) heal you for 28% of damage dealt and ignite a 1.6-second +45% thrust surge.",
   },
   GRAVITY_STOMACH: {
     id: "GRAVITY_STOMACH",

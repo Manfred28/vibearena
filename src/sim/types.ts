@@ -52,11 +52,16 @@ export interface CreatureBlueprint {
   mutations?: MutationId[]; // Up to 2 Rule-Bender Core Mutations
 }
 
+export type ControlScheme = "DIRECTIONAL" | "TANK";
+
 export interface ControlInput {
-  throttle: number;     // -1 (reverse) to +1 (forward)
-  turn: number;         // -1 (left) to +1 (right)
+  moveX: number;        // -1..1 screen-space horizontal intent (DIRECTIONAL mode)
+  moveY: number;        // -1..1 screen-space vertical intent (DIRECTIONAL mode)
+  throttle: number;     // -1 (reverse) to +1 (forward) (TANK mode)
+  turn: number;         // -1 (left) to +1 (right) (Q/E in DIRECTIONAL, A/D in TANK)
   boost: boolean;       // Space: Jet Flagella burst + Bumper blast + Gravity Stomach pull
-  firePrimary: boolean; // J / E / Shift: Harpoon, Recoil Spitter, manual Blister detonate
+  firePrimary: boolean; // J / Shift / K / Z / X (and E in TANK): Harpoon, Spitter, Blister
+  scheme?: ControlScheme; // Defaults to "DIRECTIONAL"
 }
 
 export interface MountedOrganState {
@@ -169,6 +174,7 @@ export interface CreatureEntity {
   chainReactionCooldownTicks: number;
   mitosisCooldownTicks: number;
   vampirismSurgeTicks: number;
+  recentBlastHitTicks: number; // Tracks 20-tick AoE blast dampening window
   hitFlashTicks: number;
   wobblePhase: number;
   wobbleAmp: number;
@@ -272,4 +278,5 @@ export interface PhysicsStepOptions {
   corrosiveRimEnabled?: boolean;
   arenaContainmentEnabled?: boolean;
   knockbackScalingEnabled?: boolean;
+  testDriveContainmentRadius?: number;
 }

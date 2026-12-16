@@ -9,6 +9,7 @@ import { ArenaSimulation } from "../sim/engine.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type {
   ControlInput,
+  ControlScheme,
   CreatureBlueprint,
   GameMode,
   SimSnapshot,
@@ -17,6 +18,8 @@ import { useKeyboardInput } from "./useKeyboardInput.ts";
 
 interface ArenaViewProps {
   mode: GameMode;
+  controlScheme: ControlScheme;
+  onChangeControlScheme: (next: ControlScheme) => void;
   roundIndex: number;
   seed: number;
   playerBlueprint: CreatureBlueprint;
@@ -50,6 +53,8 @@ interface HudState {
 
 export const ArenaView: React.FC<ArenaViewProps> = ({
   mode,
+  controlScheme,
+  onChangeControlScheme,
   roundIndex,
   seed,
   playerBlueprint,
@@ -66,7 +71,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const showCalloutsRef = useRef(true);
   showCalloutsRef.current = showCallouts;
 
-  const { inputRef, activeKeys } = useKeyboardInput(!paused, () => soundEngine.unlock());
+  const { inputRef, activeKeys } = useKeyboardInput(!paused, controlScheme, () =>
+    soundEngine.unlock()
+  );
 
   const playerSynergies = useMemo(
     () => computeActiveSynergies(playerBlueprint.organs),
@@ -401,34 +408,68 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       </div>
 
       {/* Compact Bottom Keybind Strip */}
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-3 bg-[#0b1722]/88 backdrop-blur-sm border border-slate-800/90 rounded-xl px-4 py-2 text-xs pointer-events-none">
-        <div className="flex items-center gap-1.5">
-          <kbd
-            className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
-              activeKeys.up || activeKeys.down
-                ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
-                : "bg-slate-900 border-slate-700 text-slate-300"
-            }`}
-          >
-            W/S
-          </kbd>
-          <span className="text-slate-400 whitespace-nowrap">Swim & Jets</span>
-        </div>
+      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-3 bg-[#0b1722]/90 backdrop-blur-sm border border-slate-800/90 rounded-xl px-4 py-2 text-xs pointer-events-none">
+        {controlScheme === "DIRECTIONAL" ? (
+          <>
+            <div className="flex items-center gap-1.5">
+              <kbd
+                className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
+                  activeKeys.up || activeKeys.down || activeKeys.left || activeKeys.right
+                    ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                    : "bg-slate-900 border-slate-700 text-slate-300"
+                }`}
+              >
+                WASD
+              </kbd>
+              <span className="text-slate-400 whitespace-nowrap">Move & Jets</span>
+            </div>
 
-        <span className="text-slate-700">·</span>
+            <span className="text-slate-700">·</span>
 
-        <div className="flex items-center gap-1.5">
-          <kbd
-            className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
-              activeKeys.left || activeKeys.right
-                ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
-                : "bg-slate-900 border-slate-700 text-slate-300"
-            }`}
-          >
-            A/D
-          </kbd>
-          <span className="text-slate-400 whitespace-nowrap">Steer</span>
-        </div>
+            <div className="flex items-center gap-1.5">
+              <kbd
+                className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
+                  activeKeys.rotLeft || activeKeys.rotRight
+                    ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                    : "bg-slate-900 border-slate-700 text-slate-300"
+                }`}
+              >
+                Q/E
+              </kbd>
+              <span className="text-slate-400 whitespace-nowrap">Rotate</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex items-center gap-1.5">
+              <kbd
+                className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
+                  activeKeys.up || activeKeys.down
+                    ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                    : "bg-slate-900 border-slate-700 text-slate-300"
+                }`}
+              >
+                W/S
+              </kbd>
+              <span className="text-slate-400 whitespace-nowrap">Swim & Jets</span>
+            </div>
+
+            <span className="text-slate-700">·</span>
+
+            <div className="flex items-center gap-1.5">
+              <kbd
+                className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
+                  activeKeys.left || activeKeys.right
+                    ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                    : "bg-slate-900 border-slate-700 text-slate-300"
+                }`}
+              >
+                A/D
+              </kbd>
+              <span className="text-slate-400 whitespace-nowrap">Steer</span>
+            </div>
+          </>
+        )}
 
         <span className="text-slate-700">·</span>
 
@@ -461,7 +502,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 : "bg-slate-900 border-slate-700 text-slate-300"
             }`}
           >
-            J / E / Shift
+            {controlScheme === "DIRECTIONAL" ? "J / Shift / K" : "J / E / Shift"}
           </kbd>
           <span
             className={`whitespace-nowrap ${
@@ -471,6 +512,20 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             Fire Active
           </span>
         </div>
+
+        <span className="text-slate-700">·</span>
+
+        <button
+          onClick={() =>
+            onChangeControlScheme(
+              controlScheme === "DIRECTIONAL" ? "TANK" : "DIRECTIONAL"
+            )
+          }
+          title="Toggle Directional vs Classic Tank steering"
+          className="pointer-events-auto px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-medium text-cyan-200 transition-colors cursor-pointer whitespace-nowrap"
+        >
+          {controlScheme === "DIRECTIONAL" ? "8-Way" : "Tank"}
+        </button>
       </div>
 
       {/* Paused Overlay */}
@@ -547,6 +602,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 >
                   {isGauntletFinalWin
                     ? "Start New Gauntlet"
+                    : roundIndex === 0 || roundIndex === 2
+                    ? `Milestone Dual-Draft & Round ${roundIndex + 2}`
                     : `Draft Organ / Mutation & Round ${roundIndex + 2}`}
                 </button>
               ) : (

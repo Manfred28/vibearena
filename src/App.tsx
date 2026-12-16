@@ -4,11 +4,29 @@ import { ALL_MUTATION_IDS, ALL_ORGAN_IDS, SOCKET_INDICES } from "./config.ts";
 import { soundEngine } from "./audio/soundEngine.ts";
 import { BOT_ARCHETYPES, PLAYER_STARTER_BLUEPRINT } from "./sim/botAI.ts";
 import { SeededPRNG } from "./sim/prng.ts";
-import type { CreatureBlueprint, GameMode, MutationId, OrganId } from "./sim/types.ts";
+import type {
+  ControlScheme,
+  CreatureBlueprint,
+  GameMode,
+  MutationId,
+  OrganId,
+} from "./sim/types.ts";
 import { ArenaView } from "./ui/ArenaView.tsx";
-import { CreatureLab, type DraftOffer } from "./ui/CreatureLab.tsx";
+import { CreatureLab, type DraftBatch, type DraftOffer } from "./ui/CreatureLab.tsx";
 
 type ScreenState = "LAB" | "ARENA";
+
+const CONTROL_SCHEME_KEY = "abyssal_control_scheme";
+
+function loadControlScheme(): ControlScheme {
+  try {
+    const saved = window.localStorage.getItem(CONTROL_SCHEME_KEY);
+    if (saved === "TANK" || saved === "DIRECTIONAL") return saved;
+  } catch {
+    // Ignore storage unavailability
+  }
+  return "DIRECTIONAL";
+}
 
 function cloneBlueprint(bp: CreatureBlueprint): CreatureBlueprint {
   return {
@@ -18,33 +36,80 @@ function cloneBlueprint(bp: CreatureBlueprint): CreatureBlueprint {
   };
 }
 
-/**
- * Generates 2 Modular Organs + 1 Rule-Bender Core Mutation for exciting Gauntlet drafts!
- */
-function generateDraftOffers(
+function generateMixedDraftBatch(
   seed: number,
-  alreadyEquippedMutations: readonly MutationId[]
-): DraftOffer[] {
+  alreadyEquippedMutations: readonly MutationId[],
+  title: string
+): DraftBatch {
   const prng = new SeededPRNG(seed);
-  const pickedOrgans = prng.shuffle(ALL_ORGAN_IDS).slice(0, 2);
   const availableMutations = ALL_MUTATION_IDS.filter(
     (m) => !alreadyEquippedMutations.includes(m)
   );
-  const pickedMut =
-    availableMutations.length > 0
-      ? prng.pick(availableMutations)
-      : prng.pick(ALL_MUTATION_IDS);
 
-  return [
-    { kind: "ORGAN", organId: pickedOrgans[0] },
-    { kind: "ORGAN", organId: pickedOrgans[1] },
-    { kind: "MUTATION", mutationId: pickedMut },
-  ];
+  // If already holding 2 Core Mutations, offer 3 distinct Organs so every draft grows the ring!
+  if (alreadyEquippedMutations.length >= 2 || availableMutations.length === 0) {
+    const pickedOrgans = prng.shuffle(ALL_ORGAN_IDS).slice(0, 3);
+    return {
+      title,
+      subtitle: "3 Modular Organs",
+      offers: pickedOrgans.map((organId) => ({ kind: "ORGAN", organId })),
+    };
+  }
+
+  const pickedOrgans = prng.shuffle(ALL_ORGAN_IDS).slice(0, 2);
+  const pickedMut = prng.pick(availableMutations);
+  return {
+    title,
+    subtitle: "2 Organs · 1 Mutation",
+    offers: [
+      { kind: "ORGAN", organId: pickedOrgans[0] },
+      { kind: "ORGAN", organId: pickedOrgans[1] },
+      { kind: "MUTATION", mutationId: pickedMut },
+    ],
+  };
+}
+
+/**
+ * Dual-Pick Milestone (After Rounds 1 & 3):
+ * Player picks 1 Organ AND 1 Core Mutation sequentially so choosing a Mutation never stalls organ growth!
+ */
+function generateMilestoneDualBatches(
+  seed: number,
+  alreadyEquippedMutations: readonly MutationId[],
+  nextRoundNum: number
+): DraftBatch[] {
+  const prng = new SeededPRNG(seed);
+  const pickedOrgans = prng.shuffle(ALL_ORGAN_IDS).slice(0, 3);
+  const availableMutations = ALL_MUTATION_IDS.filter(
+    (m) => !alreadyEquippedMutations.includes(m)
+  );
+  const mutationPool =
+    availableMutations.length >= 3 ? availableMutations : ALL_MUTATION_IDS;
+  const pickedMuts = prng.shuffle(mutationPool).slice(0, 3);
+
+  const organBatch: DraftBatch = {
+    title: `Round ${nextRoundNum} Milestone (1/2) — Pick 1 Organ`,
+    subtitle: "Step 1: Grow Ring",
+    offers: pickedOrgans.map((organId) => ({ kind: "ORGAN", organId })),
+  };
+
+  if (alreadyEquippedMutations.length >= 2) {
+    return [organBatch];
+  }
+
+  const mutationBatch: DraftBatch = {
+    title: `Round ${nextRoundNum} Milestone (2/2) — Pick 1 Mutation`,
+    subtitle: "Step 2: Core Rule-Bender",
+    offers: pickedMuts.map((mutationId) => ({ kind: "MUTATION", mutationId })),
+  };
+
+  return [organBatch, mutationBatch];
 }
 
 export function App() {
   const [screen, setScreen] = useState<ScreenState>("LAB");
   const [mode, setMode] = useState<GameMode>("GAUNTLET");
+  const [controlScheme, setControlScheme] = useState<ControlScheme>(loadControlScheme);
   const [roundIndex, setRoundIndex] = useState(0);
   const [matchSeed, setMatchSeed] = useState(4201);
   const [opponentIndex, setOpponentIndex] = useState(0);
@@ -53,10 +118,22 @@ export function App() {
     cloneBlueprint(PLAYER_STARTER_BLUEPRINT)
   );
   const [ownedBench, setOwnedBench] = useState<OrganId[]>([]);
-  const [draftOffers, setDraftOffers] = useState<DraftOffer[] | null>(null);
+  // Gauntlet starts with an immediate Round 1 Starter Draft (Pick 1 of 3) so synergy kicks in from Round 1!
+  const [draftQueue, setDraftQueue] = useState<DraftBatch[]>(() => [
+    generateMixedDraftBatch(4208, [], "Round 1 Starter Draft — Pick 1"),
+  ]);
 
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
   const [volume, setVolume] = useState(() => soundEngine.getVolume());
+
+  const handleChangeControlScheme = useCallback((next: ControlScheme) => {
+    setControlScheme(next);
+    try {
+      window.localStorage.setItem(CONTROL_SCHEME_KEY, next);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
 
   const handleToggleMute = () => {
     soundEngine.unlock();
@@ -85,7 +162,11 @@ export function App() {
       setOpponentIndex(0);
       setBlueprint(cloneBlueprint(PLAYER_STARTER_BLUEPRINT));
       setOwnedBench([]);
-      setDraftOffers(null);
+      setDraftQueue([
+        generateMixedDraftBatch(matchSeed + 23, [], "Round 1 Starter Draft — Pick 1"),
+      ]);
+    } else {
+      setDraftQueue([]);
     }
   };
 
@@ -96,13 +177,19 @@ export function App() {
           (s) => !blueprint.organs.some((o) => o.socket === s)
         );
         if (emptySocket !== undefined) {
-          setBlueprint((prev) => ({
-            ...prev,
-            organs: [
-              ...prev.organs,
-              { socket: emptySocket, organId: offer.organId, mountAngleOffsetRad: 0 },
-            ],
-          }));
+          setBlueprint((prev) => {
+            const openSocket = SOCKET_INDICES.find(
+              (s) => !prev.organs.some((o) => o.socket === s)
+            );
+            if (openSocket === undefined) return prev;
+            return {
+              ...prev,
+              organs: [
+                ...prev.organs,
+                { socket: openSocket, organId: offer.organId, mountAngleOffsetRad: 0 },
+              ],
+            };
+          });
         } else {
           setOwnedBench((prev) => [...prev, offer.organId]);
         }
@@ -114,7 +201,7 @@ export function App() {
           return { ...prev, mutations: next };
         });
       }
-      setDraftOffers(null);
+      setDraftQueue((prev) => prev.slice(1));
     },
     [blueprint.organs]
   );
@@ -134,19 +221,38 @@ export function App() {
     (playerWon: boolean) => {
       if (mode === "GAUNTLET" && playerWon) {
         if (roundIndex >= 4) {
+          const resetSeed = matchSeed + 109;
           setRoundIndex(0);
           setOpponentIndex(0);
           setBlueprint(cloneBlueprint(PLAYER_STARTER_BLUEPRINT));
           setOwnedBench([]);
-          setDraftOffers(null);
+          setDraftQueue([
+            generateMixedDraftBatch(resetSeed, [], "Round 1 Starter Draft — Pick 1"),
+          ]);
           setScreen("LAB");
         } else {
           const nextRound = roundIndex + 1;
           setRoundIndex(nextRound);
           setOpponentIndex(nextRound);
-          setDraftOffers(
-            generateDraftOffers(matchSeed + nextRound * 97, blueprint.mutations ?? [])
-          );
+          const draftSeed = matchSeed + nextRound * 97;
+          // Milestone Dual-Pick after Round 1 (roundIndex 0) and Round 3 (roundIndex 2)
+          if (roundIndex === 0 || roundIndex === 2) {
+            setDraftQueue(
+              generateMilestoneDualBatches(
+                draftSeed,
+                blueprint.mutations ?? [],
+                nextRound + 1
+              )
+            );
+          } else {
+            setDraftQueue([
+              generateMixedDraftBatch(
+                draftSeed,
+                blueprint.mutations ?? [],
+                `Round ${nextRound + 1} Draft — Pick 1`
+              ),
+            ]);
+          }
           setScreen("LAB");
         }
       } else {
@@ -169,38 +275,69 @@ export function App() {
     return [BOT_ARCHETYPES[opponentIndex % BOT_ARCHETYPES.length].blueprint];
   }, [mode, roundIndex, opponentIndex]);
 
+  const activeDraftBatch = draftQueue[0] ?? null;
+
   return (
     <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#071018] text-slate-100">
-      <header className="h-13 shrink-0 px-4 border-b border-slate-800/80 bg-[#09141e]/95 flex items-center justify-between gap-6">
+      <header className="h-13 shrink-0 px-4 border-b border-slate-800/80 bg-[#09141e]/95 flex items-center justify-between gap-4">
         <div className="flex items-center gap-3 shrink-0">
           <span className="font-display text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap">
             Abyssal Brawler
           </span>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[#071018] border border-slate-800/80">
-          {(
-            [
-              { id: "GAUNTLET", label: "5-Round Gauntlet" },
-              { id: "CHAOS_PIT", label: "Chaos Pit (FFA)" },
-              { id: "SANDBOX", label: "Sandbox" },
-            ] as const
-          ).map((item) => {
-            const active = mode === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => handleModeChange(item.id)}
-                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? "bg-slate-800 text-cyan-200"
-                    : "text-slate-400 hover:text-slate-100"
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#071018] border border-slate-800/80">
+            {(
+              [
+                { id: "GAUNTLET", label: "5-Round Gauntlet" },
+                { id: "CHAOS_PIT", label: "Chaos Pit (FFA)" },
+                { id: "SANDBOX", label: "Sandbox" },
+              ] as const
+            ).map((item) => {
+              const active = mode === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => handleModeChange(item.id)}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? "bg-slate-800 text-cyan-200"
+                      : "text-slate-400 hover:text-slate-100"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            className="flex items-center gap-1 p-1 rounded-lg bg-[#071018] border border-slate-800/80"
+            title="Switch between 8-way Directional steering (WASD) and Classic Tank steering"
+          >
+            {(
+              [
+                { id: "DIRECTIONAL", label: "Directional" },
+                { id: "TANK", label: "Tank" },
+              ] as const
+            ).map((item) => {
+              const active = controlScheme === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => handleChangeControlScheme(item.id)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
+                      : "text-slate-400 hover:text-slate-100 border border-transparent"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="flex items-center gap-3 shrink-0">
@@ -251,10 +388,11 @@ export function App() {
       {screen === "LAB" ? (
         <CreatureLab
           mode={mode}
+          controlScheme={controlScheme}
           roundIndex={roundIndex}
           blueprint={blueprint}
           ownedBench={ownedBench}
-          draftOffers={draftOffers}
+          draftBatch={activeDraftBatch}
           opponentIndex={opponentIndex}
           onChangeOpponentIndex={setOpponentIndex}
           onUpdateBlueprint={setBlueprint}
@@ -265,6 +403,8 @@ export function App() {
       ) : (
         <ArenaView
           mode={mode}
+          controlScheme={controlScheme}
+          onChangeControlScheme={handleChangeControlScheme}
           roundIndex={roundIndex}
           seed={matchSeed}
           playerBlueprint={blueprint}
