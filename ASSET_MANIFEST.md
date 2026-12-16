@@ -1,36 +1,73 @@
-# Asset Manifest (Phase 4 Pillar 2 — L2/L3 Procedural Quality Ledger)
+# Asset Manifest — Abyssal Modular Creature Brawler
 
-Every rendered unit silhouette, projectile, hazard zone, tether, Tier II upgrade, faction effect, particle system, inline SVG icon pack, and procedural Web Audio synthesizer cue is tracked here against the **L0–L4 Asset Quality Rubric**.
-All assets operate at **L2 (Cohesive Procedural)** or **L3 (Juicy Procedural Polish)** using zero external binary assets (`.png`, `.mp3`, `.wav`), maintaining full sub-1s combat readability with debug overlays disabled.
+Quality Tier Scale:
+- **L0**: Flat primitive placeholder (solid circle/line)
+- **L1**: Basic geometric silhouette + color coding
+- **L2**: Procedural layered Canvas 2D / Web Audio with secondary motion (membrane wobble, animated flagella, glow gradients, recoil flashes, layered synth envelopes) — **Phase 1 Mandatory Baseline**
+- **L3**: Multi-pass shaders / procedural textures / adaptive dynamic music stems
+- **L4**: Studio bespoke animation & spatial audio mixing
 
-| Asset ID | Category | Current Tier | Target Tier | Visual / Audio Specification & Readability Tell |
-| :--- | :--- | :---: | :---: | :--- |
-| `arena_battleground` | Arena | **L3** | L3 | Deep obsidian-slate (`#0B0E14` / `#121722`) arcane petri-dish arena (`R=600`) with radial depth gradient, subtle tactical grid, concentric distance rings, subtle etched sector compass lines, outer bevel stone lip, and animated crimson-violet Sudden Death closing miasma overlay. |
-| `unit_iron_covenant` | Faction Units (4) | **L3** | L3 | `src/render/unitAssets.ts`: **Iron Bastion** (layered steel pauldrons + gilded boss tower shield), **Daggerblade** (twin swept steel daggers), **Runesmith** (rotating brass astrolabe + radiant diamond), and **Squire Blade** minion. |
-| `unit_flesh_weavers` | Faction Units (4) | **L3** | L3 | `src/render/unitAssets.ts`: **Carapace Juggernaut** (segmented chitin shell, pulsing venom sacs, serrated spiked bone shield), **Stalker Mantis** (hooked bioluminescent scythe claws), **Bile Splicer** (glowing chartreuse hip flasks & bio-focus orb), and **Broodling** mandibled minion. |
-| `unit_barrow_court` | Faction Units (4) | **L3** | L3 | `src/render/unitAssets.ts`: **Bone Warden** (horned skull-helm + runed obsidian gravestone shield), **Wraith Reaver** (tattered spectral cloak + curved violet phantom scythes), **Lich Prelate** (orbiting bone shards + amethyst phylactery), and **Ghoul Shade** minion. |
-| `unit_clockwork_guild` | Faction Units (4) | **L3** | L3 | `src/render/unitAssets.ts`: **Aegis Automaton** (octagonal brass boiler, rotating back-gear, steam vents, copper arc-capacitor shield), **Gyro-Strider** (twin spinning buzz-saw wing blades), **Tesla Coilwright** (dual copper Tesla coils with crackling cyan arc), and **Spark Drone** minion. |
-| `ui_faction_unit_portraits` | Faction Unit Portraits (12) | **L3** | L3 | `src/ui/unitPortraits.tsx`: 12 bespoke multi-tone inline vector portraits uniquely depicting every `(Faction × Chassis)` combination across Match Setup, Workshop tiles, Unit Inspector, Sandbox, Autopsy, and Unit Compendium. |
-| `art_faction_warbands` | Faction Concept Art (4) | **L4** | L4 | Generated dark-fantasy warband illustrations (`src/assets/images/*_warband_*.jpg`) showcased on Match Setup Faction Cards and the interactive Faction Unit Compendium (`src/components/UnitCodexModal.tsx`). |
-| `unit_risen_copy` | Faction (Barrow Court) | **L2** | L2 | Spectral pale-violet outer aura rim (`#c4b5fd`) and subtle ghost shimmer distinguishing harvested Risen Copies from living squadmates. |
-| `fx_periodic_telegraph` | Telegraph | **L3** | L3 | 0.4s (`24`-tick) expanding/tightening radial charge ring colored to the impending rune effect around `PERIODIC_4S` and `PERIODIC_5S` casters prior to detonation. |
-| `proj_arcane_bolt` | Projectile | **L3** | L3 | High-contrast tapered arcane lance core over ground shadow with luminous white tip and faction-colored motion wake. |
-| `fx_shockwave` | Rune Effect | **L3** | L3 | Crisp concentric dual ripple wave with 8 radial impulse spokes paired with pooled radial dust/spark burst and knockback recoil on struck targets. |
-| `fx_shockwave_t2` | Tier II Twist (Aftershock) | **L3** | L3 | Contracting dashed telegraph ring over 1.0s followed by a heavier golden double-ring detonation with 12 radial spokes and amplified spark scatter. |
-| `fx_miasma_pool` | Rune Effect | **L3** | L3 | Translucent faction-tinted toxic zone with rotating dashed perimeter, periodic pulse telegraph ring, pooled rising toxic bubbles, and smooth 45-tick fade-out on expiry. |
-| `fx_miasma_pool_t2` | Tier II Twist (Creeping Blight) | **L3** | L3 | Drifting blight zone with dense toxic core, counter-rotating lime inner ring, and continuous rising blight bubbles. |
-| `fx_siphon_tether` | Rune Effect | **L3** | L3 | Curved elastic energy beam linking caster and victim with animated flowing energy beads traveling toward the caster, pulsing midpoint diamond, and pooled emerald healing motes. |
-| `fx_siphon_tether_t2` | Tier II Twist (Twin Conduit) | **L3** | L3 | Dual simultaneous curved cyan-cored beams forking from caster to up to 2 enemies with flowing energy beads and ice-blue midpoint diamonds. |
-| `fx_ward_pulse` | Rune Effect | **L3** | L3 | Expanding ward wave ring at cast plus rotating shimmering hexagonal ward halo and cyan shield bar above HP. |
-| `fx_ward_pulse_t2` | Tier II Twist (Aegis Surge) | **L3** | L3 | Shimmering hexagonal cyan inner barrier paired with golden reflective outer halo and gold shield bar signaling speed + melee reflect state. |
-| `fx_spawn_minions_t2` | Tier II Twist (Volatile Brood) | **L2** | L2 | Spawned swarmlings carry a glowing amber inner core and gold edge rim signaling impending death-explosion Shockwave. |
-| `fx_acid_bile` | Faction (Flesh-Weavers) | **L3** | L3 | Acid-lime corrosive glob projectile with bubbling trail, acid splash ring, pooled flying acid droplets, and dashed lime armor-break ring around corroded enemies. |
-| `fx_soul_shackle` | Faction (Barrow Court) | **L3** | L3 | Violet spectral cast chain with pulsing links + rotating dashed purple shackle ring orbiting cursed targets until expiry or skeleton resurrection. |
-| `fx_arc_tesla` | Faction (Clockwork Guild) | **L3** | L3 | Jagged multi-segment electric cyan-white lightning arc jumping across up to 3–4 targets with bright impact spark nodes and pooled electrical discharge sparks. |
-| `fx_overclock_aura` | Faction (Clockwork Guild) | **L2** | L2 | Animated dashed warm-amber radial burst ring encircling units during their 1.0s +30% speed & attack-speed Overclock window. |
-| `fx_particle_pool` | Particle System | **L3** | L3 | 400-particle object-pooled system (`src/render/particles.ts`) with isolated visual-only PRNG handling unit death scatter (18 / 7 particles), shield block sparks, melee impact sparks, Skirmisher trails, Acid splashes, Miasma bubbles, and Siphon healing motes. |
-| `fx_combat_callouts` | Combat Telemetry VFX | **L2** | L2 | Toggleable 36-slot pooled floating tactical callouts (`BLOCK`, `SHACKLED`, `STUN`, and rune trigger labels) rising and fading cleanly above action points. |
-| `ui_unit_bars` | Unit State | **L2** | L2 | High-contrast compact overhead HP bar (shown when damaged or shielded) paired with cyan/gold flat shield gauge directly above HP. |
-| `ui_svg_icon_pack` | UI Vector Icons | **L3** | L3 | Custom inline `<svg>` icon system (`src/ui/icons.tsx`) providing distinct crisp emblems for all 3 chassis, 5 triggers, 5 base effects, 3 faction effects, 4 target directives, 4 faction crests, and the glowing Essence orb. |
-| `sfx_procedural_engine` | Web Audio SFX | **L3** | L3 | Zero-dependency stateless procedural synthesizer (`src/audio/soundEngine.ts`) driven by `SimSnapshot` diffs & UI actions: crisp melee clicks, metallic shield clangs, arcane laser whooshes, Shockwave sub-bass sweeps, Ward harmonic chimes, Siphon resonant hums, Acid fizz, Soul Shackle resonance, Arc Tesla crackle, unit death pops, UI hover/socket/spend/upgrade cues, and Victory/Defeat chords, protected by a `DynamicsCompressorNode` and 3-voices-per-cue-per-frame throttling. |
-| `debug_overlay` | Debug Tool | **L2** | L2 | Off-by-default toggleable targeting vectors, entity IDs, and collision radius wireframes for verifying readability with debug disabled. |
+---
+
+## 1. Creature Core & Modular Organs (Visuals)
+
+| Asset ID | Category | Implementation File | Tier | Procedural Details |
+| :--- | :--- | :--- | :---: | :--- |
+| `CREATURE_CORE` | Organism Core | `src/render/canvasRenderer.ts` | **L2** | Soft-body harmonic wobbling outer membrane, translucent cytoplasm radial gradient, pulsing nucleus, directional twin eyes, impact flash overlay |
+| `JET_FLAGELLA` | Organ Visual | `src/render/canvasRenderer.ts` | **L2** | Articulated propulsion bell + dual sine-wave animated waving flagella ribbons that accelerate and flare cyan during thrust/burst |
+| `BONE_SPIKE` | Organ Visual | `src/render/canvasRenderer.ts` | **L2** | Tapered calcified ivory lance with serrated side barbs, dark socket collar, specular ridge highlight, kinetic charge flash |
+| `BUMPER_SAC` | Organ Visual | `src/render/canvasRenderer.ts` | **L2** | Pressurized amber elastic bulb with internal bioluminescent pressure rings, squash-on-bounce pulse, shockwave blast ring |
+| `HARPOON_TENDRIL` | Organ Visual | `src/render/canvasRenderer.ts` | **L2** | Coiled bio-winch pod with barbed teal spearhead; renders glowing tension sine-beam tether between socket and latched target |
+| `RECOIL_SPITTER` | Organ Visual | `src/render/canvasRenderer.ts` | **L2** | Bulbous acid-gland barrel with glowing lime throat sac, recoil compression flash, dripping nozzle rim |
+| `GRINDER_MAW` | Organ Visual | `src/render/canvasRenderer.ts` | **L2** | Counter-oscillating crimson pincer mandibles with serrated inner teeth and rapid chomp cycle on contact |
+| `VOLATILE_BLISTER` | Organ Visual | `src/render/canvasRenderer.ts` | **L2** | Throbbing crimson plasma sac with unstable warning veins; visibly shrinks into regenerating translucent bud during 6s regrow timer |
+| `CHITIN_PLATE` | Organ Visual | `src/render/canvasRenderer.ts` | **L2** | Layered armored crescent plates with metallic slate-blue bevels, rivet ridges, and directional deflect spark |
+
+---
+
+## 2. Arena, Projectiles & Effects (Visuals)
+
+| Asset ID | Category | Implementation File | Tier | Procedural Details |
+| :--- | :--- | :--- | :---: | :--- |
+| `ABYSSAL_STAGE` | Arena Backdrop | `src/render/canvasRenderer.ts` | **L2** | Deep slate-teal `#071018` abyssal basin, rotating concentric caustic depth rings, subtle benthic current motes, directional compass ticks |
+| `CORROSIVE_RIM` | Arena Hazard | `src/render/canvasRenderer.ts` | **L2** | Pulsing crimson-acid outer zone with animated boiling hazard boundary ring, inward warning glow, and shrink progress ring |
+| `ACID_GLOB` | Projectile | `src/render/canvasRenderer.ts` | **L2** | Velocity-stretched luminescent lime droplet with bright core and trailing bubble wake |
+| `HARPOON_DART` | Projectile | `src/render/canvasRenderer.ts` | **L2** | Barbed teal lance with trailing tether line back to the firing creature socket |
+| `TETHER_BEAM` | Constraint FX | `src/render/canvasRenderer.ts` | **L2** | Tension-colored elastic filament that shifts from teal to hot amber under high stretch with subtle harmonic vibration |
+| `LAB_VECTOR_PREVIEW` | Lab Overlay | `src/ui/CreatureLab.tsx` | **L2** | Live SVG thrust/recoil arrows, angular spin direction arc, and real-time mass/inertia breakdown |
+
+---
+
+## 3. Object-Pooled Particle System (`src/render/particles.ts`, Max 400)
+
+| Particle Type | Trigger | Tier | Visual Behavior |
+| :--- | :--- | :---: | :--- |
+| `THRUST_PLUME` | Jet Flagella active / Space burst | **L2** | Cyan bioluminescent stream bubbles with velocity inheritance and smooth alpha/radius decay |
+| `SPIKE_SPARK` | Bone Spike puncture impact | **L2** | High-velocity directional white/gold shard streaks aligned with impact normal |
+| `BUMPER_RING` | Bumper Sac bounce / blast | **L2** | Expanding concentric amber shockwave ring + radial bounce droplets |
+| `ACID_SPLASH` | Acid glob fire / hit | **L2** | Glowing lime droplets with viscous drag and pop-out fade |
+| `GRINDER_SHRED` | Grinder Maw contact ticks | **L2** | Rapid crimson tissue/chitin sparks sprayed tangentially |
+| `BLISTER_BLAST` | Volatile Blister detonation | **L2** | Dual expanding blast ring + radial plasma embers + dark smoke puffs |
+| `CHITIN_DEFLECT` | Chitin Plate damage block | **L2** | Cool silver-slate metallic glancing sparks |
+| `CORROSIVE_SIZZLE` | Creature outside safeRadius | **L2** | Rising crimson-magenta acid bubbles around creature perimeter |
+
+---
+
+## 4. Procedural Web Audio Synth (`src/audio/soundEngine.ts`)
+
+| SFX Cue | Trigger Event | Tier | Synthesis Architecture |
+| :--- | :--- | :---: | :--- |
+| `COLLISION_THUD` | Heavy body impact | **L2** | Pitch-swept sine sub-thud (130 Hz -> 42 Hz) + low-passed wet membrane noise burst scaled by intensity |
+| `SPIKE_HIT` | Bone Spike puncture | **L2** | Metallic triangle/sawtooth harmonic clang + crisp high-pass transient snap |
+| `BUMPER_BOING` | Bumper Sac elastic bounce | **L2** | Rubberized FM pitch-bend boing (180 Hz -> 420 Hz -> 260 Hz) with resonant bandpass |
+| `BUMPER_BLAST` | Spacebar repulse blast | **L2** | Deep radial air-cannon thump + sweeping resonant chime |
+| `JET_BURST` | Jet Flagella Space burst | **L2** | Bandpass-filtered white noise whoosh with rising-then-falling filter cutoff |
+| `SPITTER_FIRE` | Recoil Spitter launch | **L2** | Wet pressurized gloop pop (340 Hz -> 140 Hz) + short fizzy tail |
+| `ACID_HIT` | Acid glob impact | **L2** | High-passed crackle noise burst + dissonant sizzle sweep |
+| `HARPOON_FIRE` | Harpoon launch | **L2** | Taut mechanical snap + high-speed zip pitch ramp |
+| `HARPOON_LATCH` | Tether latch | **L2** | Metallic barb lock clink + low tension hum pulse |
+| `GRINDER_SHRED` | Grinder Maw shred tick | **L2** | Sawtooth buzz modulated by fast LFO + gritty noise grit |
+| `BLISTER_EXPLODE` | Volatile Blister detonation | **L2** | Sub-bass 95 Hz -> 26 Hz drop + wide low-pass roar noise + high crackle |
+| `CHITIN_BLOCK` | Chitin Plate armor deflect | **L2** | Hollow calcified shell knock (high-Q resonant woody/chitin filter ping) |
+| `CORROSIVE_TICK` | Acid rim burn | **L2** | Subtle bubbling sizzle bandpass noise bursts |
+| `CREATURE_KO` | Creature eliminated | **L2** | Deep abyssal implosion chord + descending resonant pressure wash |

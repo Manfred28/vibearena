@@ -1,381 +1,172 @@
-export type ChassisId = 'VANGUARD' | 'SKIRMISHER' | 'ARCANIST';
+export type OrganId =
+  | "JET_FLAGELLA"     // Continuous/burst directional thrust + real torque when off-center
+  | "BONE_SPIKE"       // Velocity-scaled puncture damage + knockback on tip contact
+  | "BUMPER_SAC"       // High-elasticity bounce pad + Spacebar radial repulse blast
+  | "HARPOON_TENDRIL"  // Active elastic tether to reel or whip enemies
+  | "RECOIL_SPITTER"   // Fires heavy acid globs + real Newton's 3rd law recoil
+  | "GRINDER_MAW"      // Continuous grinding contact damage + brief snare/grip
+  | "VOLATILE_BLISTER" // Explodes with massive knockback on hard hit or manual trigger (6s regrow)
+  | "CHITIN_PLATE";    // Heavy directional armor (+mass/inertia, 75% dmg reduction on arc)
 
-export type FactionId = 'NEUTRAL' | 'FLESH_WEAVERS' | 'BARROW_COURT' | 'CLOCKWORK_GUILD';
+export type SocketIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7; // 8 radial sockets (0 = Front, clockwise)
 
-export type BotPersona = 'SPECIALIST' | 'TEMPO' | 'REACTIVE' | 'RANDOM';
-
-export type TriggerId =
-  | 'ON_ENGAGE'      // 1x: fires once when first closing within engagement range of an enemy
-  | 'ON_FIRST_HIT'   // 1x: fires once the first time unit deals or takes damage
-  | 'ON_LOW_HP'      // 1x: fires once when dropping below 40% max HP
-  | 'ON_DEATH'       // 1x: fires once when HP reaches 0
-  | 'ON_EVERY_5S';   // Repeatable: fires every 300 ticks while alive (210 for Clockwork Guild)
-
-export type BaseEffectId =
-  | 'SPAWN_MINIONS'  // Summons fragile swarmlings (hard-capped at generation 2)
-  | 'SHOCKWAVE'      // Radial knockback impulse + light AoE damage
-  | 'MIASMA_POOL'    // Lingering ground hazard pulsing enemy damage every 15 ticks
-  | 'SIPHON_TETHER'  // Elastic tether to nearest enemy (3s), slowing & draining HP
-  | 'WARD_PULSE';    // Grants nearby allies a temporary flat damage-absorption shield
-
-export type FactionEffectId =
-  | 'ACID_BILE'      // Flesh-Weavers: corrosive glob stripping shields & applying armor break
-  | 'SOUL_SHACKLE'   // Barrow Court: curses enemy; dying while shackled raises a skeleton swarmling
-  | 'ARC_TESLA';     // Clockwork Guild: chain lightning across 3 enemies interrupting attacks
-
-export type EffectId = BaseEffectId | FactionEffectId;
-
-export type TargetDirective =
-  | 'NEAREST'
-  | 'HIGHEST_MASS'
-  | 'LOWEST_HP'
-  | 'BACKLINE';      // Ignores enemy frontliners until crossing enemy midline
-
-export type FormationRow = 'FRONT' | 'MID' | 'BACK';
-export type FormationCol = 'LEFT' | 'CENTER' | 'RIGHT';
-
-export type RuneTier = 1 | 2;
-
-export interface RuneSocket {
-  trigger: TriggerId;
-  effect: EffectId;
-  tier?: RuneTier; // defaults to 1
+export interface OrganMount {
+  socket: SocketIndex;
+  organId: OrganId;
+  mountAngleOffsetRad: number; // Allowed steps: -60°, -30°, 0°, +30°, +60°, or 180° (flipped)
 }
 
-export interface SquadSlot {
-  slotId: string;
-  row: FormationRow;
-  col: FormationCol;
-  chassis: ChassisId;
-  rune: RuneSocket | null;
-  secondaryRune?: RuneSocket | null; // Flesh-Weavers Splice 2nd socket
-  spliced?: boolean;
-  bolsterLevel?: number; // Number of Bolster Slot upgrades on this slot
-  isRisen?: boolean; // Barrow Court Harvested Risen Copy
-  risenSourceWarbandId?: string;
-  directive: TargetDirective;
-}
-
-export interface WarbandBlueprint {
+export interface CreatureBlueprint {
   id: string;
   name: string;
-  color: string;
-  faction?: FactionId; // defaults to NEUTRAL
-  slots: SquadSlot[];
+  color: string;        // Bioluminescent accent hue
+  organs: OrganMount[]; // 1 to 8 mounted organs
 }
 
-export interface ActiveTether {
-  targetId: number;
-  ticksRemaining: number;
-  drainPerTick: number;
-  slowFactor: number;
-  convertOverhealToShield: boolean;
+export interface ControlInput {
+  throttle: number;     // -1 (reverse) to +1 (forward)
+  turn: number;         // -1 (left) to +1 (right)
+  boost: boolean;       // Space: Jet Flagella burst + Bumper blast
+  firePrimary: boolean; // J / E / Shift: Harpoon, Recoil Spitter, manual Blister detonate
 }
 
-export interface UnitEntity {
+export interface MountedOrganState {
+  mount: OrganMount;
+  localX: number;       // Precomputed offset from creature core center
+  localY: number;
+  worldX: number;
+  worldY: number;
+  worldAngle: number;
+  radius: number;
+  mass: number;
+  restitution: number;
+  cooldownTicks: number;
+  disabledTicks: number; // Used for Volatile Blister regrow timer
+  flashTicks: number;
+}
+
+export interface ContactPartRef {
+  kind: "CORE" | "ORGAN";
+  organIndex: number | null;
+  organId: OrganId | null;
+}
+
+export interface ContactEvent {
+  bodyAId: number;
+  partA: ContactPartRef;
+  bodyBId: number;
+  partB: ContactPartRef;
+  worldX: number;
+  worldY: number;
+  normalX: number;      // Unit normal pointing A -> B
+  normalY: number;
+  closingSpeed: number; // Relative speed along contact normal at contact point
+  impulseMagnitude: number;
+}
+
+export interface CreatureEntity {
   id: number;
-  warbandId: string;
-  faction: FactionId;
-  slotId: string;
-  row: FormationRow;
-  chassis: ChassisId;
-  rune: RuneSocket | null; // primary rune (mirrors runes[0] ?? null)
-  runes: RuneSocket[];     // 0, 1, or 2 (Flesh-Weavers Splice) independent sockets
-  directive: TargetDirective;
-  isMinion: boolean;
-  isRisen: boolean;
-  generation: number; // 0 = base unit; max 2 for spawned minions
-  parentId: number | null;
+  blueprintId: string;
+  name: string;
+  color: string;
+  isPlayer: boolean;
   x: number;
   y: number;
   vx: number;
   vy: number;
   angle: number;
-  radius: number;
-  mass: number;
+  angularVelocity: number;
+  forceX: number;       // Substep force accumulator (managed by physics.ts)
+  forceY: number;
+  torque: number;
+  coreRadius: number;
+  totalMass: number;
+  invMass: number;
+  momentOfInertia: number;
+  invInertia: number;
   hp: number;
   maxHp: number;
-  shieldHp: number;
-  shieldTicksRemaining: number;
-  shieldAegisTier2: boolean; // WARD_PULSE II speed + melee reflect flag
-  attackCooldown: number;
-  runeCooldown: number;       // mirrors runeCooldowns[0] ?? 0
-  runeCooldowns: number[];    // per-socket repeatable cooldowns
-  oneShotFired: boolean;      // mirrors runeOneShotFired[0] ?? false
-  runeOneShotFired: boolean[];// per-socket one-shot flags
-  tetherTargetId: number | null; // mirrors tethers[0]?.targetId ?? null
-  tetherTicksRemaining: number;  // mirrors tethers[0]?.ticksRemaining ?? 0
-  tetherDrainPerTick: number;
-  tetherSlowFactor: number;
-  tethers: ActiveTether[];       // supports Tier II Twin Conduit (up to 2)
-  swiftStepTicks: number;
-  overclockTicks: number;        // Clockwork Guild +30% speed & attack speed
-  armorBreakTicks: number;       // Flesh-Weavers Acid Bile +20% damage taken
-  soulShackleTicks: number;      // Barrow Court Soul Shackle curse timer
-  soulShackleCasterWarbandId: string | null;
-  soulShackleTier2: boolean;
-  teslaSlowTicks: number;        // Clockwork Arc Tesla II brief slow
-  volatileExplosionPotency: number; // SPAWN_MINIONS II Volatile Brood death shockwave
-  lastTargetId: number | null;
-  lungeTicks: number;
-  recoilTicks: number;
-  recoilAngle: number;
-  shieldBlockFlashTicks: number;
+  organs: MountedOrganState[];
   hitFlashTicks: number;
+  wobblePhase: number;
+  wobbleAmp: number;
+  alive: boolean;
+  inCorrosiveRim: boolean;
+  lastThrottle: number;
+  lastBoost: boolean;
+}
+
+export interface TetherConstraint {
+  id: number;
+  sourceCreatureId: number;
+  sourceSocket: SocketIndex;
+  targetCreatureId: number;
+  restLength: number;
+  stiffness: number;
+  damping: number;
+  ticksRemaining: number;
 }
 
 export interface ProjectileEntity {
   id: number;
-  warbandId: string;
-  sourceUnitId: number;
-  sourceSlotId: string;
-  kind: 'ARCANE_BOLT' | 'ACID_BILE';
+  ownerCreatureId: number;
+  kind: "ACID_GLOB" | "HARPOON";
+  sourceSocket?: SocketIndex;
   x: number;
   y: number;
   vx: number;
   vy: number;
   radius: number;
   damage: number;
-  ticksRemaining: number;
-  ignoreTowerShield?: boolean;
-  shieldDamageMult?: number;
-  armorBreakTicks?: number;
-  splashRadius?: number;
-}
-
-export interface HazardZone {
-  id: number;
-  warbandId: string; // Friendly units are immune
-  sourceSlotId: string;
-  x: number;
-  y: number;
-  radius: number;
-  damagePerPulse: number;
-  ticksRemaining: number;
-  maxTicks: number;
-  pulseCountdown: number;
-  isTier2: boolean; // Creeping Blight drifts toward enemies & halves shield gains
-}
-
-export interface DelayedEffect {
-  id: number;
-  kind: 'SHOCKWAVE_AFTERSHOCK';
-  warbandId: string;
-  casterId: number;
-  sourceSlotId: string;
-  x: number;
-  y: number;
-  radius: number;
-  damage: number;
-  impulse: number;
+  knockback: number;
   ticksRemaining: number;
 }
 
-export type VisualEventKind =
-  | 'SHOCKWAVE'
-  | 'SHOCKWAVE_AFTERSHOCK'
-  | 'WARD_PULSE'
-  | 'SPAWN_MINIONS'
-  | 'SIPHON_BURST'
-  | 'SHIELD_BLOCK'
-  | 'MELEE_SLASH'
-  | 'ACID_SPLASH'
-  | 'SOUL_SHACKLE'
-  | 'ARC_TESLA';
+export type SimEventCueKind =
+  | "COLLISION_THUD"
+  | "SPIKE_HIT"
+  | "BUMPER_BOING"
+  | "BUMPER_BLAST"
+  | "JET_BURST"
+  | "SPITTER_FIRE"
+  | "ACID_HIT"
+  | "HARPOON_FIRE"
+  | "HARPOON_LATCH"
+  | "GRINDER_SHRED"
+  | "BLISTER_EXPLODE"
+  | "CHITIN_BLOCK"
+  | "CORROSIVE_TICK"
+  | "CREATURE_KO";
 
-export interface VisualEvent {
-  id: number;
-  kind: VisualEventKind;
-  warbandId: string;
-  x: number;
-  y: number;
-  tx?: number;
-  ty?: number;
-  points?: Array<{ x: number; y: number }>; // For multi-jump Arc Tesla chains
-  radius: number;
-  angle?: number;
-  ticksRemaining: number;
-  maxTicks: number;
-}
-
-export type CombatCueKind =
-  | 'MELEE_HIT'
-  | 'SHIELD_BLOCK'
-  | 'PROJECTILE_LAUNCH'
-  | 'UNIT_DEATH'
-  | 'RUNE_FIRE'
-  | 'TESLA_STUN'
-  | 'SOUL_SHACKLE';
-
-export interface CombatCue {
+export interface SimEventCue {
   id: number;
   tick: number;
-  kind: CombatCueKind;
-  warbandId: string;
+  kind: SimEventCueKind;
   x: number;
   y: number;
-  vx?: number;
-  vy?: number;
-  angle?: number;
+  intensity: number; // 0..1+
   radius?: number;
-  effect?: EffectId;
-  projectileKind?: 'ARCANE_BOLT' | 'ACID_BILE';
-  tier?: RuneTier;
-  isMinion?: boolean;
-}
-
-export interface WarbandMeta {
-  id: string;
-  name: string;
-  color: string;
-  faction: FactionId;
-}
-
-export interface GraveyardEntry {
-  entryId: string;
-  originalWarbandId: string;
-  originalWarbandName: string;
-  chassis: ChassisId;
-  rune: RuneSocket | null; // Always stored as Tier I
-  diedAtTick: number;
-}
-
-export interface SlotAutopsy {
-  slotId: string;
-  chassis: ChassisId;
-  runes: RuneSocket[];
-  isRisen: boolean;
-  bolsterLevel: number;
-  damageDealt: number;
-  damageTaken: number;
-  damageMitigated: number;
-  survivalSeconds: number;
-  runeActivations: number;
-  kills: number;
-}
-
-export interface NemesisSummary {
-  warbandId: string;
-  warbandName: string;
-  damageDealtToYou: number;
-  topSlotId: string | null;
-  topSlotChassis: ChassisId | null;
-  topSlotRune: RuneSocket | null;
-  topSlotDamage: number;
-}
-
-export interface WarbandAutopsy {
-  warbandId: string;
-  warbandName: string;
-  faction: FactionId;
-  placement: number; // 1 = winner, 2 = 2nd, ...
-  eliminatedAtTick: number | null;
-  survivingHpPct: number;
-  totalDamageDealt: number;
-  totalDamageMitigated: number;
-  totalKills: number;
-  totalRuneActivations: number;
-  nemesis: NemesisSummary | null;
-  slots: SlotAutopsy[];
-}
-
-export interface RoundAutopsy {
-  roundNumber: number;
-  seed: number;
-  durationTicks: number;
-  winnerWarbandId: string | null;
-  placements: string[]; // warbandIds ordered 1st -> last
-  warbands: Record<string, WarbandAutopsy>;
-  graveyard: GraveyardEntry[];
-}
-
-export interface DraftCard {
-  cardId: string;
-  rune: RuneSocket;
-  isFactionExclusive?: boolean;
-}
-
-export interface MatchParticipant {
-  id: string;
-  name: string;
-  color: string;
-  faction: FactionId;
-  isBot: boolean;
-  botPersona?: BotPersona;
-  blueprint: WarbandBlueprint;
-  essence: number;
-  points: number;
-  expansionsUsed: number;
-  harvestsUsedThisRound: number;
-  cumulativeHpPct: number;
-  cumulativeKills: number;
-  placementHistory: number[];
-}
-
-export type MatchPhase = 'SETUP' | 'WORKSHOP' | 'BATTLE' | 'AUTOPSY' | 'MATCH_OVER';
-
-export interface MatchState {
-  matchSeed: number;
-  round: number; // 1..6
-  totalRounds: number;
-  phase: MatchPhase;
-  spectateAllBots: boolean;
-  participants: MatchParticipant[];
-  mirroredDraft: DraftCard[];
-  publicGraveyard: GraveyardEntry[];
-  roundHistory: RoundAutopsy[];
-  lastAutopsy: RoundAutopsy | null;
+  color?: string;
 }
 
 export interface SimSnapshot {
   tick: number;
   seed: number;
   arenaRadius: number;
-  safeZoneRadius: number;
-  warbands: WarbandMeta[];
-  units: UnitEntity[];
+  safeRadius: number;
+  creatures: CreatureEntity[];
   projectiles: ProjectileEntity[];
-  hazards: HazardZone[];
-  delayedEffects: DelayedEffect[];
-  visualEvents: VisualEvent[];
-  combatCues: CombatCue[];
-  aliveByWarband: Record<string, number>;
-  winnerWarbandId: string | null;
-  peakUnitCount: number;
+  tethers: TetherConstraint[];
+  winnerId: string | null;
+  hitStopTicks: number;
+  cues: SimEventCue[];
+  maxPenetrationSeen: number;
 }
 
-export const ALL_CHASSIS: readonly ChassisId[] = ['VANGUARD', 'SKIRMISHER', 'ARCANIST'];
-export const ALL_FACTIONS: readonly FactionId[] = [
-  'FLESH_WEAVERS',
-  'BARROW_COURT',
-  'CLOCKWORK_GUILD',
-  'NEUTRAL',
-];
-export const ALL_TRIGGERS: readonly TriggerId[] = [
-  'ON_ENGAGE',
-  'ON_FIRST_HIT',
-  'ON_LOW_HP',
-  'ON_DEATH',
-  'ON_EVERY_5S',
-];
-export const BASE_EFFECTS: readonly BaseEffectId[] = [
-  'SPAWN_MINIONS',
-  'SHOCKWAVE',
-  'MIASMA_POOL',
-  'SIPHON_TETHER',
-  'WARD_PULSE',
-];
-export const FACTION_EFFECTS: readonly FactionEffectId[] = [
-  'ACID_BILE',
-  'SOUL_SHACKLE',
-  'ARC_TESLA',
-];
-export const ALL_EFFECTS: readonly EffectId[] = [...BASE_EFFECTS, ...FACTION_EFFECTS];
-export const ALL_DIRECTIVES: readonly TargetDirective[] = [
-  'NEAREST',
-  'HIGHEST_MASS',
-  'LOWEST_HP',
-  'BACKLINE',
-];
-export const ALL_ROWS: readonly FormationRow[] = ['FRONT', 'MID', 'BACK'];
-export const ALL_COLS: readonly FormationCol[] = ['LEFT', 'CENTER', 'RIGHT'];
+export type GameMode = "GAUNTLET" | "CHAOS_PIT" | "SANDBOX";
+
+export interface PhysicsStepOptions {
+  dragEnabled?: boolean;
+  corrosiveRimEnabled?: boolean;
+  arenaContainmentEnabled?: boolean;
+}

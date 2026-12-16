@@ -1,416 +1,448 @@
-import type { EffectId, SimSnapshot } from '../sim/types.ts';
+import type { SimEventCue, SimSnapshot } from "../sim/types.ts";
 
-export type ParticleShape = 'CIRCLE' | 'SPARK' | 'RING' | 'BUBBLE';
+export type ParticleKind = "DOT" | "SPARK" | "RING" | "BUBBLE";
 
 interface Particle {
   active: boolean;
+  kind: ParticleKind;
   x: number;
   y: number;
   vx: number;
   vy: number;
-  size: number;
-  endSize: number;
+  radius: number;
+  maxRadius: number;
   life: number;
   maxLife: number;
   color: string;
   alpha: number;
   drag: number;
-  shape: ParticleShape;
-}
-
-interface FloatingCallout {
-  active: boolean;
-  x: number;
-  y: number;
-  vy: number;
-  text: string;
-  color: string;
-  life: number;
-  maxLife: number;
 }
 
 const MAX_PARTICLES = 400;
-const MAX_CALLOUTS = 36;
-
-const RUNE_CALLOUT_LABEL: Partial<Record<EffectId, { text: string; color: string }>> = {
-  SHOCKWAVE: { text: 'SHOCKWAVE', color: '#fbbf24' },
-  WARD_PULSE: { text: 'WARD', color: '#7dd3fc' },
-  SIPHON_TETHER: { text: 'SIPHON', color: '#c084fc' },
-  MIASMA_POOL: { text: 'MIASMA', color: '#a3e635' },
-  SPAWN_MINIONS: { text: 'SWARM', color: '#f8fafc' },
-  ACID_BILE: { text: 'CORRODE', color: '#bef264' },
-  SOUL_SHACKLE: { text: 'SHACKLE', color: '#d8b4fe' },
-  ARC_TESLA: { text: 'TESLA', color: '#38bdf8' },
-};
 
 /**
- * Local visual-only PRNG (Mulberry32) strictly isolated from simulation state.
+ * Object-pooled visual particle system (strictly capped at 400 particles).
+ * Purely visual; never mutates simulation state.
  */
-function createVisualRng(seed = 0x517cc1b7): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(state ^ (state >>> 15), 1 | state);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-/**
- * Object-pooled renderer-side particle and floating combat callout system.
- * Reads SimSnapshot diffs without ever mutating simulation state.
- */
-export class ParticleSystem {
-  private readonly particles: Particle[] = [];
-  private readonly callouts: FloatingCallout[] = [];
+export class ParticlePool {
+  private readonly pool: Particle[];
   private cursor = 0;
-  private calloutCursor = 0;
-  private rng = createVisualRng();
-  private lastTick = -1;
-  private lastSeed = -1;
-  private lastCueId = 0;
-  private seenVisualIds = new Set<number>();
+  private lastProcessedCueId = 0;
+  private visualSeed = 1337;
 
   constructor() {
+    this.pool = Array.from({ length: MAX_PARTICLES }, () => ({
+      active: false,
+      kind: "DOT",
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      radius: 2,
+      maxRadius: 2,
+      life: 0,
+      maxLife: 1,
+      color: "#38bdf8",
+      alpha: 1,
+      drag: 0.94,
+    }));
+  }
+
+  reset(): void {
     for (let i = 0; i < MAX_PARTICLES; i++) {
-      this.particles.push({
-        active: false,
-        x: 0,
-        y: 0,
-        vx: 0,
-        vy: 0,
-        size: 2,
-        endSize: 0.5,
-        life: 0,
-        maxLife: 1,
-        color: '#ffffff',
-        alpha: 1,
-        drag: 0.94,
-        shape: 'CIRCLE',
-      });
+      this.pool[i].active = false;
     }
-    for (let i = 0; i < MAX_CALLOUTS; i++) {
-      this.callouts.push({
-        active: false,
-        x: 0,
-        y: 0,
-        vy: -26,
-        text: '',
-        color: '#ffffff',
-        life: 0,
-        maxLife: 1,
-      });
-    }
+    this.cursor = 0;
+    this.lastProcessedCueId = 0;
   }
 
-  public reset(): void {
-    for (const p of this.particles) p.active = false;
-    for (const c of this.callouts) c.active = false;
-    this.lastTick = -1;
-    this.lastSeed = -1;
-    this.lastCueId = 0;
-    this.seenVisualIds.clear();
-    this.rng = createVisualRng();
+  private rand(): number {
+    // Fast local visual-only LCG so particles never allocate or depend on sim PRNG
+    this.visualSeed = (this.visualSeed * 1664525 + 1013904223) >>> 0;
+    return this.visualSeed / 4294967296;
   }
 
-  private rand(min: number, max: number): number {
-    return min + (max - min) * this.rng();
+  private spawn(params: {
+    kind: ParticleKind;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    radius: number;
+    maxRadius?: number;
+    maxLife: number;
+    color: string;
+    alpha?: number;
+    drag?: number;
+  }): void {
+    const p = this.pool[this.cursor];
+    this.cursor = (this.cursor + 1) % MAX_PARTICLES;
+    p.active = true;
+    p.kind = params.kind;
+    p.x = params.x;
+    p.y = params.y;
+    p.vx = params.vx;
+    p.vy = params.vy;
+    p.radius = params.radius;
+    p.maxRadius = params.maxRadius ?? params.radius;
+    p.life = params.maxLife;
+    p.maxLife = params.maxLife;
+    p.color = params.color;
+    p.alpha = params.alpha ?? 0.9;
+    p.drag = params.drag ?? 0.93;
   }
 
-  private spawn(
-    x: number,
-    y: number,
-    vx: number,
-    vy: number,
-    size: number,
-    endSize: number,
-    maxLife: number,
-    color: string,
-    alpha = 0.9,
-    drag = 0.92,
-    shape: ParticleShape = 'CIRCLE',
-  ): void {
-    // Prefer inactive slot, otherwise ring-buffer overwrite oldest slot
-    let slot: Particle | null = null;
-    for (let i = 0; i < MAX_PARTICLES; i++) {
-      const idx = (this.cursor + i) % MAX_PARTICLES;
-      if (!this.particles[idx].active) {
-        slot = this.particles[idx];
-        this.cursor = (idx + 1) % MAX_PARTICLES;
-        break;
+  ingestSnapshot(snapshot: SimSnapshot): void {
+    // Continuous thruster plumes & corrosive rim bubbles from live creature state
+    for (let i = 0; i < snapshot.creatures.length; i++) {
+      const c = snapshot.creatures[i];
+      if (!c.alive) continue;
+
+      // Corrosive sizzle bubbles around creatures outside safe zone
+      if (c.inCorrosiveRim && snapshot.tick % 3 === 0) {
+        const ang = this.rand() * Math.PI * 2;
+        const r = c.coreRadius * (0.8 + this.rand() * 0.6);
+        this.spawn({
+          kind: "BUBBLE",
+          x: c.x + Math.cos(ang) * r,
+          y: c.y + Math.sin(ang) * r,
+          vx: (this.rand() - 0.5) * 40,
+          vy: (this.rand() - 0.5) * 40,
+          radius: 3 + this.rand() * 3.5,
+          maxLife: 0.45 + this.rand() * 0.25,
+          color: "#fb7185",
+          alpha: 0.85,
+          drag: 0.92,
+        });
       }
-    }
-    if (!slot) {
-      slot = this.particles[this.cursor];
-      this.cursor = (this.cursor + 1) % MAX_PARTICLES;
-    }
 
-    slot.active = true;
-    slot.x = x;
-    slot.y = y;
-    slot.vx = vx;
-    slot.vy = vy;
-    slot.size = size;
-    slot.endSize = endSize;
-    slot.life = maxLife;
-    slot.maxLife = maxLife;
-    slot.color = color;
-    slot.alpha = alpha;
-    slot.drag = drag;
-    slot.shape = shape;
-  }
-
-  private spawnCallout(x: number, y: number, text: string, color: string, maxLife = 0.85): void {
-    let slot: FloatingCallout | null = null;
-    for (let i = 0; i < MAX_CALLOUTS; i++) {
-      const idx = (this.calloutCursor + i) % MAX_CALLOUTS;
-      if (!this.callouts[idx].active) {
-        slot = this.callouts[idx];
-        this.calloutCursor = (idx + 1) % MAX_CALLOUTS;
-        break;
-      }
-    }
-    if (!slot) {
-      slot = this.callouts[this.calloutCursor];
-      this.calloutCursor = (this.calloutCursor + 1) % MAX_CALLOUTS;
-    }
-
-    slot.active = true;
-    slot.x = x + this.rand(-8, 8);
-    slot.y = y - 14;
-    slot.vy = -28;
-    slot.text = text;
-    slot.color = color;
-    slot.life = maxLife;
-    slot.maxLife = maxLife;
-  }
-
-  public ingestSnapshot(snapshot: Readonly<SimSnapshot>, colorMap: Map<string, string>): void {
-    if (snapshot.tick < this.lastTick || snapshot.seed !== this.lastSeed) {
-      this.reset();
-      this.lastSeed = snapshot.seed;
-    }
-    if (snapshot.tick === this.lastTick) return;
-    this.lastTick = snapshot.tick;
-
-    // 1. Ingest new pure CombatCues
-    for (const cue of snapshot.combatCues) {
-      if (cue.id <= this.lastCueId) continue;
-      this.lastCueId = cue.id;
-      const color = colorMap.get(cue.warbandId) ?? '#e2e8f0';
-
-      if (cue.kind === 'UNIT_DEATH') {
-        const count = cue.isMinion ? 7 : 18;
-        const baseVx = (cue.vx ?? 0) * 0.45;
-        const baseVy = (cue.vy ?? 0) * 0.45;
-        for (let i = 0; i < count; i++) {
-          const a = this.rand(0, Math.PI * 2);
-          const spd = this.rand(45, cue.isMinion ? 130 : 210);
-          const isCore = i % 3 === 0;
-          this.spawn(
-            cue.x + Math.cos(a) * this.rand(0, (cue.radius ?? 12) * 0.5),
-            cue.y + Math.sin(a) * this.rand(0, (cue.radius ?? 12) * 0.5),
-            baseVx + Math.cos(a) * spd,
-            baseVy + Math.sin(a) * spd,
-            isCore ? 4.2 : this.rand(2.2, 4.5),
-            0.4,
-            this.rand(0.28, 0.58),
-            isCore ? '#fef3c7' : color,
-            0.95,
-            0.9,
-            i % 2 === 0 ? 'SPARK' : 'CIRCLE',
-          );
-        }
-      } else if (cue.kind === 'SHIELD_BLOCK') {
-        const baseAngle = cue.angle ?? 0;
-        const r = (cue.radius ?? 20) + 4;
-        const originX = cue.x + Math.cos(baseAngle) * r;
-        const originY = cue.y + Math.sin(baseAngle) * r;
-        for (let i = 0; i < 10; i++) {
-          const spread = baseAngle + this.rand(-1.05, 1.05);
-          const spd = this.rand(85, 220);
-          this.spawn(
-            originX,
-            originY,
-            Math.cos(spread) * spd,
-            Math.sin(spread) * spd,
-            this.rand(2.2, 3.8),
-            0.3,
-            this.rand(0.16, 0.34),
-            i % 2 === 0 ? '#67e8f9' : '#fde047',
-            1,
-            0.88,
-            'SPARK',
-          );
-        }
-        this.spawnCallout(cue.x, cue.y - (cue.radius ?? 20), 'BLOCK', '#67e8f9', 0.65);
-      } else if (cue.kind === 'MELEE_HIT') {
-        const baseAngle = cue.angle ?? 0;
-        for (let i = 0; i < 4; i++) {
-          const a = baseAngle + this.rand(-0.9, 0.9);
-          const spd = this.rand(50, 125);
-          this.spawn(
-            cue.x,
-            cue.y,
-            Math.cos(a) * spd,
-            Math.sin(a) * spd,
-            2.4,
-            0.3,
-            this.rand(0.14, 0.24),
-            '#f8fafc',
-            0.8,
-            0.86,
-            'SPARK',
-          );
-        }
-      } else if (cue.kind === 'SOUL_SHACKLE') {
-        this.spawnCallout(cue.x, cue.y - 16, 'SHACKLED', '#d8b4fe', 0.8);
-      } else if (cue.kind === 'TESLA_STUN') {
-        this.spawnCallout(cue.x, cue.y - 16, 'STUN', '#38bdf8', 0.72);
-      } else if (cue.kind === 'RUNE_FIRE' && cue.effect) {
-        const meta = RUNE_CALLOUT_LABEL[cue.effect];
-        if (meta) {
-          const label = cue.tier === 2 ? `${meta.text} II` : meta.text;
-          this.spawnCallout(cue.x, cue.y - (cue.radius ?? 14), label, meta.color, 0.78);
-        }
-      }
-    }
-
-    // 2. Ingest new VisualEvents for radial bursts, acid droplets, tesla sparks
-    for (const ev of snapshot.visualEvents) {
-      if (this.seenVisualIds.has(ev.id)) continue;
-      this.seenVisualIds.add(ev.id);
-      const color = colorMap.get(ev.warbandId) ?? '#e2e8f0';
-
-      if (ev.kind === 'SHOCKWAVE' || ev.kind === 'SHOCKWAVE_AFTERSHOCK') {
-        const count = ev.kind === 'SHOCKWAVE_AFTERSHOCK' ? 16 : 10;
-        for (let i = 0; i < count; i++) {
-          const a = (i * Math.PI * 2) / count + this.rand(-0.15, 0.15);
-          const spd = this.rand(120, 240);
-          this.spawn(
-            ev.x + Math.cos(a) * 10,
-            ev.y + Math.sin(a) * 10,
-            Math.cos(a) * spd,
-            Math.sin(a) * spd,
-            3.2,
-            0.5,
-            this.rand(0.24, 0.42),
-            ev.kind === 'SHOCKWAVE_AFTERSHOCK' ? '#fbbf24' : color,
-            0.85,
-            0.88,
-            'SPARK',
-          );
-        }
-      } else if (ev.kind === 'ACID_SPLASH') {
-        for (let i = 0; i < 12; i++) {
-          const a = this.rand(0, Math.PI * 2);
-          const spd = this.rand(55, 165);
-          this.spawn(
-            ev.x,
-            ev.y,
-            Math.cos(a) * spd,
-            Math.sin(a) * spd,
-            this.rand(2.4, 4.4),
-            0.6,
-            this.rand(0.25, 0.48),
-            i % 2 === 0 ? '#bef264' : '#84cc16',
-            0.92,
-            0.9,
-            'BUBBLE',
-          );
-        }
-      } else if (ev.kind === 'ARC_TESLA' && ev.points) {
-        for (let i = 1; i < ev.points.length; i++) {
-          const pt = ev.points[i];
-          for (let j = 0; j < 6; j++) {
-            const a = this.rand(0, Math.PI * 2);
-            const spd = this.rand(65, 175);
-            this.spawn(
-              pt.x,
-              pt.y,
-              Math.cos(a) * spd,
-              Math.sin(a) * spd,
-              2.5,
-              0.4,
-              this.rand(0.14, 0.28),
-              j % 2 === 0 ? '#38bdf8' : '#f0f9ff',
-              0.95,
-              0.87,
-              'SPARK',
-            );
+      // Jet Flagella bubbles when throttling
+      if (Math.abs(c.lastThrottle) > 0.1 || c.lastBoost) {
+        for (let o = 0; o < c.organs.length; o++) {
+          const org = c.organs[o];
+          if (org.mount.organId !== "JET_FLAGELLA" || org.disabledTicks > 0) continue;
+          if (snapshot.tick % 2 === 0) {
+            const nx = Math.cos(org.worldAngle);
+            const ny = Math.sin(org.worldAngle);
+            const spread = (this.rand() - 0.5) * 0.45;
+            const speed = 95 + this.rand() * 90;
+            const cos = Math.cos(spread);
+            const sin = Math.sin(spread);
+            const dx = nx * cos - ny * sin;
+            const dy = nx * sin + ny * cos;
+            this.spawn({
+              kind: "BUBBLE",
+              x: org.worldX + nx * 10,
+              y: org.worldY + ny * 10,
+              vx: c.vx * 0.25 + dx * speed,
+              vy: c.vy * 0.25 + dy * speed,
+              radius: 2.5 + this.rand() * 2.5,
+              maxLife: 0.32 + this.rand() * 0.18,
+              color: "#38bdf8",
+              alpha: 0.72,
+              drag: 0.9,
+            });
           }
         }
       }
     }
-    if (this.seenVisualIds.size > 400) {
-      const liveIds = new Set(snapshot.visualEvents.map((v) => v.id));
-      this.seenVisualIds = liveIds;
-    }
 
-    // 3. Ambient projectile trails (sampled gently to keep pool balanced)
-    for (const p of snapshot.projectiles) {
-      if (this.rng() > 0.55) continue;
-      const color = p.kind === 'ACID_BILE' ? '#a3e635' : colorMap.get(p.warbandId) ?? '#93c5fd';
-      this.spawn(
-        p.x + this.rand(-2, 2),
-        p.y + this.rand(-2, 2),
-        -p.vx * 0.08 + this.rand(-15, 15),
-        -p.vy * 0.08 + this.rand(-15, 15),
-        p.kind === 'ACID_BILE' ? 3.2 : 2.3,
-        0.4,
-        this.rand(0.16, 0.28),
-        color,
-        0.65,
-        0.9,
-        p.kind === 'ACID_BILE' ? 'BUBBLE' : 'CIRCLE',
-      );
-    }
-
-    // 4. Rising bubbles in MIASMA_POOL zones
-    for (const h of snapshot.hazards) {
-      if (this.rng() > 0.45) continue;
-      const r = Math.sqrt(this.rng()) * h.radius * 0.85;
-      const a = this.rand(0, Math.PI * 2);
-      const color = h.isTier2 ? '#bef264' : colorMap.get(h.warbandId) ?? '#84cc16';
-      this.spawn(
-        h.x + Math.cos(a) * r,
-        h.y + Math.sin(a) * r,
-        this.rand(-8, 8),
-        this.rand(-24, -10),
-        this.rand(2.2, 4.4),
-        this.rand(3.8, 6.2),
-        this.rand(0.45, 0.8),
-        color,
-        0.55,
-        0.97,
-        'BUBBLE',
-      );
-    }
-
-    // 5. Healing / Siphon motes on units with active tethers
-    for (const u of snapshot.units) {
-      if (u.tethers.length > 0 && this.rng() < 0.35) {
-        const a = this.rand(0, Math.PI * 2);
-        this.spawn(
-          u.x + Math.cos(a) * u.radius * 0.7,
-          u.y + Math.sin(a) * u.radius * 0.7,
-          this.rand(-12, 12),
-          this.rand(-32, -14),
-          2.6,
-          0.6,
-          this.rand(0.32, 0.55),
-          '#34d399',
-          0.85,
-          0.95,
-          'CIRCLE',
-        );
+    // Discrete event cues
+    for (let i = 0; i < snapshot.cues.length; i++) {
+      const cue = snapshot.cues[i];
+      if (cue.id <= this.lastProcessedCueId && snapshot.tick > 1) continue;
+      this.handleCue(cue);
+      if (cue.id > this.lastProcessedCueId) {
+        this.lastProcessedCueId = cue.id;
       }
+    }
+    if (snapshot.tick <= 1) {
+      this.lastProcessedCueId = 0;
     }
   }
 
-  public update(dtSec: number): void {
-    const dt = Math.min(0.05, Math.max(0.001, dtSec));
-    for (const p of this.particles) {
+  private handleCue(cue: SimEventCue): void {
+    switch (cue.kind) {
+      case "COLLISION_THUD": {
+        const count = Math.min(8, Math.max(3, Math.round(cue.intensity * 6)));
+        for (let i = 0; i < count; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 45 + this.rand() * 110 * cue.intensity;
+          this.spawn({
+            kind: "DOT",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2 + this.rand() * 2.5,
+            maxLife: 0.25 + this.rand() * 0.2,
+            color: "#cbd5e1",
+            alpha: 0.65,
+            drag: 0.9,
+          });
+        }
+        break;
+      }
+      case "SPIKE_HIT": {
+        const count = 12;
+        for (let i = 0; i < count; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 110 + this.rand() * 210 * Math.max(0.6, cue.intensity);
+          this.spawn({
+            kind: "SPARK",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.5,
+            maxLife: 0.24 + this.rand() * 0.16,
+            color: i % 2 === 0 ? "#fef08a" : "#ffffff",
+            alpha: 0.95,
+            drag: 0.88,
+          });
+        }
+        break;
+      }
+      case "BUMPER_BOING": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          maxRadius: 48 + cue.intensity * 26,
+          maxLife: 0.28,
+          color: "#fbbf24",
+          alpha: 0.85,
+          drag: 1,
+        });
+        break;
+      }
+      case "BUMPER_BLAST": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 16,
+          maxRadius: cue.radius ?? 155,
+          maxLife: 0.34,
+          color: "#f59e0b",
+          alpha: 0.92,
+          drag: 1,
+        });
+        for (let i = 0; i < 14; i++) {
+          const a = (i / 14) * Math.PI * 2 + this.rand() * 0.2;
+          const spd = 160 + this.rand() * 140;
+          this.spawn({
+            kind: "BUBBLE",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 3 + this.rand() * 2.5,
+            maxLife: 0.35,
+            color: "#fcd34d",
+            alpha: 0.85,
+            drag: 0.9,
+          });
+        }
+        break;
+      }
+      case "JET_BURST": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 6,
+          maxRadius: 34,
+          maxLife: 0.22,
+          color: "#38bdf8",
+          alpha: 0.75,
+          drag: 1,
+        });
+        for (let i = 0; i < 8; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 80 + this.rand() * 140;
+          this.spawn({
+            kind: "BUBBLE",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.5 + this.rand() * 3,
+            maxLife: 0.32,
+            color: "#7dd3fc",
+            alpha: 0.85,
+            drag: 0.9,
+          });
+        }
+        break;
+      }
+      case "SPITTER_FIRE":
+      case "ACID_HIT": {
+        const count = cue.kind === "ACID_HIT" ? 12 : 6;
+        for (let i = 0; i < count; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 65 + this.rand() * 150;
+          this.spawn({
+            kind: "BUBBLE",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.5 + this.rand() * 3.5,
+            maxLife: 0.35 + this.rand() * 0.2,
+            color: i % 3 === 0 ? "#d9f99d" : "#a3e635",
+            alpha: 0.9,
+            drag: 0.91,
+          });
+        }
+        break;
+      }
+      case "HARPOON_LATCH": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 8,
+          maxRadius: 42,
+          maxLife: 0.26,
+          color: "#2dd4bf",
+          alpha: 0.9,
+          drag: 1,
+        });
+        break;
+      }
+      case "GRINDER_SHRED": {
+        for (let i = 0; i < 6; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 90 + this.rand() * 160;
+          this.spawn({
+            kind: "SPARK",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2,
+            maxLife: 0.2 + this.rand() * 0.14,
+            color: "#fb7185",
+            alpha: 0.9,
+            drag: 0.88,
+          });
+        }
+        break;
+      }
+      case "BLISTER_EXPLODE": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          maxRadius: cue.radius ?? 175,
+          maxLife: 0.42,
+          color: "#ef4444",
+          alpha: 0.95,
+          drag: 1,
+        });
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 8,
+          maxRadius: (cue.radius ?? 175) * 0.65,
+          maxLife: 0.28,
+          color: "#fca5a5",
+          alpha: 0.9,
+          drag: 1,
+        });
+        for (let i = 0; i < 24; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 120 + this.rand() * 290;
+          this.spawn({
+            kind: i % 2 === 0 ? "SPARK" : "DOT",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 3 + this.rand() * 4,
+            maxLife: 0.35 + this.rand() * 0.3,
+            color: i % 3 === 0 ? "#fde047" : "#ef4444",
+            alpha: 0.95,
+            drag: 0.9,
+          });
+        }
+        break;
+      }
+      case "CHITIN_BLOCK": {
+        for (let i = 0; i < 7; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 80 + this.rand() * 140;
+          this.spawn({
+            kind: "SPARK",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2,
+            maxLife: 0.2,
+            color: "#e2e8f0",
+            alpha: 0.85,
+            drag: 0.86,
+          });
+        }
+        break;
+      }
+      case "CREATURE_KO": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 18,
+          maxRadius: 140,
+          maxLife: 0.55,
+          color: cue.color ?? "#38bdf8",
+          alpha: 0.95,
+          drag: 1,
+        });
+        for (let i = 0; i < 28; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 80 + this.rand() * 240;
+          this.spawn({
+            kind: i % 2 === 0 ? "BUBBLE" : "DOT",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 3 + this.rand() * 5,
+            maxLife: 0.55 + this.rand() * 0.4,
+            color: i % 3 === 0 ? "#ffffff" : cue.color ?? "#38bdf8",
+            alpha: 0.9,
+            drag: 0.92,
+          });
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  update(dt: number): void {
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.pool[i];
       if (!p.active) continue;
       p.life -= dt;
       if (p.life <= 0) {
@@ -423,71 +455,49 @@ export class ParticleSystem {
       p.vx *= damp;
       p.vy *= damp;
     }
-
-    for (const c of this.callouts) {
-      if (!c.active) continue;
-      c.life -= dt;
-      if (c.life <= 0) {
-        c.active = false;
-        continue;
-      }
-      c.y += c.vy * dt;
-      c.vy *= Math.pow(0.94, dt * 60);
-    }
   }
 
-  public renderParticles(ctx: CanvasRenderingContext2D): void {
+  render(ctx: CanvasRenderingContext2D): void {
     ctx.save();
-    for (const p of this.particles) {
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.pool[i];
       if (!p.active) continue;
       const t = 1 - p.life / p.maxLife;
-      const curAlpha = p.alpha * (1 - t);
-      if (curAlpha <= 0.01) continue;
-      const curSize = p.size + (p.endSize - p.size) * t;
+      const fade = (1 - t) * p.alpha;
 
-      ctx.globalAlpha = curAlpha;
-      if (p.shape === 'SPARK') {
-        const speed = Math.hypot(p.vx, p.vy) || 1;
-        const len = Math.min(14, Math.max(3, speed * 0.06));
-        const dx = (p.vx / speed) * len;
-        const dy = (p.vy / speed) * len;
+      ctx.globalAlpha = Math.max(0, Math.min(1, fade));
+
+      if (p.kind === "RING") {
+        const r = p.radius + (p.maxRadius - p.radius) * (1 - (1 - t) * (1 - t));
         ctx.strokeStyle = p.color;
-        ctx.lineWidth = Math.max(1.1, curSize * 0.7);
-        ctx.lineCap = 'round';
+        ctx.lineWidth = Math.max(1.5, (1 - t) * 5);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (p.kind === "SPARK") {
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = p.radius;
+        ctx.lineCap = "round";
         ctx.beginPath();
         ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x - dx, p.y - dy);
+        ctx.lineTo(p.x - p.vx * 0.032, p.y - p.vy * 0.032);
         ctx.stroke();
-      } else if (p.shape === 'BUBBLE') {
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = 1.3;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, Math.max(0.8, curSize), 0, Math.PI * 2);
-        ctx.stroke();
-      } else {
+      } else if (p.kind === "BUBBLE") {
+        const r = p.radius * (0.7 + t * 0.45);
         ctx.fillStyle = p.color;
         ctx.beginPath();
-        ctx.arc(p.x, p.y, Math.max(0.6, curSize), 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(255,255,255,0.45)";
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      } else {
+        const r = p.radius * (1 - t * 0.45);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(0.8, r), 0, Math.PI * 2);
         ctx.fill();
       }
-    }
-    ctx.restore();
-  }
-
-  public renderCallouts(ctx: CanvasRenderingContext2D): void {
-    ctx.save();
-    ctx.font = '700 12px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const c of this.callouts) {
-      if (!c.active) continue;
-      const t = 1 - c.life / c.maxLife;
-      const alpha = t < 0.15 ? t / 0.15 : Math.max(0, 1 - (t - 0.15) / 0.85);
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = 'rgba(11, 14, 20, 0.85)';
-      ctx.fillText(c.text, c.x + 1.2, c.y + 1.2);
-      ctx.fillStyle = c.color;
-      ctx.fillText(c.text, c.x, c.y);
     }
     ctx.restore();
   }

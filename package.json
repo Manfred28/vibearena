@@ -10,7 +10,7 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "balance": "tsx src/balance/runner.ts"
+    "sim:check": "tsx src/verify/simCheck.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -1,365 +1,277 @@
-import type { ChassisId, EffectId, FactionId, TriggerId } from './sim/types.ts';
+import type { OrganId, SocketIndex } from "./sim/types.ts";
 
-export interface ChassisConfig {
-  hp: number;
+export interface OrganSpec {
+  id: OrganId;
+  name: string;
+  shortLabel: string;
+  role: string;
+  description: string;
+  accentColor: string;
   mass: number;
   radius: number;
-  speed: number;
-  turnRate: number;
-  attackRange: number;
-  preferredRange: number;
-  retreatRange: number;
-  attackDamage: number;
-  attackCooldownTicks: number;
-  spawnCount: number;
-  runePotencyScale: number;
-  frontShieldArcRad: number;
-  frontProjectileReduction: number;
-  swiftStepDurationTicks: number;
-  swiftStepSpeedMult: number;
-  projectileSpeed: number;
-  projectileRadius: number;
-  projectileLifetimeTicks: number;
+  restitution: number;
+  socketDistance: number; // Distance from core center
+  cooldownTicks: number;
+  // Optional organ-specific parameters
+  continuousThrust?: number;
+  burstImpulse?: number;
+  burstCooldownTicks?: number;
+  spikeBaseDamage?: number;
+  spikeSpeedScale?: number;
+  spikeBonusKnockback?: number;
+  bumperBlastRadius?: number;
+  bumperBlastImpulse?: number;
+  bumperBlastDamage?: number;
+  harpoonSpeed?: number;
+  harpoonRangeTicks?: number;
+  harpoonTetherTicks?: number;
+  harpoonRestLength?: number;
+  harpoonStiffness?: number;
+  harpoonDamping?: number;
+  spitterGlobSpeed?: number;
+  spitterGlobRadius?: number;
+  spitterGlobDamage?: number;
+  spitterGlobKnockback?: number;
+  spitterGlobTicks?: number;
+  spitterRecoilImpulse?: number;
+  grinderDamagePerHit?: number;
+  grinderSnareImpulse?: number;
+  grinderTickCooldown?: number;
+  blisterTriggerSpeed?: number;
+  blisterExplosionRadius?: number;
+  blisterExplosionImpulse?: number;
+  blisterSelfRecoilImpulse?: number;
+  blisterExplosionDamage?: number;
+  blisterRegrowTicks?: number;
+  chitinDamageReduction?: number;
 }
 
-export interface TriggerConfig {
-  potency: number;
-  durationMult: number;
-  repeatable: boolean;
-  engageRange?: number;
-  hpThreshold?: number;
-  intervalTicks?: number;
-  maxActiveMinionsPerCaster?: number;
+export const ALLOWED_MOUNT_ANGLES_DEG = [-60, -30, 0, 30, 60, 180] as const;
+export const ALLOWED_MOUNT_ANGLES_RAD = ALLOWED_MOUNT_ANGLES_DEG.map(
+  (deg) => (deg * Math.PI) / 180
+);
+
+export const SOCKET_INDICES: readonly SocketIndex[] = [0, 1, 2, 3, 4, 5, 6, 7];
+
+export const SOCKET_LABELS: Record<SocketIndex, string> = {
+  0: "Front",
+  1: "Front-Right",
+  2: "Right",
+  3: "Rear-Right",
+  4: "Rear",
+  5: "Rear-Left",
+  6: "Left",
+  7: "Front-Left",
+};
+
+export function getSocketAngleRad(socket: SocketIndex): number {
+  return (socket * Math.PI) / 4; // 0 = Front (+X), clockwise by 45 deg
 }
 
-export const CONFIG = {
-  sim: {
-    tickRate: 60,
-    dt: 1 / 60,
-    maxTicks: 2400, // 40s absolute failsafe
-    maxUnits: 120,
-    separationStiffness: 0.48,
-    separationIterations: 2,
-    velocityDamping: 0.84,
-    steeringAccel: 760,
-    visualEventLifetimeTicks: 26,
-    meleeLungeTicks: 10,
-    shieldFlashTicks: 12,
-    hitFlashTicks: 8,
-    maxShieldHpRatio: 0.95,
-  },
+export const SIM_CONFIG = {
+  // Fixed timestep & 240Hz sub-stepping
+  tickRate: 60,
+  dt: 1 / 60,
+  substeps: 4,
+  subDt: 1 / 240,
+  contactIterations: 2,
 
-  arena: {
-    radius: 600,
-    wallSteerMargin: 60,
-    wallSteerStrength: 340,
-    deploymentBaseRadius: 340,
-    deploymentRowOffsets: {
-      FRONT: -64,
-      MID: 0,
-      BACK: 64,
-    },
-    deploymentColOffsets: {
-      LEFT: -66,
-      CENTER: 0,
-      RIGHT: 66,
-    },
-    skirmisherPairLateralOffset: 15,
-    skirmisherPairDepthOffset: 8,
-  },
+  // Body & drag physics
+  coreRadius: 30,
+  coreMass: 10,
+  coreRestitution: 0.45,
+  coreMaxHp: 185,
+  linearDampingRate: 1.55,   // Exponential drag rate per second (smooth abyssal water feel)
+  angularDampingRate: 3.1,   // Angular water resistance per second
+  maxSpeed: 560,             // px/s hard safety cap
+  maxAngularSpeed: 10.5,     // rad/s hard safety cap
 
-  suddenDeath: {
-    startTick: 1200, // 20s
-    shrinkDurationTicks: 900, // 15s linear shrink
-    minSafeRadius: 80,
-    damageIntervalTicks: 15, // 0.25s
-    baseDamagePct: 0.04,
-    escalatingDamagePctPerSec: 0.015,
-  },
+  // Positional slop correction (Baumgarte-style)
+  positionSlop: 0.25,
+  positionCorrectionPercent: 0.65,
+  contactVelocityThreshold: 5,
 
-  chassis: {
-    VANGUARD: {
-      hp: 266,
-      mass: 3.0,
-      radius: 20,
-      speed: 84,
-      turnRate: 3.6,
-      attackRange: 35,
-      preferredRange: 26,
-      retreatRange: 0,
-      attackDamage: 25.5,
-      attackCooldownTicks: 43,
-      spawnCount: 1,
-      runePotencyScale: 1.0,
-      frontShieldArcRad: (120 * Math.PI) / 180,
-      frontProjectileReduction: 0.4,
-      swiftStepDurationTicks: 0,
-      swiftStepSpeedMult: 1.0,
-      projectileSpeed: 0,
-      projectileRadius: 0,
-      projectileLifetimeTicks: 0,
-    },
-    SKIRMISHER: {
-      hp: 100,
-      mass: 1.0,
-      radius: 12.5,
-      speed: 142,
-      turnRate: 7.6,
-      attackRange: 26,
-      preferredRange: 19,
-      retreatRange: 0,
-      attackDamage: 14.5,
-      attackCooldownTicks: 26,
-      spawnCount: 2,
-      runePotencyScale: 0.5,
-      frontShieldArcRad: 0,
-      frontProjectileReduction: 0,
-      swiftStepDurationTicks: 90, // 1.5s
-      swiftStepSpeedMult: 1.46,
-      projectileSpeed: 0,
-      projectileRadius: 0,
-      projectileLifetimeTicks: 0,
-    },
-    ARCANIST: {
-      hp: 112,
-      mass: 1.0,
-      radius: 14.5,
-      speed: 88,
-      turnRate: 5.5,
-      attackRange: 258,
-      preferredRange: 228,
-      retreatRange: 135,
-      attackDamage: 20.5,
-      attackCooldownTicks: 46,
-      spawnCount: 1,
-      runePotencyScale: 1.0,
-      frontShieldArcRad: 0,
-      frontProjectileReduction: 0,
-      swiftStepDurationTicks: 0,
-      swiftStepSpeedMult: 1.0,
-      projectileSpeed: 375,
-      projectileRadius: 6,
-      projectileLifetimeTicks: 62,
-    },
-  } satisfies Record<ChassisId, ChassisConfig>,
+  // Tether safety bounds
+  maxTetherForce: 1550,
+  maxTetherStretch: 420,
 
-  minion: {
-    hp: 31,
-    mass: 0.55,
-    radius: 8.5,
-    speed: 148,
-    turnRate: 8.5,
-    attackRange: 20,
-    preferredRange: 15,
-    attackDamage: 7.2,
-    attackCooldownTicks: 28,
-    maxGeneration: 2,
-  },
+  // Core keyboard swim/steer forces (forgiving & tactile so lopsided builds remain wrestle-able)
+  coreForwardForce: 2950,
+  coreReverseForce: 2150,
+  coreSteerTorque: 128000,
+  coreAssistAngularDamp: 1.2,
 
-  triggers: {
-    ON_ENGAGE: {
-      potency: 1.8,
-      durationMult: 1.0,
-      repeatable: false,
-      engageRange: 185,
-    },
-    ON_FIRST_HIT: {
-      potency: 2.0,
-      durationMult: 1.0,
-      repeatable: false,
-    },
-    ON_LOW_HP: {
-      potency: 2.5,
-      durationMult: 1.0,
-      repeatable: false,
-      hpThreshold: 0.4,
-    },
-    ON_DEATH: {
-      potency: 2.5,
-      durationMult: 1.5,
-      repeatable: false,
-    },
-    ON_EVERY_5S: {
-      potency: 0.8,
-      durationMult: 1.0,
-      repeatable: true,
-      intervalTicks: 300,
-      maxActiveMinionsPerCaster: 2,
-    },
-  } satisfies Record<TriggerId, TriggerConfig>,
+  // Arena & shrinking corrosive rim
+  arenaRadius: 560,
+  safeRadiusStart: 520,
+  safeRadiusMin: 115,
+  shrinkDelayTicks: 18 * 60,     // Starts shrinking at 18s
+  shrinkDurationTicks: 20 * 60,  // Shrinks over 20s
+  corrosiveDps: 30,              // Rapid corrosive damage outside safeRadius
+  corrosiveRimSoftWallStart: 620, // Soft inward containment force far outside arena so nobody escapes to infinity
+  corrosiveRimWallStiffness: 65,
+  maxMatchTicks: 65 * 60,        // Safety hard timeout (65s)
 
-  effects: {
-    SPAWN_MINIONS: {
-      baseCount: 1.35,
-      minCount: 1,
-      maxCount: 4,
-      spawnSpreadRadius: 28,
-      potencyHpScale: 0.22,
-      tier2VolatileShockwavePotency: 0.5,
-    },
-    SHOCKWAVE: {
-      baseRadius: 92,
-      maxRadius: 195,
-      baseDamage: 23.5,
-      baseImpulse: 315,
-      tier2AftershockDelayTicks: 60,
-      tier2PullImpulse: 120,
-      tier2SecondBlastScale: 0.8,
-    },
-    MIASMA_POOL: {
-      baseRadius: 56,
-      maxRadius: 136,
-      baseDamagePerPulse: 6.2,
-      pulseIntervalTicks: 15,
-      baseDurationTicks: 200,
-      tier2DriftSpeed: 28,
-      tier2ShieldReduction: 0.5,
-    },
-    SIPHON_TETHER: {
-      baseRange: 210,
-      maxBreakRange: 295,
-      baseDurationTicks: 180, // 3.0s
-      baseDrainPerSec: 17,
-      healRatio: 0.65,
-      slowFactor: 0.62,
-      onDeathBurstSeconds: 1.25,
-      tier2MaxTargets: 2,
-    },
-    WARD_PULSE: {
-      baseRadius: 118,
-      maxRadius: 225,
-      baseShieldHp: 31,
-      baseDurationTicks: 230,
-      tier2SpeedBonus: 0.25,
-      tier2MeleeReflectRatio: 0.25,
-    },
-    // Phase 2 Faction-exclusive Rune Effects
-    ACID_BILE: {
-      baseRange: 290,
-      baseDamage: 20,
-      shieldDamageMult: 2.5,
-      armorBreakBonus: 0.2,
-      armorBreakDurationTicks: 180, // 3.0s
-      projectileSpeed: 350,
-      projectileRadius: 8,
-      projectileLifetimeTicks: 70,
-      tier2SplashRadius: 52,
-      tier2ArmorBreakDurationTicks: 270, // 4.5s
-    },
-    SOUL_SHACKLE: {
-      baseRange: 260,
-      baseDurationTicks: 240, // 4.0s
-      baseInitialDamage: 12,
-      skeletonHpScale: 1.15,
-      tier2MaxTargets: 2,
-      tier2SkeletonHpScale: 1.5,
-    },
-    ARC_TESLA: {
-      baseRange: 270,
-      chainJumpRange: 185,
-      baseDamage: 24,
-      maxChains: 3,
-      chainDamageDecay: 0.9,
-      tier2MaxChains: 4,
-      tier2DamageBonus: 1.25,
-      tier2SlowTicks: 42,
-      tier2SlowFactor: 0.7,
-    },
-  } satisfies Record<EffectId, Record<string, number>>,
+  // Hit-stop & combat juice
+  heavyImpactHitStopThreshold: 210,
+  heavyImpactHitStopTicks: 3,
+  blisterHitStopTicks: 4,
+  spikeHitStopTicks: 2,
+  passiveImpactDamageThreshold: 230,
+  passiveImpactDamageScale: 0.025,
+  spikeContactCooldownTicks: 10,
 
-  // Phase 2 Match, Economy & Workshop constants
-  match: {
-    totalRounds: 6,
-    startingEssence: 3,
-    roundIncome: 3,
-    essenceBankCap: 2, // Max 5 total at round start (2 banked + 3 income)
-    mirroredDraftSize: 4,
-    startingSlotCount: 3,
-    maxGridSlots: 5,
-    maxExpansionsPerMatch: 3,
-    bolsterHpMassBonus: 0.3, // +30% HP & mass for Vanguard/Arcanist; +1 unit for Skirmisher
-    costs: {
-      draftNewRune: 2,
-      swapRune: 1,
-      empowerTier2: 3,
-      expandWarband: 2,
-      fleshSplice: 2,
-      barrowHarvest: 1,
-      clockworkRewire: 1,
-    },
-    placementPoints: {
-      2: [3, 1],
-      3: [4, 2, 0],
-      4: [4, 2, 1, 0],
-    } as Record<number, readonly number[]>,
-  },
-
-  factions: {
-    NEUTRAL: {
-      name: 'Free Company',
-      subtitle: 'Balanced Baseline',
-      maxSlots: 5,
-      hpMult: 1.0,
-      massMult: 1.0,
-    },
-    FLESH_WEAVERS: {
-      name: 'Flesh-Weavers',
-      subtitle: 'Chimera Cult',
-      maxSlots: 3,
-      hpMult: 1.25,
-      massMult: 1.25,
-      maxSplicedSlots: 2,
-      maxRunesPerSlot: 2,
-      exclusiveEffect: 'ACID_BILE' as EffectId,
-    },
-    BARROW_COURT: {
-      name: 'Barrow Court',
-      subtitle: 'Necromancers',
-      maxSlots: 5,
-      onDeathPotency: 3.2,
-      maxHarvestsPerRound: 2,
-      risenHpRatio: 0.75,
-      risenDecayPctPerSec: 0.02,
-      exclusiveEffect: 'SOUL_SHACKLE' as EffectId,
-    },
-    CLOCKWORK_GUILD: {
-      name: 'Clockwork Guild',
-      subtitle: 'Artificers',
-      maxSlots: 5,
-      overclockIntervalTicks: 210, // 3.5s
-      overclockBurstTicks: 60, // 1.0s
-      overclockSpeedBonus: 0.3,
-      overclockAttackSpeedBonus: 0.3,
-      exclusiveEffect: 'ARC_TESLA' as EffectId,
-    },
-  } satisfies Record<FactionId, Record<string, unknown>>,
-
-  bots: {
-    specialistSaveForTier2Prob: 0.45,
-    tempoExpandPriority: 0.9,
-    reactiveCounterWeight: 2.2,
-  },
-
-  balance: {
-    sweepMatchCount: 400,
-    sweepWarbandCount: 4,
-    sweepSlotCount: 4,
-    minRuneWinRate: 0.15,
-    maxRuneWinRate: 0.35,
-    predatorTopFraction: 0.1,
-    predatorRequiredCounters: 2,
-    predatorCounterWinRate: 0.65,
-    predatorEvalSeeds: 20,
-    pivotBadMatchupThreshold: 0.25,
-    pivotTargetRecoveryWinRate: 0.45,
-    pivotEvalSeeds: 20,
-    evoSteps: 15,
-    evoMaxConsecutiveDominance: 5,
-    evoEvalSeeds: 12,
-    determinismSeed: 42,
-    minAvgDurationSec: 12,
-    maxAvgDurationSec: 24,
-    phase2FactionSweepSeeds: 200,
-    phase2MaxFactionWinRate: 0.65,
-  },
+  // Spawn geometry
+  duelSpawnDistance: 210,
+  ffaSpawnDistance: 270,
+  testDriveArenaRadius: 230,
 } as const;
+
+export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
+  JET_FLAGELLA: {
+    id: "JET_FLAGELLA",
+    name: "Jet Flagella",
+    shortLabel: "Jet",
+    role: "Propulsion & Torque",
+    description: "Directional thrust nozzle. Mount off-center or angled to whip into a spinning buzzsaw. Space fires a burst.",
+    accentColor: "#38bdf8",
+    mass: 1.8,
+    radius: 11,
+    restitution: 0.4,
+    socketDistance: 36,
+    cooldownTicks: 0,
+    continuousThrust: 2600,
+    burstImpulse: 2750,
+    burstCooldownTicks: 54,
+  },
+  BONE_SPIKE: {
+    id: "BONE_SPIKE",
+    name: "Bone Spike",
+    shortLabel: "Spike",
+    role: "Kinetic Puncture",
+    description: "Serrated calcified lance. Deals velocity-scaled puncture damage and drives extra knockback along the tip.",
+    accentColor: "#f8fafc",
+    mass: 3.4,
+    radius: 12.5,
+    restitution: 0.55,
+    socketDistance: 39,
+    cooldownTicks: 10,
+    spikeBaseDamage: 7,
+    spikeSpeedScale: 0.072,
+    spikeBonusKnockback: 1850,
+  },
+  BUMPER_SAC: {
+    id: "BUMPER_SAC",
+    name: "Bumper Sac",
+    shortLabel: "Bumper",
+    role: "Elastic Ring-Out",
+    description: "Pressurized elastic bladder (e = 1.15). Passively pinballs foes; Space triggers a radial shockwave blast.",
+    accentColor: "#f59e0b",
+    mass: 2.8,
+    radius: 13.5,
+    restitution: 1.15,
+    socketDistance: 37,
+    cooldownTicks: 105,
+    bumperBlastRadius: 155,
+    bumperBlastImpulse: 4400,
+    bumperBlastDamage: 8,
+  },
+  HARPOON_TENDRIL: {
+    id: "HARPOON_TENDRIL",
+    name: "Harpoon Tendril",
+    shortLabel: "Harpoon",
+    role: "Tether & Whip",
+    description: "Fires a barbed bio-tether (J/E/Shift). Latches for 2.5s to reel targets in or whip them out of the arena.",
+    accentColor: "#2dd4bf",
+    mass: 2.6,
+    radius: 11.5,
+    restitution: 0.45,
+    socketDistance: 37,
+    cooldownTicks: 150,
+    harpoonSpeed: 740,
+    harpoonRangeTicks: 42,
+    harpoonTetherTicks: 150,
+    harpoonRestLength: 92,
+    harpoonStiffness: 18,
+    harpoonDamping: 2.8,
+  },
+  RECOIL_SPITTER: {
+    id: "RECOIL_SPITTER",
+    name: "Recoil Spitter",
+    shortLabel: "Spitter",
+    role: "Acid & Recoil Thrust",
+    description: "Launches heavy acid globs (J/E/Shift) with equal-and-opposite Newton's 3rd law recoil. Mount rear for rocket kiting.",
+    accentColor: "#a3e635",
+    mass: 3.0,
+    radius: 12,
+    restitution: 0.45,
+    socketDistance: 37,
+    cooldownTicks: 38,
+    spitterGlobSpeed: 560,
+    spitterGlobRadius: 9,
+    spitterGlobDamage: 15,
+    spitterGlobKnockback: 1800,
+    spitterGlobTicks: 64,
+    spitterRecoilImpulse: 2200,
+  },
+  GRINDER_MAW: {
+    id: "GRINDER_MAW",
+    name: "Grinder Maw",
+    shortLabel: "Maw",
+    role: "Shred & Snare",
+    description: "Churning mandible cluster. Continuously shreds targets in contact while applying gripping snare impulse.",
+    accentColor: "#fb7185",
+    mass: 4.2,
+    radius: 13.5,
+    restitution: 0.25,
+    socketDistance: 37,
+    cooldownTicks: 7,
+    grinderDamagePerHit: 4.2,
+    grinderSnareImpulse: 880,
+    grinderTickCooldown: 7,
+  },
+  VOLATILE_BLISTER: {
+    id: "VOLATILE_BLISTER",
+    name: "Volatile Blister",
+    shortLabel: "Blister",
+    role: "Explosive Ring-Out",
+    description: "Detonates on hard impact or manual Fire (J/E/Shift) for massive radial blast + knockback. Regrows after 6s.",
+    accentColor: "#ef4444",
+    mass: 2.2,
+    radius: 13,
+    restitution: 0.5,
+    socketDistance: 37,
+    cooldownTicks: 24,
+    blisterTriggerSpeed: 175,
+    blisterExplosionRadius: 175,
+    blisterExplosionImpulse: 6100,
+    blisterSelfRecoilImpulse: 2100,
+    blisterExplosionDamage: 26,
+    blisterRegrowTicks: 6 * 60,
+  },
+  CHITIN_PLATE: {
+    id: "CHITIN_PLATE",
+    name: "Chitin Plate",
+    shortLabel: "Chitin",
+    role: "Heavy Armor & Mass",
+    description: "Dense calcified carapace. Greatly boosts mass and inertia while cutting incoming hits on its arc by 75%.",
+    accentColor: "#94a3b8",
+    mass: 7.5,
+    radius: 14,
+    restitution: 0.18,
+    socketDistance: 36,
+    cooldownTicks: 0,
+    chitinDamageReduction: 0.75,
+  },
+};
+
+export const ALL_ORGAN_IDS: readonly OrganId[] = [
+  "JET_FLAGELLA",
+  "BONE_SPIKE",
+  "BUMPER_SAC",
+  "HARPOON_TENDRIL",
+  "RECOIL_SPITTER",
+  "GRINDER_MAW",
+  "VOLATILE_BLISTER",
+  "CHITIN_PLATE",
+];
