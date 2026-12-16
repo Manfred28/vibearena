@@ -1,0 +1,6 @@
+{
+  "name": "Warband Arena Sandbox",
+  "description": "Deterministic 2D top-down asymmetric warband auto-battler simulation, interactive Canvas sandbox, and headless balance runner.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
