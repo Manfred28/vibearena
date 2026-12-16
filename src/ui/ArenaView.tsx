@@ -10,8 +10,15 @@ import {
   Sparkles,
   Crosshair,
   Keyboard,
+  Heart,
 } from "lucide-react";
-import { MUTATION_SPECS, ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS } from "../config.ts";
+import {
+  CORE_BODY_PLANS,
+  MUTATION_SPECS,
+  ORGAN_SPECS,
+  SIM_CONFIG,
+  SYNERGY_SPECS,
+} from "../config.ts";
 import { soundEngine } from "../audio/soundEngine.ts";
 import {
   renderArenaSnapshot,
@@ -28,6 +35,7 @@ import type {
   ControlScheme,
   CreatureBlueprint,
   GameMode,
+  OrganId,
   SimSnapshot,
 } from "../sim/types.ts";
 import { useKeyboardInput } from "./useKeyboardInput.ts";
@@ -37,10 +45,15 @@ interface ArenaViewProps {
   controlScheme: ControlScheme;
   onChangeControlScheme: (next: ControlScheme) => void;
   roundIndex: number;
+  gauntletHearts?: number;
   seed: number;
   playerBlueprint: CreatureBlueprint;
   opponentBlueprints: CreatureBlueprint[];
-  onMatchComplete: (playerWon: boolean) => void;
+  onMatchComplete: (
+    playerWon: boolean,
+    nemesisOrganId?: OrganId | null,
+    nemesisDamage?: number
+  ) => void;
   onRematch: () => void;
   onBackToLab: () => void;
 }
@@ -72,6 +85,8 @@ interface HudState {
     apexSurged: boolean;
   }>;
   koCause: string | null;
+  nemesisOrganId: OrganId | null;
+  nemesisDamage: number;
 }
 
 export const ArenaView: React.FC<ArenaViewProps> = ({
@@ -79,6 +94,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   controlScheme,
   onChangeControlScheme,
   roundIndex,
+  gauntletHearts = SIM_CONFIG.gauntletMaxHearts,
   seed,
   playerBlueprint,
   opponentBlueprints,
@@ -118,38 +134,46 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     [playerBlueprint.organs]
   );
 
-  const [hud, setHud] = useState<HudState>(() => ({
-    tick: 0,
-    winnerId: null,
-    playerHp: SIM_CONFIG.coreMaxHp,
-    playerMaxHp: SIM_CONFIG.coreMaxHp,
-    playerAlive: true,
-    playerIntactLimbs: playerBlueprint.organs.length,
-    playerTotalLimbs: playerBlueprint.organs.length,
-    playerSuperchargeSec: 0,
-    playerApexSurgeSec: 0,
-    playerSpeed: 0,
-    playerSpin: 0,
-    activeBloomCount: 0,
-    apexBloomActive: false,
-    opponents: opponentBlueprints.map((bp, i) => ({
-      id: i + 2,
-      name: bp.name,
-      color: bp.color,
-      hp: SIM_CONFIG.coreMaxHp,
-      maxHp: SIM_CONFIG.coreMaxHp,
-      alive: true,
-      intactLimbs: bp.organs.length,
-      totalLimbs: bp.organs.length,
-      supercharged: false,
-      apexSurged: false,
-    })),
-    koCause: null,
-  }));
+  const [hud, setHud] = useState<HudState>(() => {
+    const playerPlan = CORE_BODY_PLANS[playerBlueprint.coreBodyPlan ?? "DRIFTER"];
+    return {
+      tick: 0,
+      winnerId: null,
+      playerHp: playerPlan.maxHp,
+      playerMaxHp: playerPlan.maxHp,
+      playerAlive: true,
+      playerIntactLimbs: playerBlueprint.organs.length,
+      playerTotalLimbs: playerBlueprint.organs.length,
+      playerSuperchargeSec: 0,
+      playerApexSurgeSec: 0,
+      playerSpeed: 0,
+      playerSpin: 0,
+      activeBloomCount: 0,
+      apexBloomActive: false,
+      opponents: opponentBlueprints.map((bp, i) => {
+        const oppPlan = CORE_BODY_PLANS[bp.coreBodyPlan ?? "DRIFTER"];
+        return {
+          id: i + 2,
+          name: bp.name,
+          color: bp.color,
+          hp: oppPlan.maxHp,
+          maxHp: oppPlan.maxHp,
+          alive: true,
+          intactLimbs: bp.organs.length,
+          totalLimbs: bp.organs.length,
+          supercharged: false,
+          apexSurged: false,
+        };
+      }),
+      koCause: null,
+      nemesisOrganId: null,
+      nemesisDamage: 0,
+    };
+  });
 
   const spawnsKey = useMemo(
     () =>
-      `${seed}|${playerBlueprint.id}|${playerBlueprint.organs.length}|${(
+      `${seed}|${playerBlueprint.id}|${playerBlueprint.coreBodyPlan ?? "DRIFTER"}|${playerBlueprint.organs.length}|${(
         playerBlueprint.mutations ?? []
       ).join(",")}|${opponentBlueprints.map((b) => b.id).join(",")}`,
     [seed, playerBlueprint, opponentBlueprints]
@@ -240,6 +264,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         apexBloomActive: activeBlooms.some((b) => b.isApex),
         opponents: opps,
         koCause,
+        nemesisOrganId: snap.playerNemesisOrganId ?? null,
+        nemesisDamage: snap.playerNemesisDamage ?? 0,
       });
     };
 
@@ -468,12 +494,32 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         <div className="w-72 bg-[#0b1722]/88 backdrop-blur-sm border border-cyan-400/50 rounded-xl px-3.5 py-2.5">
           <div className="flex items-baseline justify-between gap-2">
             <span className="text-xs font-semibold text-cyan-200 truncate">
-              {playerBlueprint.name} (You)
+              {playerBlueprint.name} ·{" "}
+              <span className="text-slate-400 font-normal">
+                {CORE_BODY_PLANS[playerBlueprint.coreBodyPlan ?? "DRIFTER"].name}
+              </span>
             </span>
-            <span className="text-xs font-mono tabular-nums text-slate-100">
+            <span className="text-xs font-mono tabular-nums text-slate-100 shrink-0">
               {Math.ceil(hud.playerHp)} / {hud.playerMaxHp}
             </span>
           </div>
+          {mode === "GAUNTLET" && (
+            <div className="mt-1 flex items-center gap-1 text-[11px] text-rose-300">
+              {Array.from({ length: SIM_CONFIG.gauntletMaxHearts }, (_, i) => (
+                <Heart
+                  key={i}
+                  className={`w-3 h-3 ${
+                    i < gauntletHearts
+                      ? "fill-rose-400 text-rose-400"
+                      : "text-slate-700"
+                  }`}
+                />
+              ))}
+              <span className="ml-1 font-mono tabular-nums text-[10px] text-slate-400">
+                Round {roundIndex + 1}/5
+              </span>
+            </div>
+          )}
           <div className="mt-1.5 h-2 rounded-full bg-slate-900 overflow-hidden">
             <div
               className="h-full transition-[width] duration-75"
@@ -842,6 +888,53 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </span>
             </div>
 
+            {mode === "GAUNTLET" && !playerWon && (() => {
+              const remainingHearts = Math.max(0, gauntletHearts - 1);
+              const nemesisSpec = hud.nemesisOrganId
+                ? ORGAN_SPECS[hud.nemesisOrganId]
+                : null;
+              return (
+                <div className="rounded-xl bg-rose-950/40 border border-rose-500/35 px-3.5 py-2.5 text-left flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-rose-200">
+                      {remainingHearts > 0
+                        ? `−1 Heart · ${remainingHearts}/${SIM_CONFIG.gauntletMaxHearts} Left`
+                        : "Run Over · 0 Hearts Left"}
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {Array.from({ length: SIM_CONFIG.gauntletMaxHearts }, (_, i) => (
+                        <Heart
+                          key={i}
+                          className={`w-3.5 h-3.5 ${
+                            i < remainingHearts
+                              ? "fill-rose-400 text-rose-400"
+                              : "text-slate-700"
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                  {nemesisSpec && hud.nemesisDamage > 0 && (
+                    <div className="text-[11px] text-amber-200/90 flex items-center gap-1.5">
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: nemesisSpec.accentColor }}
+                      />
+                      <span>
+                        Top threat: <strong>{nemesisSpec.name}</strong> (
+                        {Math.round(hud.nemesisDamage)} dmg)
+                      </span>
+                    </div>
+                  )}
+                  {remainingHearts > 0 && (
+                    <div className="text-[11px] text-cyan-300/90">
+                      +1 Free Draft Reroll granted for your counter-build.
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             <div className="flex flex-col gap-2">
               {mode === "GAUNTLET" && playerWon ? (
                 <button
@@ -854,23 +947,35 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     ? `Milestone Dual-Draft & Round ${roundIndex + 2}`
                     : `Draft Organ / Mutation & Round ${roundIndex + 2}`}
                 </button>
-              ) : (
+              ) : mode === "GAUNTLET" && !playerWon ? (
                 <button
-                  onClick={onRematch}
-                  className="w-full py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  onClick={() =>
+                    onMatchComplete(false, hud.nemesisOrganId, hud.nemesisDamage)
+                  }
+                  className="w-full py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm transition-colors cursor-pointer"
                 >
-                  <RotateCcw className="w-4 h-4" />
-                  {mode === "GAUNTLET" ? `Retry Round ${roundIndex + 1}` : "Rematch"}
+                  {gauntletHearts - 1 > 0
+                    ? "Return to Lab (+1 Free Reroll)"
+                    : "Start New Gauntlet"}
                 </button>
+              ) : (
+                <>
+                  <button
+                    onClick={onRematch}
+                    className="w-full py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    Rematch
+                  </button>
+                  <button
+                    onClick={onBackToLab}
+                    className="w-full py-2 px-4 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    Retune in Creature Lab
+                  </button>
+                </>
               )}
-
-              <button
-                onClick={onBackToLab}
-                className="w-full py-2 px-4 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                Retune in Creature Lab
-              </button>
             </div>
           </div>
         </div>

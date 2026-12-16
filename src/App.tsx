@@ -7,11 +7,16 @@ import {
   getGauntletBiomassBudget,
 } from "./config.ts";
 import { soundEngine } from "./audio/soundEngine.ts";
-import { BOT_ARCHETYPES, PLAYER_STARTER_BLUEPRINT } from "./sim/botAI.ts";
-import { snapOrganToSurface } from "./sim/organs.ts";
+import {
+  BOT_ARCHETYPES,
+  PLAYER_STARTER_BLUEPRINT,
+  createStarterBlueprint,
+} from "./sim/botAI.ts";
+import { rescaleBlueprintForCorePlan, snapOrganToSurface } from "./sim/organs.ts";
 import { SeededPRNG } from "./sim/prng.ts";
 import type {
   ControlScheme,
+  CoreBodyPlanId,
   CreatureBlueprint,
   GameMode,
   MutationId,
@@ -22,6 +27,11 @@ import { ArenaView } from "./ui/ArenaView.tsx";
 import { CreatureLab, type DraftBatch, type DraftOffer } from "./ui/CreatureLab.tsx";
 
 type ScreenState = "LAB" | "ARENA";
+
+export interface NemesisHint {
+  organId: OrganId;
+  damage: number;
+}
 
 const CONTROL_SCHEME_KEY = "abyssal_hunter_control_scheme";
 
@@ -38,6 +48,7 @@ function loadControlScheme(): ControlScheme {
 function cloneBlueprint(bp: CreatureBlueprint): CreatureBlueprint {
   return {
     ...bp,
+    coreBodyPlan: bp.coreBodyPlan ?? "DRIFTER",
     organs: bp.organs.map((o) => ({ ...o })),
     mutations: (bp.mutations ?? []).slice(),
   };
@@ -50,7 +61,8 @@ function cloneBlueprint(bp: CreatureBlueprint): CreatureBlueprint {
 function findAutoSnapNode(
   existingNodes: readonly OrganNode[],
   organId: OrganId,
-  biomassBudget: number
+  biomassBudget: number,
+  coreBodyPlan: CoreBodyPlanId = "DRIFTER"
 ): OrganNode | null {
   const probeRadii = [52, 86, 118];
   const probeAngles = [
@@ -75,6 +87,7 @@ function findAutoSnapNode(
         cursorLocalX: Math.cos(a) * r,
         cursorLocalY: Math.sin(a) * r,
         biomassBudget,
+        coreBodyPlan,
       });
       if (res.valid) return res.node;
     }
@@ -160,11 +173,19 @@ export function App() {
   const [matchSeed, setMatchSeed] = useState(4201);
   const [opponentIndex, setOpponentIndex] = useState(0);
 
+  // 3-Heart Gauntlet & Bench Digest economy state
+  const [hearts, setHearts] = useState<number>(SIM_CONFIG.gauntletMaxHearts);
+  const [bonusBiomass, setBonusBiomass] = useState<number>(0);
+  const [freeRerolls, setFreeRerolls] = useState<number>(0);
+  const [coreChosenForRun, setCoreChosenForRun] = useState<boolean>(false);
+  const [nemesisHint, setNemesisHint] = useState<NemesisHint | null>(null);
+  const [rerollNonce, setRerollNonce] = useState<number>(1);
+
   const [blueprint, setBlueprint] = useState<CreatureBlueprint>(() =>
     cloneBlueprint(PLAYER_STARTER_BLUEPRINT)
   );
   const [ownedBench, setOwnedBench] = useState<OrganId[]>([]);
-  // Gauntlet starts with an immediate Round 1 Starter Draft (Pick 1 of 3) so synergy kicks in from Round 1!
+  // Gauntlet starts with an immediate Round 1 Starter Draft (Pick 1 of 3) once Core Body-Plan is chosen
   const [draftQueue, setDraftQueue] = useState<DraftBatch[]>(() => [
     generateMixedDraftBatch(4208, [], "Round 1 Starter Draft — Pick 1"),
   ]);
@@ -172,10 +193,26 @@ export function App() {
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
   const [volume, setVolume] = useState(() => soundEngine.getVolume());
 
+  const coreBodyPlan: CoreBodyPlanId = blueprint.coreBodyPlan ?? "DRIFTER";
   const biomassBudget =
     mode === "GAUNTLET"
-      ? getGauntletBiomassBudget(roundIndex)
+      ? getGauntletBiomassBudget(roundIndex, coreBodyPlan, bonusBiomass)
       : SIM_CONFIG.sandboxBiomassCap;
+
+  const resetGauntletRun = useCallback((seedOffset: number) => {
+    setRoundIndex(0);
+    setOpponentIndex(0);
+    setHearts(SIM_CONFIG.gauntletMaxHearts);
+    setBonusBiomass(0);
+    setFreeRerolls(0);
+    setCoreChosenForRun(false);
+    setNemesisHint(null);
+    setBlueprint(cloneBlueprint(PLAYER_STARTER_BLUEPRINT));
+    setOwnedBench([]);
+    setDraftQueue([
+      generateMixedDraftBatch(seedOffset, [], "Round 1 Starter Draft — Pick 1"),
+    ]);
+  }, []);
 
   const handleChangeControlScheme = useCallback((next: ControlScheme) => {
     setControlScheme(next);
@@ -209,17 +246,34 @@ export function App() {
     setMode(nextMode);
     setScreen("LAB");
     if (nextMode === "GAUNTLET") {
-      setRoundIndex(0);
-      setOpponentIndex(0);
-      setBlueprint(cloneBlueprint(PLAYER_STARTER_BLUEPRINT));
-      setOwnedBench([]);
-      setDraftQueue([
-        generateMixedDraftBatch(matchSeed + 23, [], "Round 1 Starter Draft — Pick 1"),
-      ]);
+      resetGauntletRun(matchSeed + 23);
     } else {
       setDraftQueue([]);
+      setNemesisHint(null);
     }
   };
+
+  const handleSelectCorePlan = useCallback(
+    (plan: CoreBodyPlanId) => {
+      soundEngine.unlock();
+      if (mode === "GAUNTLET") {
+        setBlueprint(cloneBlueprint(createStarterBlueprint(plan)));
+        setOwnedBench([]);
+        setCoreChosenForRun(true);
+        setNemesisHint(null);
+        setDraftQueue([
+          generateMixedDraftBatch(
+            matchSeed + 41 + plan.length * 13,
+            [],
+            "Round 1 Starter Draft — Pick 1"
+          ),
+        ]);
+      } else {
+        setBlueprint((prev) => rescaleBlueprintForCorePlan(prev, plan));
+      }
+    },
+    [mode, matchSeed]
+  );
 
   const handleClaimDraft = useCallback(
     (offer: DraftOffer) => {
@@ -227,11 +281,17 @@ export function App() {
         const autoNode = findAutoSnapNode(
           blueprint.organs,
           offer.organId,
-          biomassBudget
+          biomassBudget,
+          coreBodyPlan
         );
         if (autoNode) {
           setBlueprint((prev) => {
-            const candidate = findAutoSnapNode(prev.organs, offer.organId, biomassBudget);
+            const candidate = findAutoSnapNode(
+              prev.organs,
+              offer.organId,
+              biomassBudget,
+              prev.coreBodyPlan ?? "DRIFTER"
+            );
             if (!candidate) return prev;
             return {
               ...prev,
@@ -251,14 +311,71 @@ export function App() {
       }
       setDraftQueue((prev) => prev.slice(1));
     },
-    [blueprint.organs, biomassBudget]
+    [blueprint.organs, biomassBudget, coreBodyPlan]
+  );
+
+  const handleRerollDraft = useCallback(() => {
+    if (freeRerolls <= 0) return;
+    soundEngine.unlock();
+    const nextNonce = rerollNonce + 1;
+    setRerollNonce(nextNonce);
+    setFreeRerolls((r) => Math.max(0, r - 1));
+    const seed = matchSeed + nextNonce * 173 + roundIndex * 31;
+    const equippedMuts = blueprint.mutations ?? [];
+
+    setDraftQueue((prev) => {
+      if (prev.length === 0) {
+        return [
+          generateMixedDraftBatch(
+            seed,
+            equippedMuts,
+            `Counter-Draft (Round ${roundIndex + 1}) — Pick 1`
+          ),
+        ];
+      }
+      const head = prev[0];
+      const isMutationOnly = head.offers.every((o) => o.kind === "MUTATION");
+      if (isMutationOnly) {
+        const prng = new SeededPRNG(seed);
+        const available = ALL_MUTATION_IDS.filter((m) => !equippedMuts.includes(m));
+        const pool = available.length >= 3 ? available : ALL_MUTATION_IDS;
+        const picked = prng.shuffle(pool).slice(0, 3);
+        const rerolled: DraftBatch = {
+          ...head,
+          offers: picked.map((mutationId) => ({ kind: "MUTATION", mutationId })),
+        };
+        return [rerolled, ...prev.slice(1)];
+      }
+      const rerolled = generateMixedDraftBatch(seed, equippedMuts, head.title);
+      return [rerolled, ...prev.slice(1)];
+    });
+  }, [freeRerolls, rerollNonce, matchSeed, roundIndex, blueprint.mutations]);
+
+  const handleDigestBenchOrgan = useCallback(
+    (benchIndex: number, reward: "BIOMASS" | "REROLL") => {
+      if (benchIndex < 0 || benchIndex >= ownedBench.length) return;
+      if (reward === "BIOMASS" && bonusBiomass >= SIM_CONFIG.gauntletMaxBonusBiomass) {
+        return;
+      }
+      soundEngine.unlock();
+      setOwnedBench((prev) => prev.filter((_, i) => i !== benchIndex));
+      if (reward === "BIOMASS") {
+        setBonusBiomass((b) => Math.min(SIM_CONFIG.gauntletMaxBonusBiomass, b + 1));
+      } else {
+        setFreeRerolls((r) => r + 1);
+      }
+    },
+    [ownedBench.length, bonusBiomass]
   );
 
   const handleEnterArena = useCallback(() => {
     soundEngine.unlock();
+    if (mode === "GAUNTLET" && !coreChosenForRun) {
+      setCoreChosenForRun(true);
+    }
     setMatchSeed((s) => s + 17);
     setScreen("ARENA");
-  }, []);
+  }, [mode, coreChosenForRun]);
 
   const handleRematch = useCallback(() => {
     soundEngine.unlock();
@@ -266,48 +383,60 @@ export function App() {
   }, []);
 
   const handleMatchComplete = useCallback(
-    (playerWon: boolean) => {
-      if (mode === "GAUNTLET" && playerWon) {
-        if (roundIndex >= 4) {
-          const resetSeed = matchSeed + 109;
-          setRoundIndex(0);
-          setOpponentIndex(0);
-          setBlueprint(cloneBlueprint(PLAYER_STARTER_BLUEPRINT));
-          setOwnedBench([]);
-          setDraftQueue([
-            generateMixedDraftBatch(resetSeed, [], "Round 1 Starter Draft — Pick 1"),
-          ]);
-          setScreen("LAB");
-        } else {
-          const nextRound = roundIndex + 1;
-          setRoundIndex(nextRound);
-          setOpponentIndex(nextRound);
-          const draftSeed = matchSeed + nextRound * 97;
-          // Milestone Dual-Pick after Round 1 (roundIndex 0) and Round 3 (roundIndex 2)
-          if (roundIndex === 0 || roundIndex === 2) {
-            setDraftQueue(
-              generateMilestoneDualBatches(
-                draftSeed,
-                blueprint.mutations ?? [],
-                nextRound + 1
-              )
-            );
+    (playerWon: boolean, nemesisOrganId?: OrganId | null, nemesisDamage?: number) => {
+      if (mode === "GAUNTLET") {
+        if (playerWon) {
+          setNemesisHint(null);
+          if (roundIndex >= 4) {
+            resetGauntletRun(matchSeed + 109);
+            setScreen("LAB");
           } else {
-            setDraftQueue([
-              generateMixedDraftBatch(
-                draftSeed,
-                blueprint.mutations ?? [],
-                `Round ${nextRound + 1} Draft — Pick 1`
-              ),
-            ]);
+            const nextRound = roundIndex + 1;
+            setRoundIndex(nextRound);
+            setOpponentIndex(nextRound);
+            const draftSeed = matchSeed + nextRound * 97;
+            // Milestone Dual-Pick after Round 1 (roundIndex 0) and Round 3 (roundIndex 2)
+            if (roundIndex === 0 || roundIndex === 2) {
+              setDraftQueue(
+                generateMilestoneDualBatches(
+                  draftSeed,
+                  blueprint.mutations ?? [],
+                  nextRound + 1
+                )
+              );
+            } else {
+              setDraftQueue([
+                generateMixedDraftBatch(
+                  draftSeed,
+                  blueprint.mutations ?? [],
+                  `Round ${nextRound + 1} Draft — Pick 1`
+                ),
+              ]);
+            }
+            setScreen("LAB");
           }
-          setScreen("LAB");
+        } else {
+          // 3-Heart Gauntlet Defeat: -1 Heart, +1 Free Draft Reroll & Nemesis Organ Hint
+          const remaining = Math.max(0, hearts - 1);
+          if (remaining <= 0) {
+            resetGauntletRun(matchSeed + 157);
+            setScreen("LAB");
+          } else {
+            setHearts(remaining);
+            setFreeRerolls((r) => r + 1);
+            setNemesisHint(
+              nemesisOrganId
+                ? { organId: nemesisOrganId, damage: Math.round(nemesisDamage ?? 0) }
+                : null
+            );
+            setScreen("LAB");
+          }
         }
       } else {
         setScreen("LAB");
       }
     },
-    [mode, roundIndex, matchSeed, blueprint.mutations]
+    [mode, roundIndex, matchSeed, blueprint.mutations, hearts, resetGauntletRun]
   );
 
   const opponentBlueprints = useMemo(() => {
@@ -438,15 +567,24 @@ export function App() {
           mode={mode}
           controlScheme={controlScheme}
           roundIndex={roundIndex}
+          hearts={hearts}
+          bonusBiomass={bonusBiomass}
+          freeRerolls={freeRerolls}
+          coreChosenForRun={coreChosenForRun}
+          nemesisHint={nemesisHint}
+          onDismissNemesisHint={() => setNemesisHint(null)}
           biomassBudget={biomassBudget}
           blueprint={blueprint}
           ownedBench={ownedBench}
           draftBatch={activeDraftBatch}
           opponentIndex={opponentIndex}
           onChangeOpponentIndex={setOpponentIndex}
+          onSelectCorePlan={handleSelectCorePlan}
           onUpdateBlueprint={setBlueprint}
           onUpdateBench={setOwnedBench}
           onClaimDraft={handleClaimDraft}
+          onRerollDraft={handleRerollDraft}
+          onDigestBenchOrgan={handleDigestBenchOrgan}
           onEnterArena={handleEnterArena}
         />
       ) : (
@@ -455,6 +593,7 @@ export function App() {
           controlScheme={controlScheme}
           onChangeControlScheme={handleChangeControlScheme}
           roundIndex={roundIndex}
+          gauntletHearts={hearts}
           seed={matchSeed}
           playerBlueprint={blueprint}
           opponentBlueprints={opponentBlueprints}

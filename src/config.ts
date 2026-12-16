@@ -1,9 +1,31 @@
-import type { MutationId, OrganId, SynergyId } from "./sim/types.ts";
+import type {
+  CoreBodyPlanId,
+  MutationId,
+  OrganDepth,
+  OrganId,
+  OrganSizeClass,
+  SynergyId,
+} from "./sim/types.ts";
+
+export interface CoreBodyPlanSpec {
+  id: CoreBodyPlanId;
+  name: string;
+  tagline: string;
+  radius: number;
+  mass: number;
+  maxHp: number;
+  turnTorqueMult: number;
+  cruiseMult: number;
+  startBiomass: number;
+  accentColor: string;
+}
 
 export interface OrganSpec {
   id: OrganId;
   name: string;
   shortLabel: string;
+  sizeClass: OrganSizeClass;
+  maxDepth: OrganDepth;
   role: string;
   keybindHint: string;
   description: string;
@@ -14,6 +36,7 @@ export interface OrganSpec {
   radius: number;
   restitution: number;
   cooldownTicks: number;
+  limbDamageBonusMult?: number;
   // Optional organ-specific parameters
   continuousThrust?: number;
   burstImpulse?: number;
@@ -67,11 +90,62 @@ export interface MutationSpec {
   description: string;
 }
 
-export function getGauntletBiomassBudget(roundIndex: number): number {
-  return Math.min(
+export const CORE_BODY_PLANS: Record<CoreBodyPlanId, CoreBodyPlanSpec> = {
+  DART: {
+    id: "DART",
+    name: "Dart",
+    tagline: "Razor-fast whip hunter with high turn agility and lean core.",
+    radius: 23,
+    mass: 7,
+    maxHp: 210,
+    turnTorqueMult: 1.35,
+    cruiseMult: 1.15,
+    startBiomass: 12,
+    accentColor: "#38bdf8",
+  },
+  DRIFTER: {
+    id: "DRIFTER",
+    name: "Drifter",
+    tagline: "Balanced abyssal hull built for versatile branching loadouts.",
+    radius: 30,
+    mass: 11,
+    maxHp: 260,
+    turnTorqueMult: 1.0,
+    cruiseMult: 1.0,
+    startBiomass: 14,
+    accentColor: "#22d3ee",
+  },
+  LEVIATHAN: {
+    id: "LEVIATHAN",
+    name: "Leviathan",
+    tagline: "Colossal armored dreadnought with high HP and starting Biomass.",
+    radius: 39,
+    mass: 18,
+    maxHp: 340,
+    turnTorqueMult: 0.72,
+    cruiseMult: 0.88,
+    startBiomass: 17,
+    accentColor: "#f59e0b",
+  },
+};
+
+export const ALL_CORE_BODY_PLAN_IDS: readonly CoreBodyPlanId[] = [
+  "DART",
+  "DRIFTER",
+  "LEVIATHAN",
+];
+
+export function getGauntletBiomassBudget(
+  roundIndex: number,
+  coreBodyPlan: CoreBodyPlanId = "DRIFTER",
+  bonusBiomass = 0
+): number {
+  const plan = CORE_BODY_PLANS[coreBodyPlan];
+  const roundCap = Math.min(
     SIM_CONFIG.gauntletBiomassMax,
-    SIM_CONFIG.gauntletBiomassStart + Math.max(0, roundIndex) * SIM_CONFIG.gauntletBiomassPerRound
+    plan.startBiomass + Math.max(0, roundIndex) * SIM_CONFIG.gauntletBiomassPerRound
   );
+  return roundCap + Math.max(0, Math.min(SIM_CONFIG.gauntletMaxBonusBiomass, bonusBiomass));
 }
 
 export const SIM_CONFIG = {
@@ -87,17 +161,19 @@ export const SIM_CONFIG = {
   maxOrgansPerCreature: 16,
   organOverlapFactor: 0.85,        // Non-overlap threshold: dist >= (rA + rB) * 0.85
   organSnapEmbedFactor: 0.72,      // Organic surface snap distance: rParent + rChild * 0.72
-  organProximitySynergyPad: 12,    // Proximity synergy triggers within rA + rB + 12px (or parent-child)
+  organProximitySynergyPad: 12,    // Proximity synergy triggers within rA + rB + 12px (or parent-child / 1-hop Spine)
   gauntletBiomassStart: 14,
   gauntletBiomassPerRound: 5,
   gauntletBiomassMax: 34,
-  sandboxBiomassCap: 40,
+  gauntletMaxHearts: 3,
+  gauntletMaxBonusBiomass: 4,
+  sandboxBiomassCap: 44,
 
-  // Body & Kinetic Drag Physics
+  // Body & Kinetic Drag Physics (DRIFTER default baseline)
   coreRadius: 30,
-  coreMass: 10,
+  coreMass: 11,
   coreRestitution: 0.55,
-  coreMaxHp: 255,
+  coreMaxHp: 260,
   linearDampingRate: 0.85,
   angularDampingRate: 1.25,
   maxSpeed: 740,
@@ -108,6 +184,7 @@ export const SIM_CONFIG = {
   limbCoreBleedShare: 0.25,        // 25% bleeds to creature core HP
   limbSeverCoreShock: 10,          // Structural shock to core when a limb breaks off
   limbRegrowHpFraction: 0.7,       // Regrown limb returns at 70% max limb HP
+  limbDamagedVisualThreshold: 0.45,// Below 45% HP renders fractures & flicker
   scrapRadius: 12,
   scrapHealAmount: 18,
   scrapLifetimeTicks: 22 * 60,     // 22s drift lifetime
@@ -266,19 +343,39 @@ export const SIM_CONFIG = {
 } as const;
 
 export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
+  CALCIFIED_SPINE: {
+    id: "CALCIFIED_SPINE",
+    name: "Calcified Spine",
+    shortLabel: "Spine",
+    sizeClass: "SMALL",
+    maxDepth: 3,
+    role: "Bone Conduit (1-Hop)",
+    keybindHint: "Passive Conduit",
+    description:
+      "Durable 95-HP structural bone segment for extending whip-tails. Acts as a 1-hop Neural Conduit so two organs attached to the same Spine trigger synergies.",
+    accentColor: "#cbd5e1",
+    biomassCost: 1,
+    limbMaxHp: 95,
+    mass: 1.4,
+    radius: 10,
+    restitution: 0.45,
+    cooldownTicks: 0,
+  },
   JET_FLAGELLA: {
     id: "JET_FLAGELLA",
     name: "Jet Flagella",
     shortLabel: "Jet",
+    sizeClass: "SMALL",
+    maxDepth: 3,
     role: "Propulsion & Torque",
     keybindHint: "WASD / RMB / Space",
     description:
       "Directional propulsion nozzle with real rotational leverage. Mount radially for clean gimbal swim, or angled >=45° off-radial for high-RPM Beyblade spin.",
     accentColor: "#38bdf8",
     biomassCost: 2,
-    limbMaxHp: 48,
+    limbMaxHp: 42,
     mass: 1.7,
-    radius: 11,
+    radius: 10.5,
     restitution: 0.45,
     cooldownTicks: 0,
     continuousThrust: 3450,
@@ -289,114 +386,37 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     id: "BONE_SPIKE",
     name: "Bone Spike",
     shortLabel: "Spike",
-    role: "Kinetic Puncture & Whip",
+    sizeClass: "SMALL",
+    maxDepth: 3,
+    role: "Whip Puncture (1.35x Limb)",
     keybindHint: "Passive / Mouse-Whip",
     description:
-      "Serrated calcified lance. Chain onto depth-2/3 tails and flick your mouse cursor to whip the tip past 500 px/s for massive limb-shearing damage.",
+      "Serrated calcified lance. Mount on depth-2/3 Spine tails and flick your mouse cursor to whip past 260 px/s for 1.35x limb-shearing damage.",
     accentColor: "#f8fafc",
     biomassCost: 2,
-    limbMaxHp: 60,
-    mass: 3.1,
-    radius: 12.5,
+    limbMaxHp: 55,
+    mass: 2.8,
+    radius: 11,
     restitution: 0.6,
     cooldownTicks: 9,
+    limbDamageBonusMult: 1.35,
     spikeBaseDamage: 10.5,
     spikeSpeedScale: 0.088,
     spikeBonusKnockback: 3400,
-  },
-  BUMPER_SAC: {
-    id: "BUMPER_SAC",
-    name: "Bumper Sac",
-    shortLabel: "Bumper",
-    role: "Elastic Shockwave",
-    keybindHint: "Passive / RMB / Space",
-    description:
-      "Pressurized elastic bladder (restitution 1.15). Passively pinballs foes and Spore Mines; RMB/Space fires a radial shockwave blast.",
-    accentColor: "#f59e0b",
-    biomassCost: 3,
-    limbMaxHp: 60,
-    mass: 2.7,
-    radius: 13.5,
-    restitution: 1.15,
-    cooldownTicks: 102,
-    bumperBlastRadius: 190,
-    bumperBlastImpulse: 11200,
-    bumperBlastDamage: 15,
-  },
-  HARPOON_TENDRIL: {
-    id: "HARPOON_TENDRIL",
-    name: "Harpoon Tendril",
-    shortLabel: "Harpoon",
-    role: "Tether & Whip",
-    keybindHint: "LMB / J / Shift",
-    description:
-      "Launches a barbed bio-tether that latches onto enemies OR Spore Mines for 2.5s. Flick your aim and boost to whip tethered prey into hazards or spikes.",
-    accentColor: "#2dd4bf",
-    biomassCost: 3,
-    limbMaxHp: 48,
-    mass: 2.5,
-    radius: 11.5,
-    restitution: 0.5,
-    cooldownTicks: 104,
-    harpoonSpeed: 940,
-    harpoonRangeTicks: 48,
-    harpoonTetherTicks: 155,
-    harpoonRestLength: 92,
-    harpoonStiffness: 92,
-    harpoonDamping: 7.5,
-  },
-  RECOIL_SPITTER: {
-    id: "RECOIL_SPITTER",
-    name: "Recoil Spitter",
-    shortLabel: "Spitter",
-    role: "Acid & Recoil Thrust",
-    keybindHint: "LMB / J / Shift",
-    description:
-      "Fires heavy acid globs with violent Newton's 3rd Law recoil. Mount on rear tentacles to rocket-boost forward while shredding pursuers.",
-    accentColor: "#a3e635",
-    biomassCost: 3,
-    limbMaxHp: 48,
-    mass: 2.8,
-    radius: 12,
-    restitution: 0.5,
-    cooldownTicks: 44,
-    spitterGlobSpeed: 680,
-    spitterGlobRadius: 9.5,
-    spitterGlobDamage: 14,
-    spitterGlobKnockback: 3400,
-    spitterGlobTicks: 72,
-    spitterRecoilImpulse: 4600,
-  },
-  GRINDER_MAW: {
-    id: "GRINDER_MAW",
-    name: "Grinder Maw",
-    shortLabel: "Maw",
-    role: "Shred & Limb-Bite",
-    keybindHint: "Passive Contact",
-    description:
-      "Churning mandible cluster that rapidly chews through enemy limbs and hulls on contact while applying gripping snare impulses.",
-    accentColor: "#fb7185",
-    biomassCost: 4,
-    limbMaxHp: 70,
-    mass: 3.9,
-    radius: 13.5,
-    restitution: 0.3,
-    cooldownTicks: 7,
-    grinderDamagePerHit: 7.2,
-    grinderSnareImpulse: 1650,
-    grinderTickCooldown: 7,
   },
   VOLATILE_BLISTER: {
     id: "VOLATILE_BLISTER",
     name: "Volatile Blister",
     shortLabel: "Blister",
+    sizeClass: "MEDIUM",
+    maxDepth: 2,
     role: "Explosive Limbshear",
     keybindHint: "Hard Hit / LMB",
     description:
       "Detonates on high-speed impact or manual Fire for massive radial blast launch + AoE limb damage. Self-regrows after 6s unless severed off.",
     accentColor: "#ef4444",
     biomassCost: 2,
-    limbMaxHp: 48,
+    limbMaxHp: 45,
     mass: 2.2,
     radius: 13,
     restitution: 0.55,
@@ -408,34 +428,128 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     blisterExplosionDamage: 22,
     blisterRegrowTicks: 6 * 60,
   },
+  RECOIL_SPITTER: {
+    id: "RECOIL_SPITTER",
+    name: "Recoil Spitter",
+    shortLabel: "Spitter",
+    sizeClass: "MEDIUM",
+    maxDepth: 2,
+    role: "Acid & Recoil Thrust",
+    keybindHint: "LMB / J / Shift",
+    description:
+      "Fires heavy acid globs with violent Newton's 3rd Law recoil. Mount on rear tentacles to rocket-boost forward while shredding pursuers.",
+    accentColor: "#a3e635",
+    biomassCost: 3,
+    limbMaxHp: 55,
+    mass: 2.8,
+    radius: 13.5,
+    restitution: 0.5,
+    cooldownTicks: 44,
+    spitterGlobSpeed: 680,
+    spitterGlobRadius: 9.5,
+    spitterGlobDamage: 14,
+    spitterGlobKnockback: 3400,
+    spitterGlobTicks: 72,
+    spitterRecoilImpulse: 4600,
+  },
+  HARPOON_TENDRIL: {
+    id: "HARPOON_TENDRIL",
+    name: "Harpoon Tendril",
+    shortLabel: "Harpoon",
+    sizeClass: "MEDIUM",
+    maxDepth: 2,
+    role: "Tether & Whip",
+    keybindHint: "LMB / J / Shift",
+    description:
+      "Launches a barbed bio-tether that latches onto enemies OR Spore Mines for 2.5s. Flick your aim and boost to whip tethered prey into hazards or spikes.",
+    accentColor: "#2dd4bf",
+    biomassCost: 3,
+    limbMaxHp: 55,
+    mass: 2.5,
+    radius: 13,
+    restitution: 0.5,
+    cooldownTicks: 104,
+    harpoonSpeed: 940,
+    harpoonRangeTicks: 48,
+    harpoonTetherTicks: 155,
+    harpoonRestLength: 92,
+    harpoonStiffness: 92,
+    harpoonDamping: 7.5,
+  },
+  BUMPER_SAC: {
+    id: "BUMPER_SAC",
+    name: "Bumper Sac",
+    shortLabel: "Bumper",
+    sizeClass: "MEDIUM",
+    maxDepth: 2,
+    role: "Elastic Shockwave",
+    keybindHint: "Passive / RMB / Space",
+    description:
+      "Pressurized elastic bladder (restitution 1.15). Passively pinballs foes and Spore Mines; RMB/Space fires a radial shockwave blast.",
+    accentColor: "#f59e0b",
+    biomassCost: 3,
+    limbMaxHp: 68,
+    mass: 2.9,
+    radius: 14.5,
+    restitution: 1.15,
+    cooldownTicks: 102,
+    bumperBlastRadius: 190,
+    bumperBlastImpulse: 11200,
+    bumperBlastDamage: 15,
+  },
   CHITIN_PLATE: {
     id: "CHITIN_PLATE",
-    name: "Chitin Plate",
-    shortLabel: "Chitin",
-    role: "Heavy Armor Shield",
+    name: "Chitin Bulwark",
+    shortLabel: "Bulwark",
+    sizeClass: "LARGE",
+    maxDepth: 1,
+    role: "Large Armor Shield (D1)",
     keybindHint: "Passive Shield",
     description:
-      "Dense 115-HP calcified carapace that shields inner organs and cuts incoming impact and projectile damage on its arc by 75%.",
+      "Massive 20px, 135-HP calcified carapace mounted directly on the Core. Physically shields smaller organs behind it and cuts incoming damage by 75%.",
     accentColor: "#94a3b8",
-    biomassCost: 3,
-    limbMaxHp: 115,
-    mass: 6.8,
-    radius: 14,
+    biomassCost: 4,
+    limbMaxHp: 135,
+    mass: 8.5,
+    radius: 20,
     restitution: 0.25,
     cooldownTicks: 0,
     chitinDamageReduction: 0.75,
   },
+  GRINDER_MAW: {
+    id: "GRINDER_MAW",
+    name: "Leviathan Maw",
+    shortLabel: "Maw",
+    sizeClass: "LARGE",
+    maxDepth: 1,
+    role: "Large Shredder (1.35x Limb)",
+    keybindHint: "Passive Contact",
+    description:
+      "Colossal Depth-1 mandible cluster that chews through enemy limbs for 1.35x Organ HP damage while applying gripping snare impulses.",
+    accentColor: "#fb7185",
+    biomassCost: 4,
+    limbMaxHp: 95,
+    mass: 6.2,
+    radius: 19,
+    restitution: 0.3,
+    cooldownTicks: 7,
+    limbDamageBonusMult: 1.35,
+    grinderDamagePerHit: 7.4,
+    grinderSnareImpulse: 1650,
+    grinderTickCooldown: 7,
+  },
 };
 
 export const ALL_ORGAN_IDS: readonly OrganId[] = [
+  "CALCIFIED_SPINE",
   "JET_FLAGELLA",
   "BONE_SPIKE",
-  "BUMPER_SAC",
-  "HARPOON_TENDRIL",
-  "RECOIL_SPITTER",
-  "GRINDER_MAW",
   "VOLATILE_BLISTER",
+  "RECOIL_SPITTER",
+  "HARPOON_TENDRIL",
+  "BUMPER_SAC",
   "CHITIN_PLATE",
+  "GRINDER_MAW",
 ];
 
 export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
@@ -475,9 +589,9 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "CHITIN_PLATE",
     organB: "VOLATILE_BLISTER",
     color: "#f43f5e",
-    shortRule: "Blocking on Chitin triggers zero-recoil directional blast",
+    shortRule: "Blocking on Bulwark triggers zero-recoil blast",
     description:
-      "Blocking an attack on Chitin Plate unleashes a directional outward blast from the linked Blister with zero self-recoil (2.2s cooldown, no regrow loss).",
+      "Blocking an attack on Chitin Bulwark unleashes a directional outward blast from the linked Blister with zero self-recoil (2.2s cooldown, no regrow loss).",
   },
   MEAT_HOOK: {
     id: "MEAT_HOOK",
@@ -487,7 +601,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     color: "#fb7185",
     shortRule: "Bonus shred & +12 HP/s leech on tethered prey",
     description:
-      "Tethered enemies contacting Grinder Maw suffer bonus shred bursts and heal you for 12 HP per second of contact.",
+      "Tethered enemies contacting Leviathan Maw suffer bonus shred bursts and heal you for 12 HP per second of contact.",
   },
   PINBALL_THRUSTER: {
     id: "PINBALL_THRUSTER",
@@ -515,9 +629,9 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "RECOIL_SPITTER",
     organB: "CHITIN_PLATE",
     color: "#a3e635",
-    shortRule: "Piercing 1.55x KB slug; Chitin braces 55% recoil",
+    shortRule: "Piercing 1.55x KB slug; Bulwark braces 55% recoil",
     description:
-      "Spitter launches a heavier, faster piercing slug with 1.55x knockback while the linked Chitin Plate braces 55% of the self-recoil.",
+      "Spitter launches a heavier, faster piercing slug with 1.55x knockback while the linked Chitin Bulwark braces 55% of the self-recoil.",
   },
 };
 

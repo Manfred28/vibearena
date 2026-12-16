@@ -1,4 +1,4 @@
-import { ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
+import { CORE_BODY_PLANS, ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
 import { getCreatureThrustMultiplier, hasMutation } from "./mutations.ts";
 import { computeActiveSynergies } from "./synergies.ts";
 import type {
@@ -104,10 +104,13 @@ export function createCreatureEntity(params: {
   cloneTicksRemaining?: number;
 }): CreatureEntity {
   const isClone = params.isClone ?? false;
+  const planId = params.blueprint.coreBodyPlan ?? "DRIFTER";
+  const plan = CORE_BODY_PLANS[planId];
   const coreRadius = isClone
     ? SIM_CONFIG.mutationMitosisCloneRadius
-    : SIM_CONFIG.coreRadius;
-  const maxHp = isClone ? SIM_CONFIG.mutationMitosisCloneHp : SIM_CONFIG.coreMaxHp;
+    : plan.radius;
+  const coreMass = isClone ? SIM_CONFIG.mutationMitosisCloneMass : plan.mass;
+  const maxHp = isClone ? SIM_CONFIG.mutationMitosisCloneHp : plan.maxHp;
   const mutations = isClone ? [] : (params.blueprint.mutations ?? []).slice(0, 2);
   const coreRestitution =
     !isClone && mutations.includes("BOUNCY_MEMBRANE")
@@ -136,6 +139,8 @@ export function createCreatureEntity(params: {
         maxHp: limbMaxHp,
         severed: false,
         cooldownTicks: 0,
+        maxCooldownTicks: spec.burstCooldownTicks ?? spec.cooldownTicks ?? 0,
+        readyPulseTicks: 0,
         disabledTicks: 0,
         flashTicks: 0,
         synergyCooldownTicks: 0,
@@ -153,6 +158,10 @@ export function createCreatureEntity(params: {
     blueprintId: params.blueprint.id,
     name: params.blueprint.name,
     color: params.blueprint.color,
+    coreBodyPlan: planId,
+    coreMass,
+    turnTorqueMult: isClone ? 1.1 : plan.turnTorqueMult,
+    cruiseMult: isClone ? 1.15 : plan.cruiseMult,
     isPlayer: params.isPlayer,
     isClone,
     ownerCreatureId: params.ownerCreatureId ?? null,
@@ -169,8 +178,8 @@ export function createCreatureEntity(params: {
     coreRadius,
     boundingRadius: coreRadius,
     coreRestitution,
-    totalMass: isClone ? SIM_CONFIG.mutationMitosisCloneMass : SIM_CONFIG.coreMass,
-    invMass: 1 / (isClone ? SIM_CONFIG.mutationMitosisCloneMass : SIM_CONFIG.coreMass),
+    totalMass: coreMass,
+    invMass: 1 / coreMass,
     momentOfInertia: 1,
     invInertia: 1,
     hp: maxHp,
@@ -308,7 +317,7 @@ export function respawnArenaToy(toy: ArenaToyEntity, x: number, y: number): void
 export function recomputeMassProperties(body: CreatureEntity): void {
   const baseMass = body.isClone
     ? SIM_CONFIG.mutationMitosisCloneMass
-    : SIM_CONFIG.coreMass;
+    : body.coreMass;
   let totalMass = baseMass;
   let inertia = 0.5 * baseMass * body.coreRadius * body.coreRadius;
   let maxReach = body.coreRadius;
@@ -559,7 +568,7 @@ export function applyCoreControlForces(
     const uy = rawMy / moveLen;
 
     const velAlongMove = body.vx * ux + body.vy * uy;
-    const cruiseCap = SIM_CONFIG.directionalCoreCruiseSpeed * thrustMult;
+    const cruiseCap = SIM_CONFIG.directionalCoreCruiseSpeed * body.cruiseMult * thrustMult;
     const cruiseTaper =
       velAlongMove <= cruiseCap * 0.72
         ? 1
@@ -576,6 +585,7 @@ export function applyCoreControlForces(
       massAssist *
       cruiseTaper *
       reverseMult *
+      body.cruiseMult *
       (body.isClone ? 0.65 : 1) *
       thrustMult;
     applyForceAtWorldPoint(body, ux * swimMag, uy * swimMag, body.x, body.y);
@@ -609,6 +619,7 @@ export function applyCoreControlForces(
     const tau =
       turn *
       SIM_CONFIG.coreSteerTorque *
+      body.turnTorqueMult *
       inertiaScale *
       (body.isClone ? 0.55 : 1);
     applyTorque(body, tau);
@@ -628,14 +639,14 @@ export function applyCoreControlForces(
       if (dx * dx + dy * dy > SIM_CONFIG.mouseAimDeadzonePx * SIM_CONFIG.mouseAimDeadzonePx) {
         const desiredAngle = Math.atan2(dy, dx);
         const angleErr = wrapAngleRad(desiredAngle - body.angle);
-        const wn = SIM_CONFIG.mouseAimNaturalFreq;
+        const wn = SIM_CONFIG.mouseAimNaturalFreq * Math.sqrt(body.turnTorqueMult);
         const zeta = SIM_CONFIG.mouseAimDampingRatio;
-        // Exact inertia-scaled critically damped PD torque, capped strictly by maxMouseTurnTorque!
+        // Exact inertia-scaled critically damped PD torque, capped strictly by Core Body-Plan torque ceiling!
         const rawTau =
           body.momentOfInertia *
           (wn * wn * angleErr - 2 * zeta * wn * body.angularVelocity) *
           (body.isClone ? 0.65 : 1);
-        const maxTau = SIM_CONFIG.maxMouseTurnTorque;
+        const maxTau = SIM_CONFIG.maxMouseTurnTorque * body.turnTorqueMult;
         const clampedTau = Math.max(-maxTau, Math.min(maxTau, rawTau));
         applyTorque(body, clampedTau);
       }
@@ -663,10 +674,11 @@ export function applyCoreControlForces(
       const rawTau =
         (angleErr * SIM_CONFIG.directionalAutoFaceKp -
           body.angularVelocity * SIM_CONFIG.directionalAutoFaceKd) *
+        body.turnTorqueMult *
         inertiaScale *
         spinFade *
         (body.isClone ? 0.6 : 1);
-      const maxTau = SIM_CONFIG.coreSteerTorque * 1.75 * inertiaScale;
+      const maxTau = SIM_CONFIG.coreSteerTorque * 1.75 * body.turnTorqueMult * inertiaScale;
       const clampedTau = Math.max(-maxTau, Math.min(maxTau, rawTau));
       applyTorque(body, clampedTau);
     }

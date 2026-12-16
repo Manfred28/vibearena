@@ -851,20 +851,70 @@ export class ParticlePool {
         break;
       }
       case "CHITIN_BLOCK": {
-        for (let i = 0; i < 9; i++) {
+        // Metallic white-slate deflect ring + sharp angled sparks
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 7,
+          maxRadius: 34,
+          maxLife: 0.22,
+          color: "#e2e8f0",
+          alpha: 0.86,
+          drag: 1,
+          lineWidth: 3.2,
+        });
+        for (let i = 0; i < 12; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 95 + this.rand() * 160;
+          const spd = 125 + this.rand() * 210;
           this.spawn({
             kind: "SPARK",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 2.4,
-            maxLife: 0.26,
-            color: "#f1f5f9",
+            radius: 2.3,
+            maxLife: 0.24 + this.rand() * 0.1,
+            color: i % 3 === 0 ? "#ffffff" : i % 3 === 1 ? "#cbd5e1" : "#94a3b8",
+            alpha: 0.96,
+            drag: 0.85,
+          });
+        }
+        break;
+      }
+      case "FLESH_HIT": {
+        // Organic ichor & amber droplets for fleshy limb/Core hits
+        const count = Math.min(12, Math.max(6, Math.round(5 + cue.intensity * 6)));
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 5,
+          maxRadius: 26 + cue.intensity * 10,
+          maxLife: 0.24,
+          color: "#fbbf24",
+          alpha: 0.72,
+          drag: 1,
+          lineWidth: 2.8,
+        });
+        for (let i = 0; i < count; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 75 + this.rand() * 165 * Math.max(0.7, cue.intensity);
+          this.spawn({
+            kind: i % 2 === 0 ? "BUBBLE" : "DOT",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.4 + this.rand() * 2.8,
+            maxLife: 0.3 + this.rand() * 0.18,
+            color: i % 3 === 0 ? "#fbbf24" : i % 3 === 1 ? "#fb7185" : cue.color ?? "#fde047",
             alpha: 0.92,
-            drag: 0.86,
+            drag: 0.9,
           });
         }
         break;

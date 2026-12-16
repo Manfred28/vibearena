@@ -1,4 +1,4 @@
-import { ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS } from "../config.ts";
+import { CORE_BODY_PLANS, ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS } from "../config.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type {
   ArenaToyEntity,
@@ -731,65 +731,92 @@ function drawCreature(
     ctx.restore();
   }
 
-  // 1a. Organic Connective Stalks linking parent -> child branching nodes
+  // 1a. Smooth Tapered Organic Root-Collar Seams linking parent -> child branching nodes
   const organByNodeId = new Map<string, MountedOrganState>();
+  const activeConduitSpineIds = new Set<string>();
   for (let i = 0; i < creature.organs.length; i++) {
     organByNodeId.set(creature.organs[i].node.nodeId, creature.organs[i]);
   }
+  for (let i = 0; i < creature.activeSynergies.length; i++) {
+    const via = creature.activeSynergies[i].viaSpineNodeId;
+    if (via) activeConduitSpineIds.add(via);
+  }
 
-  ctx.save();
-  ctx.lineCap = "round";
   for (let i = 0; i < creature.organs.length; i++) {
     const org = creature.organs[i];
     if (org.severed) continue;
     let px = creature.x;
     let py = creature.y;
+    let pRadius = creature.coreRadius;
+    let parentColor = creature.color;
     if (org.node.parentId !== "CORE") {
       const parent = organByNodeId.get(org.node.parentId);
       if (parent && !parent.severed) {
         px = parent.worldX;
         py = parent.worldY;
+        pRadius = parent.radius;
+        parentColor = ORGAN_SPECS[parent.node.organId].accentColor;
       }
     }
-    ctx.strokeStyle = hexToRgba(creature.color, 0.42);
-    ctx.lineWidth = org.node.depth === 1 ? 9.5 : org.node.depth === 2 ? 7 : 5.2;
-    ctx.beginPath();
-    ctx.moveTo(px, py);
-    ctx.lineTo(org.worldX, org.worldY);
-    ctx.stroke();
-
-    ctx.strokeStyle = "#0b1926";
-    ctx.lineWidth = org.node.depth === 1 ? 5.2 : 3.5;
-    ctx.beginPath();
-    ctx.moveTo(px, py);
-    ctx.lineTo(org.worldX, org.worldY);
-    ctx.stroke();
+    drawOrganicRootCollar(
+      ctx,
+      px,
+      py,
+      pRadius,
+      org.worldX,
+      org.worldY,
+      org.radius,
+      parentColor,
+      ORGAN_SPECS[org.node.organId].accentColor,
+      org.node.depth
+    );
   }
-  ctx.restore();
 
-  // 1b. Live Glowing Proximity/Graph Synergy Links between active organs
+  // 1b. Live Glowing Proximity, Graph & 1-Hop Spine Conduit Synergy Links between active organs
   for (let i = 0; i < creature.activeSynergies.length; i++) {
     const syn = creature.activeSynergies[i];
     const orgA = organByNodeId.get(syn.nodeIdA);
     const orgB = organByNodeId.get(syn.nodeIdB);
-    if (!orgA || !orgB || orgA.severed || orgB.severed || orgA.disabledTicks > 0 || orgB.disabledTicks > 0) {
+    if (
+      !orgA ||
+      !orgB ||
+      orgA.severed ||
+      orgB.severed ||
+      orgA.disabledTicks > 0 ||
+      orgB.disabledTicks > 0
+    ) {
       continue;
     }
+    const viaSpine = syn.viaSpineNodeId ? organByNodeId.get(syn.viaSpineNodeId) : undefined;
     const spec = SYNERGY_SPECS[syn.id];
     ctx.save();
     ctx.strokeStyle = spec.color;
-    ctx.globalAlpha = 0.55 + Math.sin(timeSec * 7 + i) * 0.2;
-    ctx.lineWidth = 3.0;
+    ctx.globalAlpha = 0.58 + Math.sin(timeSec * 7 + i) * 0.22;
+    ctx.lineWidth = viaSpine ? 3.2 : 2.8;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
     ctx.beginPath();
     ctx.moveTo(orgA.worldX, orgA.worldY);
+    if (viaSpine && !viaSpine.severed) {
+      ctx.lineTo(viaSpine.worldX, viaSpine.worldY);
+    }
     ctx.lineTo(orgB.worldX, orgB.worldY);
     ctx.stroke();
     ctx.restore();
   }
 
-  // 2. Mounted Organs (rendered in depth order 3 -> 2 -> 1 or 1 -> 2 -> 3 so tips sit cleanly above bases)
+  // 2. Mounted Organs (all 4 mandatory visual states: Idle, Active/Ready, Damaged <45%, Severed scar stub)
   for (let i = 0; i < creature.organs.length; i++) {
-    drawMountedOrgan(ctx, creature, creature.organs[i], i, timeSec);
+    const org = creature.organs[i];
+    drawMountedOrgan(
+      ctx,
+      creature,
+      org,
+      organByNodeId,
+      activeConduitSpineIds.has(org.node.nodeId),
+      i,
+      timeSec
+    );
   }
 
   // 3. Soft-body wobbling cell membrane around Core
@@ -855,6 +882,27 @@ function drawCreature(
     ctx.stroke();
   }
 
+  // Core Body-Plan anatomical markings (Dart fins, Drifter rings, Leviathan dorsal plates)
+  if (creature.coreBodyPlan === "DART") {
+    ctx.strokeStyle = hexToRgba(creature.color, 0.55);
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.55, 0);
+    ctx.lineTo(-r * 0.48, -r * 0.52);
+    ctx.moveTo(r * 0.55, 0);
+    ctx.lineTo(-r * 0.48, r * 0.52);
+    ctx.stroke();
+  } else if (creature.coreBodyPlan === "LEVIATHAN") {
+    ctx.strokeStyle = "rgba(226, 232, 240, 0.34)";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.64, -2.4, -0.75);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.64, 0.75, 2.4);
+    ctx.stroke();
+  }
+
   // Inner pulsing nucleus
   const nucPulse = 1 + Math.sin(timeSec * 4.5 + creature.id) * 0.08;
   ctx.fillStyle = hexToRgba(creature.color, 0.45);
@@ -913,30 +961,151 @@ function drawCreature(
   ctx.restore();
 }
 
+/**
+ * Draws a smooth tapered organic root-collar / tendon membrane seamlessly bridging
+ * a mounted organ to its parent (Core or parent OrganNode), blending parent tissue
+ * color into the organ's accent color.
+ */
+function drawOrganicRootCollar(
+  ctx: CanvasRenderingContext2D,
+  px: number,
+  py: number,
+  parentRadius: number,
+  cx: number,
+  cy: number,
+  childRadius: number,
+  parentColor: string,
+  childColor: string,
+  depth: 1 | 2 | 3
+): void {
+  const dx = cx - px;
+  const dy = cy - py;
+  const dist = Math.hypot(dx, dy);
+  if (dist < 4) return;
+
+  const ux = dx / dist;
+  const uy = dy / dist;
+  const nx = -uy;
+  const ny = ux;
+
+  // Anchor slightly inside parent & child surfaces so seams never show gaps
+  const startDist = Math.max(2, parentRadius * 0.56);
+  const endDist = Math.max(startDist + 2, dist - childRadius * 0.36);
+  const sx = px + ux * startDist;
+  const sy = py + uy * startDist;
+  const ex = px + ux * endDist;
+  const ey = py + uy * endDist;
+  const mx = (sx + ex) * 0.5;
+  const my = (sy + ey) * 0.5;
+
+  const baseHalfW = Math.min(parentRadius * 0.54, Math.max(5.5, childRadius * 0.72));
+  const childHalfW = Math.max(4.5, childRadius * 0.56);
+  const waistHalfW = Math.max(3.2, (baseHalfW + childHalfW) * 0.34);
+
+  const grad = ctx.createLinearGradient(sx, sy, ex, ey);
+  grad.addColorStop(0, hexToRgba(parentColor, 0.78));
+  grad.addColorStop(0.55, "#0d2233");
+  grad.addColorStop(1, hexToRgba(childColor, 0.72));
+
+  ctx.save();
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(sx + nx * baseHalfW, sy + ny * baseHalfW);
+  ctx.quadraticCurveTo(
+    mx + nx * waistHalfW,
+    my + ny * waistHalfW,
+    ex + nx * childHalfW,
+    ey + ny * childHalfW
+  );
+  ctx.lineTo(ex - nx * childHalfW, ey - ny * childHalfW);
+  ctx.quadraticCurveTo(
+    mx - nx * waistHalfW,
+    my - ny * waistHalfW,
+    sx - nx * baseHalfW,
+    sy - ny * baseHalfW
+  );
+  ctx.closePath();
+  ctx.fill();
+
+  // Subtle dark tissue contour along the tapered membrane walls
+  ctx.strokeStyle = "rgba(4, 12, 20, 0.65)";
+  ctx.lineWidth = depth === 1 ? 1.5 : 1.1;
+  ctx.stroke();
+
+  // Thin bioluminescent tendon/nerve filament bridging parent into organ
+  ctx.strokeStyle = hexToRgba(childColor, 0.42);
+  ctx.lineWidth = depth === 1 ? 1.7 : 1.25;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy);
+  ctx.lineTo(ex, ey);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawMountedOrgan(
   ctx: CanvasRenderingContext2D,
   creature: CreatureEntity,
   organ: MountedOrganState,
+  organByNodeId: ReadonlyMap<string, MountedOrganState>,
+  isActiveConduit: boolean,
   index: number,
   timeSec: number
 ): void {
-  // Severed limb: render a subtle dark-crimson socket scar ONLY on depth-1 stumps attached to live core
+  // STATE 4: SEVERED — pulsing scar stub anchored on the parent surface until regrown by Scrap/Bloom
   if (organ.severed) {
-    if (organ.node.parentId === "CORE") {
-      ctx.save();
-      ctx.translate(organ.worldX, organ.worldY);
-      ctx.fillStyle = "rgba(159, 18, 57, 0.42)";
-      ctx.beginPath();
-      ctx.arc(0, 0, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
+    let parentX = creature.x;
+    let parentY = creature.y;
+    let parentR = creature.coreRadius;
+    if (organ.node.parentId !== "CORE") {
+      const parent = organByNodeId.get(organ.node.parentId);
+      if (!parent || parent.severed) return; // Don't draw floating scars on severed branches
+      parentX = parent.worldX;
+      parentY = parent.worldY;
+      parentR = parent.radius;
     }
+
+    const dx = organ.worldX - parentX;
+    const dy = organ.worldY - parentY;
+    const dist = Math.hypot(dx, dy);
+    const dirAng = dist > 1e-4 ? Math.atan2(dy, dx) : organ.worldAngle;
+    const stubX = parentX + Math.cos(dirAng) * (parentR * 0.92);
+    const stubY = parentY + Math.sin(dirAng) * (parentR * 0.92);
+    const pulse = 0.72 + Math.sin(timeSec * 8 + index) * 0.28;
+
+    ctx.save();
+    ctx.translate(stubX, stubY);
+    ctx.rotate(dirAng);
+    // Pulsing dark-crimson cauterized scar socket
+    ctx.fillStyle = `rgba(190, 18, 60, ${(0.55 * pulse).toFixed(2)})`;
+    ctx.strokeStyle = `rgba(251, 113, 133, ${(0.82 * pulse).toFixed(2)})`;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-3, -4.5);
+    ctx.lineTo(3.5, -2.5);
+    ctx.lineTo(5.5, 0);
+    ctx.lineTo(3.5, 2.5);
+    ctx.lineTo(-3, 4.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner amber regrow spark point
+    ctx.fillStyle = `rgba(253, 224, 71, ${(0.55 * pulse).toFixed(2)})`;
+    ctx.beginPath();
+    ctx.arc(1, 0, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
     return;
   }
 
   const spec = ORGAN_SPECS[organ.node.organId];
   const isFlashing = organ.flashTicks > 0;
   const isDisabled = organ.disabledTicks > 0;
+  const r = organ.radius;
+  const hpFrac = organ.maxHp > 0 ? Math.max(0, Math.min(1, organ.hp / organ.maxHp)) : 1;
+  const isDamaged = hpFrac < SIM_CONFIG.limbDamagedVisualThreshold;
+  const isCoolingDown =
+    organ.cooldownTicks > 0 && organ.maxCooldownTicks >= 20 && !isDisabled;
 
   ctx.save();
   ctx.translate(organ.worldX, organ.worldY);
@@ -947,21 +1116,74 @@ function drawMountedOrgan(
     const progress = 1 - organ.disabledTicks / regrowTotal;
     ctx.fillStyle = "rgba(239, 68, 68, 0.16)";
     ctx.beginPath();
-    ctx.arc(0, 0, organ.radius * (0.45 + progress * 0.45), 0, Math.PI * 2);
+    ctx.arc(0, 0, r * (0.45 + progress * 0.45), 0, Math.PI * 2);
     ctx.fill();
 
     ctx.strokeStyle = "rgba(248, 113, 113, 0.75)";
     ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.arc(0, 0, organ.radius * 0.8, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
+    ctx.arc(0, 0, r * 0.8, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
     ctx.stroke();
     ctx.restore();
     return;
   }
 
-  const r = organ.radius;
+  // STATE 2 (Cooling): Dim organ body fill slightly while on active cooldown for zero-HUD readability
+  if (isCoolingDown) {
+    ctx.globalAlpha = 0.68;
+  }
 
   switch (organ.node.organId) {
+    case "CALCIFIED_SPINE": {
+      // Articulated calcified vertebra bone segment + 1-hop Neural Conduit core
+      const breath = 1 + Math.sin(timeSec * 4.5 + index) * 0.03;
+      ctx.scale(breath, breath);
+
+      // Lateral bone processes
+      ctx.fillStyle = "#64748b";
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-4, -r * 0.95);
+      ctx.lineTo(3, -r * 0.62);
+      ctx.lineTo(r * 0.85, -r * 0.36);
+      ctx.lineTo(r * 0.85, r * 0.36);
+      ctx.lineTo(3, r * 0.62);
+      ctx.lineTo(-4, r * 0.95);
+      ctx.lineTo(-r * 0.85, r * 0.45);
+      ctx.lineTo(-r * 0.85, -r * 0.45);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Ivory vertebral plate
+      const boneGrad = ctx.createRadialGradient(-2, -2, 1, 0, 0, r * 0.9);
+      boneGrad.addColorStop(0, isFlashing ? "#ffffff" : "#f8fafc");
+      boneGrad.addColorStop(0.65, "#cbd5e1");
+      boneGrad.addColorStop(1, "#475569");
+      ctx.fillStyle = boneGrad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, r * 0.72, r * 0.56, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Neural conduit core (pulses bright teal when channeling a 1-hop synergy!)
+      const pulse = 0.7 + Math.sin(timeSec * (isActiveConduit ? 11 : 4) + index) * 0.3;
+      ctx.fillStyle = isActiveConduit
+        ? `rgba(56, 189, 248, ${pulse.toFixed(2)})`
+        : "rgba(148, 163, 184, 0.75)";
+      ctx.beginPath();
+      ctx.arc(0, 0, isActiveConduit ? 3.8 : 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      if (isActiveConduit) {
+        ctx.strokeStyle = "rgba(186, 230, 253, 0.85)";
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(0, 0, 5.4 + pulse * 1.4, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      break;
+    }
+
     case "JET_FLAGELLA": {
       const thrustActive =
         Math.abs(creature.lastThrottle) > 0.08 || creature.lastBoost || isFlashing;
@@ -971,11 +1193,11 @@ function drawMountedOrgan(
       ctx.strokeStyle = isFlashing ? "#ffffff" : thrustActive ? "#7dd3fc" : "#38bdf8";
       ctx.lineWidth = thrustActive ? 3.0 : 2.1;
       ctx.lineCap = "round";
-      for (const offsetY of [-4.2, 4.2]) {
+      for (const offsetY of [-4.0, 4.0]) {
         ctx.beginPath();
         ctx.moveTo(2, offsetY);
         for (let s = 1; s <= 6; s++) {
-          const sx = 2 + s * 4.5;
+          const sx = 2 + s * 4.3;
           const sy =
             offsetY + Math.sin(timeSec * freq - s * 0.9 + index) * amp * (s / 6);
           ctx.lineTo(sx, sy);
@@ -987,10 +1209,10 @@ function drawMountedOrgan(
       ctx.strokeStyle = "#38bdf8";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(-7, -7);
-      ctx.lineTo(7, -10);
-      ctx.lineTo(7, 10);
-      ctx.lineTo(-7, 7);
+      ctx.moveTo(-6.5, -6.5);
+      ctx.lineTo(6.5, -9.2);
+      ctx.lineTo(6.5, 9.2);
+      ctx.lineTo(-6.5, 6.5);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
@@ -998,6 +1220,9 @@ function drawMountedOrgan(
     }
 
     case "BONE_SPIKE": {
+      const idleBreath = 1 + Math.sin(timeSec * 5 + index) * 0.03;
+      ctx.scale(idleBreath, 1);
+
       if (organ.superheated) {
         const glow = ctx.createRadialGradient(10, 0, 2, 10, 0, 24);
         glow.addColorStop(0, "rgba(125, 211, 252, 0.85)");
@@ -1010,7 +1235,7 @@ function drawMountedOrgan(
 
       ctx.fillStyle = "#334155";
       ctx.beginPath();
-      ctx.arc(-3, 0, r * 0.65, 0, Math.PI * 2);
+      ctx.arc(-3, 0, r * 0.66, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = organ.superheated
@@ -1021,11 +1246,11 @@ function drawMountedOrgan(
       ctx.strokeStyle = organ.superheated ? "#38bdf8" : "#94a3b8";
       ctx.lineWidth = organ.superheated ? 2.4 : 1.6;
       ctx.beginPath();
-      ctx.moveTo(-6, -8);
-      ctx.lineTo(7, -5.5);
-      ctx.lineTo(23, 0);
-      ctx.lineTo(7, 5.5);
-      ctx.lineTo(-6, 8);
+      ctx.moveTo(-6, -7.5);
+      ctx.lineTo(7, -5.2);
+      ctx.lineTo(22.5, 0);
+      ctx.lineTo(7, 5.2);
+      ctx.lineTo(-6, 7.5);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
@@ -1034,13 +1259,13 @@ function drawMountedOrgan(
       ctx.lineWidth = 1.4;
       ctx.beginPath();
       ctx.moveTo(-2, 0);
-      ctx.lineTo(19, 0);
+      ctx.lineTo(18.5, 0);
       ctx.stroke();
       break;
     }
 
     case "BUMPER_SAC": {
-      const squash = isFlashing ? 1.2 : 1 + Math.sin(timeSec * 6 + index) * 0.05;
+      const squash = isFlashing ? 1.2 : 1 + Math.sin(timeSec * 6 + index) * 0.055;
       const ready = organ.cooldownTicks === 0;
       const grad = ctx.createRadialGradient(2, -2, 2, 0, 0, r * squash);
       grad.addColorStop(0, isFlashing ? "#ffffff" : "#fde68a");
@@ -1065,11 +1290,12 @@ function drawMountedOrgan(
 
     case "HARPOON_TENDRIL": {
       const ready = organ.cooldownTicks === 0;
+      const breath = 1 + Math.sin(timeSec * 5.2 + index) * 0.04;
       ctx.fillStyle = "#134e4a";
       ctx.strokeStyle = "#2dd4bf";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(-2, 0, r * 0.78, 0, Math.PI * 2);
+      ctx.arc(-2, 0, r * 0.78 * breath, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
@@ -1078,7 +1304,7 @@ function drawMountedOrgan(
       ctx.moveTo(2, -3);
       ctx.lineTo(12, -3);
       ctx.lineTo(10, -7);
-      ctx.lineTo(20, 0);
+      ctx.lineTo(20.5, 0);
       ctx.lineTo(10, 7);
       ctx.lineTo(12, 3);
       ctx.lineTo(2, 3);
@@ -1088,46 +1314,47 @@ function drawMountedOrgan(
     }
 
     case "RECOIL_SPITTER": {
-      const recoilOffset = isFlashing ? -4.5 : 0;
+      const recoilOffset = isFlashing ? -4.5 : Math.sin(timeSec * 5 + index) * 0.6;
       ctx.translate(recoilOffset, 0);
 
       ctx.fillStyle = "#365314";
       ctx.strokeStyle = "#a3e635";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.roundRect(-8, -8, 19, 16, 6);
+      ctx.roundRect(-8.5, -8.5, 20, 17, 6);
       ctx.fill();
       ctx.stroke();
 
       ctx.fillStyle = isFlashing ? "#ffffff" : "#bef264";
       ctx.beginPath();
-      ctx.arc(9, 0, 5, 0, Math.PI * 2);
+      ctx.arc(9.5, 0, 5.2, 0, Math.PI * 2);
       ctx.fill();
       break;
     }
 
     case "GRINDER_MAW": {
+      // LARGE Leviathan Maw (r: 19)
       const chomp =
-        Math.abs(Math.sin(timeSec * (isFlashing ? 34 : 14) + index)) * 0.34;
+        Math.abs(Math.sin(timeSec * (isFlashing ? 34 : 13) + index)) * 0.34;
       ctx.fillStyle = "#881337";
       ctx.strokeStyle = "#fb7185";
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.arc(-2, 0, r * 0.72, 0, Math.PI * 2);
+      ctx.arc(-2, 0, r * 0.76, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
       for (const sign of [-1, 1]) {
         ctx.save();
-        ctx.rotate(sign * (0.18 + chomp));
+        ctx.rotate(sign * (0.16 + chomp));
         ctx.fillStyle = isFlashing ? "#fecdd3" : "#fb7185";
         ctx.beginPath();
-        ctx.moveTo(0, sign * 2);
-        ctx.lineTo(15, sign * 9);
-        ctx.lineTo(19, sign * 1.5);
-        ctx.lineTo(11, sign * 2);
-        ctx.lineTo(8, sign * 4.5);
-        ctx.lineTo(4, sign * 1.5);
+        ctx.moveTo(0, sign * 2.5);
+        ctx.lineTo(r * 0.96, sign * (r * 0.56));
+        ctx.lineTo(r * 1.24, sign * 1.8);
+        ctx.lineTo(r * 0.72, sign * 2.8);
+        ctx.lineTo(r * 0.5, sign * 5.6);
+        ctx.lineTo(r * 0.26, sign * 2.0);
         ctx.closePath();
         ctx.fill();
         ctx.restore();
@@ -1163,33 +1390,93 @@ function drawMountedOrgan(
     }
 
     case "CHITIN_PLATE": {
+      // LARGE Chitin Bulwark (r: 20) — curved layered carapace shield
+      const sheen = Math.sin(timeSec * 3.5 + index) * 0.12;
       ctx.fillStyle = isFlashing ? "#f8fafc" : "#475569";
       ctx.strokeStyle = isFlashing ? "#ffffff" : "#cbd5e1";
-      ctx.lineWidth = 2.4;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.arc(-8, 0, r + 10, -0.78, 0.78);
-      ctx.arc(-11, 0, r + 2, 0.72, -0.72, true);
+      ctx.arc(-10, 0, r + 11, -0.82, 0.82);
+      ctx.arc(-13, 0, r + 1, 0.74, -0.74, true);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = "rgba(226, 232, 240, 0.55)";
-      ctx.lineWidth = 1.3;
+      ctx.strokeStyle = `rgba(226, 232, 240, ${(0.52 + sheen).toFixed(2)})`;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(-8, 0, r + 6, -0.5, 0.5);
+      ctx.arc(-10, 0, r + 6.5, -0.58, 0.58);
       ctx.stroke();
       break;
     }
   }
 
-  // Limb HP integrity arc when damaged (< 75% HP) so breakable limbs are readable mid-fight!
-  const hpFrac = organ.maxHp > 0 ? organ.hp / organ.maxHp : 1;
+  ctx.globalAlpha = 1;
+
+  // STATE 3: DAMAGED (< 45% HP) — dark jagged fracture lines + red-orange flicker glow
+  if (isDamaged) {
+    const flicker = 0.55 + Math.sin(timeSec * 22 + index * 2.1) * 0.45;
+    // Red-orange warning flicker halo
+    ctx.strokeStyle = `rgba(251, 146, 60, ${(0.72 * flicker).toFixed(2)})`;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Jagged dark fracture cracks across the limb
+    ctx.strokeStyle = "#090d14";
+    ctx.lineWidth = 1.9;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.48, -r * 0.38);
+    ctx.lineTo(-r * 0.08, -r * 0.06);
+    ctx.lineTo(r * 0.36, -r * 0.28);
+    ctx.moveTo(-r * 0.08, -r * 0.06);
+    ctx.lineTo(r * 0.14, r * 0.44);
+    ctx.stroke();
+
+    // Inner glowing fissure highlight
+    ctx.strokeStyle = `rgba(239, 68, 68, ${(0.85 * flicker).toFixed(2)})`;
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+  }
+
+  // Upright overlay space for radial cooldown arc, ready pulse, and HP integrity arc
+  ctx.rotate(-organ.worldAngle);
+
+  // STATE 2a: On-organ radial recharge arc while active weapon is cooling down
+  if (isCoolingDown) {
+    const prog = Math.max(0, Math.min(1, 1 - organ.cooldownTicks / organ.maxCooldownTicks));
+    ctx.strokeStyle = "rgba(15, 23, 42, 0.72)";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 2.4, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = spec.accentColor;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 2.4, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // STATE 2b: Crisp expanding ready-pulse ring the moment cooldown finishes!
+  if (organ.readyPulseTicks > 0) {
+    const t = 1 - organ.readyPulseTicks / 18;
+    const pulseR = r + 2 + t * 11;
+    ctx.strokeStyle = hexToRgba(spec.accentColor, (1 - t) * 0.92);
+    ctx.lineWidth = 2.6 * (1 - t * 0.5);
+    ctx.beginPath();
+    ctx.arc(0, 0, pulseR, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Limb HP integrity arc when damaged (< 75% HP)
   if (hpFrac < 0.75) {
-    ctx.rotate(-organ.worldAngle); // keep ring upright
-    ctx.strokeStyle = hpFrac < 0.32 ? "#fb7185" : "#fbbf24";
+    ctx.strokeStyle = isDamaged ? "#fb7185" : "#fbbf24";
     ctx.lineWidth = 2.1;
     ctx.beginPath();
-    ctx.arc(0, 0, r + 3.5, -Math.PI / 2, -Math.PI / 2 + hpFrac * Math.PI * 2);
+    ctx.arc(0, 0, r + 5.2, -Math.PI / 2, -Math.PI / 2 + hpFrac * Math.PI * 2);
     ctx.stroke();
   }
 
@@ -1447,7 +1734,9 @@ export function renderBlueprintPreviewCanvas(
   ctx.save();
   ctx.clearRect(0, 0, width, height);
 
-  let maxReach: number = SIM_CONFIG.coreRadius;
+  const planId = blueprint.coreBodyPlan ?? "DRIFTER";
+  const plan = CORE_BODY_PLANS[planId];
+  let maxReach: number = plan.radius;
   const fakeOrgans: MountedOrganState[] = blueprint.organs.map((node) => {
     const spec = ORGAN_SPECS[node.organId];
     const reach = Math.hypot(node.localX, node.localY) + spec.radius + 10;
@@ -1466,6 +1755,8 @@ export function renderBlueprintPreviewCanvas(
       maxHp: spec.limbMaxHp,
       severed: false,
       cooldownTicks: 0,
+      maxCooldownTicks: 0,
+      readyPulseTicks: 0,
       disabledTicks: 0,
       flashTicks: 0,
       synergyCooldownTicks: 0,
@@ -1479,6 +1770,7 @@ export function renderBlueprintPreviewCanvas(
     blueprintId: blueprint.id,
     name: blueprint.name,
     color: blueprint.color,
+    coreBodyPlan: planId,
     isPlayer: false,
     isClone: false,
     ownerCreatureId: null,
@@ -1492,15 +1784,18 @@ export function renderBlueprintPreviewCanvas(
     forceX: 0,
     forceY: 0,
     torque: 0,
-    coreRadius: SIM_CONFIG.coreRadius,
+    coreRadius: plan.radius,
+    coreMass: plan.mass,
+    turnTorqueMult: plan.turnTorqueMult,
+    cruiseMult: plan.cruiseMult,
     boundingRadius: maxReach,
     coreRestitution: SIM_CONFIG.coreRestitution,
-    totalMass: SIM_CONFIG.coreMass,
-    invMass: 1 / SIM_CONFIG.coreMass,
+    totalMass: plan.mass,
+    invMass: 1 / plan.mass,
     momentOfInertia: 1000,
     invInertia: 1 / 1000,
-    hp: SIM_CONFIG.coreMaxHp,
-    maxHp: SIM_CONFIG.coreMaxHp,
+    hp: plan.maxHp,
+    maxHp: plan.maxHp,
     organs: fakeOrgans,
     mutations: blueprint.mutations ?? [],
     activeSynergies: computeActiveSynergies(blueprint.organs),

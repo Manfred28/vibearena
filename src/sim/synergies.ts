@@ -7,13 +7,21 @@ import type {
 } from "./types.ts";
 
 /**
+ * Checks whether two OrganNodes are directly attached in the branching tree (parent-child).
+ */
+export function areDirectlyAttached(a: OrganNode, b: OrganNode): boolean {
+  if (a.nodeId === b.nodeId) return false;
+  return a.parentId === b.nodeId || b.parentId === a.nodeId;
+}
+
+/**
  * Checks whether two OrganNodes are adjacent via EITHER:
  * 1. Direct parent-child attachment in the branching tree, OR
  * 2. Spatial proximity within `rA + rB + SIM_CONFIG.organProximitySynergyPad` (12px).
  */
 export function areNodesAdjacent(a: OrganNode, b: OrganNode): boolean {
   if (a.nodeId === b.nodeId) return false;
-  if (a.parentId === b.nodeId || b.parentId === a.nodeId) return true;
+  if (areDirectlyAttached(a, b)) return true;
   const rA = ORGAN_SPECS[a.organId].radius;
   const rB = ORGAN_SPECS[b.organId].radius;
   const maxDist = rA + rB + SIM_CONFIG.organProximitySynergyPad;
@@ -23,7 +31,35 @@ export function areNodesAdjacent(a: OrganNode, b: OrganNode): boolean {
 }
 
 /**
- * Checks whether two organs form one of the 8 Proximity/Graph Synergies.
+ * 1-Hop Neural Conduit check:
+ * Returns the nodeId of a non-severed `CALCIFIED_SPINE` if BOTH `a` and `b`
+ * are directly attached to that SAME Spine node (max 1 Spine hop).
+ * A 2-hop chain (`A -> Spine1 -> Spine2 -> B`) returns null.
+ */
+export function findSharedSpineConduit(
+  a: OrganNode,
+  b: OrganNode,
+  allNodes: readonly OrganNode[]
+): string | null {
+  if (
+    a.nodeId === b.nodeId ||
+    a.organId === "CALCIFIED_SPINE" ||
+    b.organId === "CALCIFIED_SPINE"
+  ) {
+    return null;
+  }
+  for (let i = 0; i < allNodes.length; i++) {
+    const s = allNodes[i];
+    if (s.organId !== "CALCIFIED_SPINE") continue;
+    if (areDirectlyAttached(a, s) && areDirectlyAttached(b, s)) {
+      return s.nodeId;
+    }
+  }
+  return null;
+}
+
+/**
+ * Checks whether two organs form one of the 8 Proximity/Graph/Conduit Synergies.
  */
 export function matchSynergyPair(a: OrganId, b: OrganId): SynergySpec | null {
   for (let i = 0; i < ALL_SYNERGY_IDS.length; i++) {
@@ -36,24 +72,32 @@ export function matchSynergyPair(a: OrganId, b: OrganId): SynergySpec | null {
 }
 
 /**
- * Computes all active Proximity & Graph Adjacency Synergies across active OrganNodes
- * (deduplicated per undirected pair).
+ * Computes all active Proximity, Parent-Child & 1-Hop Calcified Spine Conduit Synergies
+ * across active OrganNodes (strictly deduplicated per undirected pair).
  */
 export function computeActiveSynergies(organs: readonly OrganNode[]): ActiveSynergy[] {
   const active: ActiveSynergy[] = [];
   for (let i = 0; i < organs.length; i++) {
     const nodeA = organs[i];
+    if (nodeA.organId === "CALCIFIED_SPINE") continue;
     for (let j = i + 1; j < organs.length; j++) {
       const nodeB = organs[j];
-      if (!areNodesAdjacent(nodeA, nodeB)) continue;
+      if (nodeB.organId === "CALCIFIED_SPINE") continue;
+
       const match = matchSynergyPair(nodeA.organId, nodeB.organId);
-      if (match) {
+      if (!match) continue;
+
+      const direct = areNodesAdjacent(nodeA, nodeB);
+      const viaSpine = direct ? null : findSharedSpineConduit(nodeA, nodeB, organs);
+
+      if (direct || viaSpine !== null) {
         active.push({
           id: match.id,
           nodeIdA: nodeA.nodeId,
           nodeIdB: nodeB.nodeId,
           organA: nodeA.organId,
           organB: nodeB.organId,
+          viaSpineNodeId: viaSpine ?? undefined,
         });
       }
     }
@@ -117,7 +161,7 @@ export function getPossibleSynergiesForOrgan(organId: OrganId): Array<{
 /**
  * Preview helper for the Freeform Creature Lab:
  * Given a candidate OrganNode at its snapped position, returns every existing node
- * that would form a Proximity or Parent-Child Synergy!
+ * that would form a Proximity, Parent-Child, or 1-Hop Calcified Spine Synergy!
  */
 export function previewSynergiesForCandidate(
   existingNodes: readonly OrganNode[],
@@ -126,16 +170,30 @@ export function previewSynergiesForCandidate(
 ): Array<{
   neighborNode: OrganNode;
   synergy: SynergySpec;
+  viaSpineNodeId?: string;
 }> {
-  const results: Array<{ neighborNode: OrganNode; synergy: SynergySpec }> = [];
-  for (let i = 0; i < existingNodes.length; i++) {
-    const other = existingNodes[i];
-    if (other.nodeId === candidate.nodeId) continue;
-    if (ignoreNodeIds?.has(other.nodeId)) continue;
-    if (!areNodesAdjacent(candidate, other)) continue;
+  const filteredExisting = existingNodes.filter(
+    (n) => n.nodeId !== candidate.nodeId && !ignoreNodeIds?.has(n.nodeId)
+  );
+  const combined = [...filteredExisting, candidate];
+  const results: Array<{
+    neighborNode: OrganNode;
+    synergy: SynergySpec;
+    viaSpineNodeId?: string;
+  }> = [];
+
+  for (let i = 0; i < filteredExisting.length; i++) {
+    const other = filteredExisting[i];
     const match = matchSynergyPair(candidate.organId, other.organId);
-    if (match) {
-      results.push({ neighborNode: other, synergy: match });
+    if (!match) continue;
+    const direct = areNodesAdjacent(candidate, other);
+    const viaSpine = direct ? null : findSharedSpineConduit(candidate, other, combined);
+    if (direct || viaSpine !== null) {
+      results.push({
+        neighborNode: other,
+        synergy: match,
+        viaSpineNodeId: viaSpine ?? undefined,
+      });
     }
   }
   return results;

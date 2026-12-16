@@ -3,6 +3,7 @@ import { buildAttachedNode } from "./organs.ts";
 import { wrapAngleRad } from "./physics.ts";
 import type {
   ControlInput,
+  CoreBodyPlanId,
   CreatureBlueprint,
   CreatureEntity,
   OrganNode,
@@ -19,336 +20,503 @@ export interface BotArchetypeMeta {
   style: "SCORPION" | "MANTA" | "ANGLER" | "SQUID" | "TRAWLER";
 }
 
-function buildStarterOrgans(): OrganNode[] {
+/**
+ * Builds a tailored Round-1 starter blueprint for the chosen Core Body-Plan
+ * (fits cleanly within Dart: 12, Drifter: 14, or Leviathan: 17 starting Biomass).
+ */
+export function createStarterBlueprint(
+  coreBodyPlan: CoreBodyPlanId = "DRIFTER"
+): CreatureBlueprint {
+  if (coreBodyPlan === "DART") {
+    const n1 = buildAttachedNode({
+      nodeId: "n1",
+      parent: "CORE",
+      organId: "CALCIFIED_SPINE",
+      attachAngleRad: 0,
+      coreBodyPlan: "DART",
+    });
+    const n2 = buildAttachedNode({
+      nodeId: "n2",
+      parent: n1,
+      organId: "BONE_SPIKE",
+      attachAngleRad: 0,
+      coreBodyPlan: "DART",
+    });
+    const n3 = buildAttachedNode({
+      nodeId: "n3",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: 140 * DEG,
+      coreBodyPlan: "DART",
+    });
+    const n4 = buildAttachedNode({
+      nodeId: "n4",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: -140 * DEG,
+      coreBodyPlan: "DART",
+    });
+    const n5 = buildAttachedNode({
+      nodeId: "n5",
+      parent: "CORE",
+      organId: "BONE_SPIKE",
+      attachAngleRad: 72 * DEG,
+      coreBodyPlan: "DART",
+    });
+    const n6 = buildAttachedNode({
+      nodeId: "n6",
+      parent: n5,
+      organId: "BONE_SPIKE",
+      attachAngleRad: 56 * DEG,
+      coreBodyPlan: "DART",
+    });
+    return {
+      id: "player-starter-dart",
+      name: "Abyssal Dart",
+      color: "#22d3ee",
+      coreBodyPlan: "DART",
+      organs: [n1, n2, n3, n4, n5, n6], // 11 / 12 Biomass
+      mutations: [],
+    };
+  }
+
+  if (coreBodyPlan === "LEVIATHAN") {
+    const n1 = buildAttachedNode({
+      nodeId: "n1",
+      parent: "CORE",
+      organId: "CHITIN_PLATE",
+      attachAngleRad: 48 * DEG,
+      coreBodyPlan: "LEVIATHAN",
+    });
+    const n2 = buildAttachedNode({
+      nodeId: "n2",
+      parent: "CORE",
+      organId: "GRINDER_MAW",
+      attachAngleRad: -18 * DEG,
+      coreBodyPlan: "LEVIATHAN",
+    });
+    const n3 = buildAttachedNode({
+      nodeId: "n3",
+      parent: n2,
+      organId: "BONE_SPIKE",
+      attachAngleRad: -12 * DEG,
+      coreBodyPlan: "LEVIATHAN",
+    });
+    const n4 = buildAttachedNode({
+      nodeId: "n4",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: 148 * DEG,
+      coreBodyPlan: "LEVIATHAN",
+    });
+    const n5 = buildAttachedNode({
+      nodeId: "n5",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: -148 * DEG,
+      coreBodyPlan: "LEVIATHAN",
+    });
+    return {
+      id: "player-starter-leviathan",
+      name: "Abyssal Leviathan",
+      color: "#22d3ee",
+      coreBodyPlan: "LEVIATHAN",
+      organs: [n1, n2, n3, n4, n5], // 14 / 17 Biomass
+      mutations: [],
+    };
+  }
+
+  // Default DRIFTER starter (11 / 14 Biomass)
   const n1 = buildAttachedNode({
     nodeId: "n1",
     parent: "CORE",
-    organId: "BONE_SPIKE",
+    organId: "CALCIFIED_SPINE",
     attachAngleRad: 0,
+    coreBodyPlan: "DRIFTER",
   });
   const n2 = buildAttachedNode({
     nodeId: "n2",
     parent: n1,
     organId: "BONE_SPIKE",
     attachAngleRad: 0,
+    coreBodyPlan: "DRIFTER",
   });
   const n3 = buildAttachedNode({
     nodeId: "n3",
     parent: "CORE",
     organId: "JET_FLAGELLA",
     attachAngleRad: 145 * DEG,
+    coreBodyPlan: "DRIFTER",
   });
   const n4 = buildAttachedNode({
     nodeId: "n4",
     parent: "CORE",
     organId: "JET_FLAGELLA",
     attachAngleRad: -145 * DEG,
+    coreBodyPlan: "DRIFTER",
   });
   const n5 = buildAttachedNode({
     nodeId: "n5",
     parent: "CORE",
     organId: "BUMPER_SAC",
-    attachAngleRad: 68 * DEG,
+    attachAngleRad: 72 * DEG,
+    coreBodyPlan: "DRIFTER",
   });
-  return [n1, n2, n3, n4, n5]; // 11 / 14 Biomass
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: "CORE",
+    organId: "BONE_SPIKE",
+    attachAngleRad: -58 * DEG,
+    coreBodyPlan: "DRIFTER",
+  });
+  return {
+    id: "player-starter",
+    name: "Abyssal Hunter",
+    color: "#22d3ee",
+    coreBodyPlan: "DRIFTER",
+    organs: [n1, n2, n3, n4, n5, n6], // 12 / 14 Biomass
+    mutations: [],
+  };
 }
 
-export const PLAYER_STARTER_BLUEPRINT: CreatureBlueprint = {
-  id: "player-starter",
-  name: "Abyssal Hunter",
-  color: "#22d3ee", // High-contrast electric cyan reserved exclusively for Player
-  organs: buildStarterOrgans(),
-  mutations: [],
-};
+export const PLAYER_STARTER_BLUEPRINT: CreatureBlueprint = createStarterBlueprint("DRIFTER");
 
 function buildScorpionWhipOrgans(): OrganNode[] {
-  // Iconic depth-3 spiked scorpion whip + armored Grinder pincers + twin pursuit Jets
+  // DART core: Leviathan Maw prow + Calcified Spine depth-3 scorpion whip + Reactive Bulwark + twin Jets
+  const core: CoreBodyPlanId = "DART";
   const n1 = buildAttachedNode({
     nodeId: "n1",
     parent: "CORE",
     organId: "GRINDER_MAW",
     attachAngleRad: 0,
+    coreBodyPlan: core,
   });
   const n2 = buildAttachedNode({
     nodeId: "n2",
-    parent: "CORE",
+    parent: n1,
     organId: "BONE_SPIKE",
-    attachAngleRad: 44 * DEG, // SERRATED_RIPPER with n1!
+    attachAngleRad: 22 * DEG, // SERRATED_RIPPER with n1!
+    coreBodyPlan: core,
   });
   const n3 = buildAttachedNode({
     nodeId: "n3",
     parent: "CORE",
     organId: "CHITIN_PLATE",
-    attachAngleRad: -48 * DEG, // Armored left pincer guard
+    attachAngleRad: -76 * DEG, // Large Depth-1 Bulwark flank
+    coreBodyPlan: core,
   });
   const n4 = buildAttachedNode({
     nodeId: "n4",
     parent: n3,
     organId: "VOLATILE_BLISTER",
-    attachAngleRad: -82 * DEG, // REACTIVE_CARAPACE!
+    attachAngleRad: -102 * DEG, // REACTIVE_CARAPACE! (Depth 2 Medium)
+    coreBodyPlan: core,
   });
   const n5 = buildAttachedNode({
     nodeId: "n5",
     parent: "CORE",
-    organId: "BUMPER_SAC",
-    attachAngleRad: 96 * DEG, // Depth 1 whip base
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 92 * DEG, // Durable 95-HP Depth-1 whip base (1-hop Spine conduit!)
+    coreBodyPlan: core,
   });
   const n6 = buildAttachedNode({
     nodeId: "n6",
     parent: n5,
-    organId: "BONE_SPIKE",
-    attachAngleRad: 86 * DEG, // Depth 2 whip arm
+    organId: "BUMPER_SAC",
+    attachAngleRad: 82 * DEG, // Depth 2 Medium whip knuckle
+    coreBodyPlan: core,
   });
   const n7 = buildAttachedNode({
     nodeId: "n7",
     parent: n6,
     organId: "BONE_SPIKE",
-    attachAngleRad: 72 * DEG, // Depth 3 scorpion whip stinger!
+    attachAngleRad: 68 * DEG, // Depth 3 Small stinger tip!
+    coreBodyPlan: core,
   });
   const n8 = buildAttachedNode({
     nodeId: "n8",
     parent: "CORE",
     organId: "JET_FLAGELLA",
-    attachAngleRad: 148 * DEG, // PINBALL_THRUSTER with n5!
-  });
-  const n9 = buildAttachedNode({
-    nodeId: "n9",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
-    attachAngleRad: -148 * DEG,
-  });
-  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 22 Biomass
-}
-
-function buildMantaJuggernautOrgans(): OrganNode[] {
-  // Wide twin Chitin wings shielding central Grinder Maw + single Reactive Blister & twin wingtip Spikes
-  const n1 = buildAttachedNode({
-    nodeId: "n1",
-    parent: "CORE",
-    organId: "GRINDER_MAW",
-    attachAngleRad: 0,
-  });
-  const n2 = buildAttachedNode({
-    nodeId: "n2",
-    parent: "CORE",
-    organId: "CHITIN_PLATE",
-    attachAngleRad: 56 * DEG,
-  });
-  const n3 = buildAttachedNode({
-    nodeId: "n3",
-    parent: "CORE",
-    organId: "CHITIN_PLATE",
-    attachAngleRad: -56 * DEG,
-  });
-  const n4 = buildAttachedNode({
-    nodeId: "n4",
-    parent: n2,
-    organId: "VOLATILE_BLISTER",
-    attachAngleRad: 92 * DEG, // REACTIVE_CARAPACE!
-  });
-  const n5 = buildAttachedNode({
-    nodeId: "n5",
-    parent: n2,
-    organId: "BONE_SPIKE",
-    attachAngleRad: 26 * DEG, // Wingtip blade
-  });
-  const n6 = buildAttachedNode({
-    nodeId: "n6",
-    parent: n3,
-    organId: "BONE_SPIKE",
-    attachAngleRad: -26 * DEG, // Wingtip blade
-  });
-  const n7 = buildAttachedNode({
-    nodeId: "n7",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
-    attachAngleRad: 150 * DEG,
-  });
-  const n8 = buildAttachedNode({
-    nodeId: "n8",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
-    attachAngleRad: -150 * DEG,
-  });
-  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 20 Biomass
-}
-
-function buildAbyssalAnglerOrgans(): OrganNode[] {
-  // Forward Harpoon lure + Bumper pincer (SLINGSHOT_WHIP) + Grinder jaw (MEAT_HOOK!) + rear propulsion
-  const n1 = buildAttachedNode({
-    nodeId: "n1",
-    parent: "CORE",
-    organId: "HARPOON_TENDRIL",
-    attachAngleRad: 0,
-  });
-  const n2 = buildAttachedNode({
-    nodeId: "n2",
-    parent: "CORE",
-    organId: "BUMPER_SAC",
-    attachAngleRad: 48 * DEG, // Adjacent to n1 -> SLINGSHOT_WHIP!
-  });
-  const n3 = buildAttachedNode({
-    nodeId: "n3",
-    parent: "CORE",
-    organId: "GRINDER_MAW",
-    attachAngleRad: -48 * DEG, // Adjacent to n1 -> MEAT_HOOK!
-  });
-  const n4 = buildAttachedNode({
-    nodeId: "n4",
-    parent: n2,
-    organId: "BONE_SPIKE",
-    attachAngleRad: 18 * DEG, // Right pincer claw
-  });
-  const n5 = buildAttachedNode({
-    nodeId: "n5",
-    parent: n3,
-    organId: "BONE_SPIKE",
-    attachAngleRad: -18 * DEG, // Left pincer claw (SERRATED_RIPPER!)
-  });
-  const n6 = buildAttachedNode({
-    nodeId: "n6",
-    parent: "CORE",
-    organId: "CHITIN_PLATE",
-    attachAngleRad: 102 * DEG, // Armored starboard flank
-  });
-  const n7 = buildAttachedNode({
-    nodeId: "n7",
-    parent: "CORE",
-    organId: "CHITIN_PLATE",
-    attachAngleRad: -102 * DEG, // Armored port flank
-  });
-  const n8 = buildAttachedNode({
-    nodeId: "n8",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
-    attachAngleRad: 152 * DEG,
+    attachAngleRad: 146 * DEG,
+    coreBodyPlan: core,
   });
   const n9 = buildAttachedNode({
     nodeId: "n9",
     parent: "CORE",
     organId: "JET_FLAGELLA",
     attachAngleRad: -152 * DEG,
+    coreBodyPlan: core,
   });
-  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 24 Biomass
+  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 22 Biomass
 }
 
-function buildRocketSquidOrgans(): OrganNode[] {
-  // Streamlined Chitin mantle + beak, twin rear Recoil Spitters (1 Bomb Lobber cluster) + side Jets
+function buildMantaJuggernautOrgans(): OrganNode[] {
+  // LEVIATHAN core: Twin Large Chitin Bulwarks shielding central Leviathan Maw + Reactive Blister & wingtip Spikes
+  const core: CoreBodyPlanId = "LEVIATHAN";
   const n1 = buildAttachedNode({
     nodeId: "n1",
     parent: "CORE",
-    organId: "CHITIN_PLATE",
+    organId: "GRINDER_MAW",
     attachAngleRad: 0,
+    coreBodyPlan: core,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: 64 * DEG,
+    coreBodyPlan: core,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: -64 * DEG,
+    coreBodyPlan: core,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: n2,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: 102 * DEG, // REACTIVE_CARAPACE! (Depth 2 Medium)
+    coreBodyPlan: core,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: n2,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 32 * DEG, // Wingtip blade
+    coreBodyPlan: core,
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: n3,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -32 * DEG, // Wingtip blade
+    coreBodyPlan: core,
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 150 * DEG,
+    coreBodyPlan: core,
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -150 * DEG,
+    coreBodyPlan: core,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 22 Biomass
+}
+
+function buildAbyssalAnglerOrgans(): OrganNode[] {
+  // DRIFTER core: Forward Harpoon lure + Bumper pincer (SLINGSHOT_WHIP) + Leviathan Maw (MEAT_HOOK!) + Bulwark flanks
+  const core: CoreBodyPlanId = "DRIFTER";
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "HARPOON_TENDRIL",
+    attachAngleRad: 0,
+    coreBodyPlan: core,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: 52 * DEG, // Adjacent to n1 -> SLINGSHOT_WHIP!
+    coreBodyPlan: core,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "GRINDER_MAW",
+    attachAngleRad: -58 * DEG, // Adjacent to n1 -> MEAT_HOOK!
+    coreBodyPlan: core,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: n2,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 20 * DEG, // Right pincer claw
+    coreBodyPlan: core,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: n3,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -20 * DEG, // Left pincer claw (SERRATED_RIPPER!)
+    coreBodyPlan: core,
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: 112 * DEG, // Armored starboard flank
+    coreBodyPlan: core,
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 158 * DEG,
+    coreBodyPlan: core,
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -148 * DEG,
+    coreBodyPlan: core,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 22 Biomass
+}
+
+function buildRocketSquidOrgans(): OrganNode[] {
+  // DART core: Streamlined Calcified Spine beak + Spike, Bomb-Lobber Spitter + rear Bumper Sac + twin side Jets
+  const core: CoreBodyPlanId = "DART";
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 0,
+    coreBodyPlan: core,
   });
   const n2 = buildAttachedNode({
     nodeId: "n2",
     parent: n1,
     organId: "BONE_SPIKE",
     attachAngleRad: 0, // Streamlined beak
+    coreBodyPlan: core,
   });
   const n3 = buildAttachedNode({
     nodeId: "n3",
     parent: "CORE",
     organId: "RECOIL_SPITTER",
-    attachAngleRad: 142 * DEG,
+    attachAngleRad: 146 * DEG,
     mountAngleRad: 180 * DEG, // Fires rearward to rocket forward!
+    coreBodyPlan: core,
   });
   const n4 = buildAttachedNode({
     nodeId: "n4",
     parent: "CORE",
-    organId: "RECOIL_SPITTER",
-    attachAngleRad: -142 * DEG,
-    mountAngleRad: 180 * DEG,
+    organId: "BUMPER_SAC",
+    attachAngleRad: -146 * DEG, // Rear pulse-deflector + PINBALL_THRUSTER with n7!
+    coreBodyPlan: core,
   });
   const n5 = buildAttachedNode({
     nodeId: "n5",
     parent: n3,
     organId: "VOLATILE_BLISTER",
-    attachAngleRad: 162 * DEG, // BOMB_LOBBER!
+    attachAngleRad: 168 * DEG, // BOMB_LOBBER! (Depth 2 Medium)
+    coreBodyPlan: core,
   });
   const n6 = buildAttachedNode({
     nodeId: "n6",
     parent: "CORE",
     organId: "JET_FLAGELLA",
-    attachAngleRad: 92 * DEG,
+    attachAngleRad: 82 * DEG,
+    coreBodyPlan: core,
   });
   const n7 = buildAttachedNode({
     nodeId: "n7",
     parent: "CORE",
     organId: "JET_FLAGELLA",
-    attachAngleRad: -92 * DEG,
+    attachAngleRad: -82 * DEG,
+    coreBodyPlan: core,
   });
-  return [n1, n2, n3, n4, n5, n6, n7]; // 17 Biomass
+  return [n1, n2, n3, n4, n5, n6, n7]; // 15 Biomass
 }
 
 function buildSeaMineTrawlerOrgans(): OrganNode[] {
-  // Heavy Grinder prow + twin Bumper/Blister trawling arms + Chitin armor + twin Jets
+  // LEVIATHAN core: Heavy Leviathan Maw prow + Trawling Harpoon + Bumper/Bulwark arms + Reactive Blisters + twin Jets
+  const core: CoreBodyPlanId = "LEVIATHAN";
   const n1 = buildAttachedNode({
     nodeId: "n1",
     parent: "CORE",
     organId: "GRINDER_MAW",
     attachAngleRad: 0,
+    coreBodyPlan: core,
   });
   const n2 = buildAttachedNode({
     nodeId: "n2",
     parent: n1,
     organId: "BONE_SPIKE",
     attachAngleRad: 0, // SERRATED_RIPPER prow!
+    coreBodyPlan: core,
   });
   const n3 = buildAttachedNode({
     nodeId: "n3",
     parent: "CORE",
-    organId: "BUMPER_SAC",
-    attachAngleRad: 64 * DEG,
+    organId: "HARPOON_TENDRIL",
+    attachAngleRad: 54 * DEG,
+    mountAngleRad: 14 * DEG, // MEAT_HOOK trawling winch into Maw!
+    coreBodyPlan: core,
   });
   const n4 = buildAttachedNode({
     nodeId: "n4",
     parent: "CORE",
     organId: "CHITIN_PLATE",
     attachAngleRad: -64 * DEG, // Armored port prow
+    coreBodyPlan: core,
   });
   const n5 = buildAttachedNode({
     nodeId: "n5",
-    parent: n3,
-    organId: "VOLATILE_BLISTER",
-    attachAngleRad: 48 * DEG,
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: 100 * DEG, // SLINGSHOT_WHIP with n3 + PINBALL_THRUSTER with n8!
+    coreBodyPlan: core,
   });
   const n6 = buildAttachedNode({
     nodeId: "n6",
     parent: n4,
     organId: "VOLATILE_BLISTER",
     attachAngleRad: -48 * DEG, // REACTIVE_CARAPACE!
+    coreBodyPlan: core,
   });
   const n7 = buildAttachedNode({
     nodeId: "n7",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
-    attachAngleRad: 128 * DEG, // PINBALL_THRUSTER with n3!
+    parent: n5,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 76 * DEG, // Starboard trawling barb
+    coreBodyPlan: core,
   });
   const n8 = buildAttachedNode({
     nodeId: "n8",
     parent: "CORE",
     organId: "JET_FLAGELLA",
-    attachAngleRad: -128 * DEG,
+    attachAngleRad: 146 * DEG,
+    coreBodyPlan: core,
   });
-  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 20 Biomass
+  const n9 = buildAttachedNode({
+    nodeId: "n9",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -140 * DEG,
+    coreBodyPlan: core,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 24 Biomass
 }
 
 /**
- * 5 Upgraded Multi-Depth Branching Bot Archetypes.
- * Each respects Biomass Budget, carries active proximity/graph synergies + 1 Core Mutation.
+ * 5 Core-Matched Multi-Depth Branching Bot Archetypes.
+ * Each matches its Core Body-Plan (DART / DRIFTER / LEVIATHAN), obeys S/M/L depth rules,
+ * carries active proximity/graph/conduit synergies + 1 Core Mutation.
  */
 export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
   {
     title: "Scorpion Whip",
     tagline:
-      "Depth-3 spiked scorpion tail + angled Spin Jets and Centrifuge Overclock shear limbs in wide arcs.",
+      "Dart hull with a Calcified Spine depth-3 scorpion whip, angled pursuit Jets, and Centrifuge Overclock.",
     difficulty: 1,
     style: "SCORPION",
     blueprint: {
       id: "bot-scorpion-whip",
       name: "Scorpion Whip",
       color: "#e879f9",
+      coreBodyPlan: "DART",
       organs: buildScorpionWhipOrgans(),
       mutations: ["CENTRIFUGE_OVERCLOCK"],
     },
@@ -356,13 +524,14 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
   {
     title: "Manta Juggernaut",
     tagline:
-      "Twin Chitin wings shielding a central Grinder Maw with Reactive Carapace and Kinetic Vampirism.",
+      "Colossal Leviathan hull with twin Chitin Bulwarks shielding a Leviathan Maw and Kinetic Vampirism.",
     difficulty: 2,
     style: "MANTA",
     blueprint: {
       id: "bot-manta-juggernaut",
       name: "Manta Juggernaut",
       color: "#94a3b8",
+      coreBodyPlan: "LEVIATHAN",
       organs: buildMantaJuggernautOrgans(),
       mutations: ["KINETIC_VAMPIRISM"],
     },
@@ -370,13 +539,14 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
   {
     title: "Abyssal Angler",
     tagline:
-      "Forward Harpoon lure + twin Bumper pincers and Gravity Stomach reel prey straight into shockwaves.",
+      "Balanced Drifter hull with Harpoon lure, Meat Hook Leviathan Maw, Slingshot Bumper, and Gravity Stomach.",
     difficulty: 3,
     style: "ANGLER",
     blueprint: {
       id: "bot-abyssal-angler",
       name: "Abyssal Angler",
       color: "#34d399",
+      coreBodyPlan: "DRIFTER",
       organs: buildAbyssalAnglerOrgans(),
       mutations: ["GRAVITY_STOMACH"],
     },
@@ -384,13 +554,14 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
   {
     title: "Rocket Squid",
     tagline:
-      "Streamlined Chitin mantle and rear Bomb Lobber tentacles backed by Mitosis Bud decoy swarms.",
+      "Agile Dart hull with streamlined Bulwark mantle, rear Bomb Lobber tentacles, and Mitosis Bud decoys.",
     difficulty: 4,
     style: "SQUID",
     blueprint: {
       id: "bot-rocket-squid",
       name: "Rocket Squid",
       color: "#a3e635",
+      coreBodyPlan: "DART",
       organs: buildRocketSquidOrgans(),
       mutations: ["MITOSIS_BUD"],
     },
@@ -398,13 +569,14 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
   {
     title: "Sea-Mine Trawler",
     tagline:
-      "Broad Bumper & Blister trawling arms with Pinball Thruster and Chain Reaction shockwaves.",
+      "Heavy Leviathan hull with Serrated Maw prow, Reactive Bulwark, Pinball Thruster, and Chain Reaction.",
     difficulty: 5,
     style: "TRAWLER",
     blueprint: {
       id: "bot-mine-trawler",
       name: "Sea-Mine Trawler",
       color: "#f59e0b",
+      coreBodyPlan: "LEVIATHAN",
       organs: buildSeaMineTrawlerOrgans(),
       mutations: ["CHAIN_REACTION"],
     },

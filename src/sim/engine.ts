@@ -124,6 +124,7 @@ export class ArenaSimulation {
   private chainDepth = 0;
   private cooldownFractions = new Map<string, number>();
   private apexBloomSpawned = false;
+  private playerDamageByEnemyOrgan: Partial<Record<OrganId, number>> = {};
 
   constructor(spawns: CreatureSpawnSpec[], options: ArenaInitOptions) {
     this.seed = (options.seed >>> 0) || 1;
@@ -597,7 +598,9 @@ export class ArenaSimulation {
     sourceX: number,
     sourceY: number,
     attacker?: CreatureEntity,
-    isAoEBlast = false
+    isAoEBlast = false,
+    sourceOrganId?: OrganId,
+    organDamageMult = 1
   ): number {
     if (!target.alive || rawDamage <= 0 || this.testDriveMode) return 0;
 
@@ -612,6 +615,7 @@ export class ArenaSimulation {
     }
 
     let hitOrgan: MountedOrganState | null = null;
+    let blockedByChitin = false;
     if (hitPart.kind === "ORGAN" && hitPart.organIndex !== null && hitPart.organId !== null) {
       const organ = target.organs[hitPart.organIndex];
       const plugin = ORGAN_PLUGINS[hitPart.organId];
@@ -627,6 +631,7 @@ export class ArenaSimulation {
             sourceY
           );
           if (reduced < finalDamage) {
+            blockedByChitin = true;
             this.emitCue(
               "CHITIN_BLOCK",
               organ.worldX,
@@ -645,12 +650,30 @@ export class ArenaSimulation {
     const prevHpFrac = target.hp / target.maxHp;
     let coreDamage = finalDamage;
 
-    // Breakable Limbs Damage Split: 75% to limb HP, 25% bleed to core HP!
+    // Breakable Limbs Damage Split: 75% to limb HP (boosted by Spike whip / Maw 1.35x!), 25% bleed to core HP
     if (hitOrgan) {
-      const limbDmg = finalDamage * SIM_CONFIG.limbDamageShare;
+      const limbDmg = finalDamage * SIM_CONFIG.limbDamageShare * organDamageMult;
       coreDamage = finalDamage * SIM_CONFIG.limbCoreBleedShare;
       hitOrgan.hp = Math.max(0, hitOrgan.hp - limbDmg);
       hitOrgan.flashTicks = Math.max(hitOrgan.flashTicks, 8);
+    }
+
+    // Track enemy organ dealing damage to player for Gauntlet Nemesis Hint
+    if (target.isPlayer && sourceOrganId && attacker && !attacker.isPlayer) {
+      this.playerDamageByEnemyOrgan[sourceOrganId] =
+        (this.playerDamageByEnemyOrgan[sourceOrganId] ?? 0) + finalDamage;
+    }
+
+    // Emit distinct fleshy ichor/amber hit burst on non-Chitin organ or Core strikes
+    if (!blockedByChitin && finalDamage >= 6) {
+      this.emitCue(
+        "FLESH_HIT",
+        hitOrgan ? hitOrgan.worldX : target.x,
+        hitOrgan ? hitOrgan.worldY : target.y,
+        Math.min(1.2, finalDamage / 22),
+        18,
+        hitOrgan ? ORGAN_SPECS[hitOrgan.node.organId].accentColor : target.color
+      );
     }
 
     target.hp = Math.max(0, target.hp - coreDamage);
@@ -848,8 +871,28 @@ export class ArenaSimulation {
       arenaToys: this.arenaToys,
       tethers: this.tethers,
       knockbackScalingEnabled: this.physicsOptions.knockbackScalingEnabled ?? true,
-      applyDamage: (target, rawDamage, hitPart, sx, sy, attacker, isAoEBlast) =>
-        this.applyDamage(target, rawDamage, hitPart, sx, sy, attacker, isAoEBlast),
+      applyDamage: (
+        target,
+        rawDamage,
+        hitPart,
+        sx,
+        sy,
+        attacker,
+        isAoEBlast,
+        sourceOrganId,
+        organDamageMult
+      ) =>
+        this.applyDamage(
+          target,
+          rawDamage,
+          hitPart,
+          sx,
+          sy,
+          attacker,
+          isAoEBlast,
+          sourceOrganId,
+          organDamageMult
+        ),
       applyScaledKnockback: (target, ix, iy, wx, wy) =>
         this.applyScaledKnockback(target, ix, iy, wx, wy),
       healCreature: (target, amount) => this.healCreature(target, amount),
@@ -1163,17 +1206,22 @@ export class ArenaSimulation {
       for (let o = 0; o < c.organs.length; o++) {
         const organ = c.organs[o];
         if (organ.flashTicks > 0) organ.flashTicks--;
+        if (organ.readyPulseTicks > 0) organ.readyPulseTicks--;
         if (organ.synergyCooldownTicks > 0) organ.synergyCooldownTicks--;
 
         if (organ.severed) continue;
 
         if (organ.cooldownTicks > 0) {
+          const prevCd = organ.cooldownTicks;
           const fracKey = `${c.id}:${o}`;
           const prevFrac = this.cooldownFractions.get(fracKey) ?? 0;
           const totalDec = prevFrac + cdRate;
           const whole = Math.floor(totalDec);
           this.cooldownFractions.set(fracKey, totalDec - whole);
           organ.cooldownTicks = Math.max(0, organ.cooldownTicks - whole);
+          if (prevCd > 0 && organ.cooldownTicks === 0 && organ.maxCooldownTicks >= 20) {
+            organ.readyPulseTicks = 18;
+          }
         }
 
         if (organ.disabledTicks > 0) {
@@ -1734,7 +1782,18 @@ export class ArenaSimulation {
             p.x,
             p.y
           );
-          this.applyDamage(target, p.damage, hitPart, p.x, p.y, owner);
+          const projSourceOrgan: OrganId =
+            p.kind === "HARPOON" ? "HARPOON_TENDRIL" : "RECOIL_SPITTER";
+          this.applyDamage(
+            target,
+            p.damage,
+            hitPart,
+            p.x,
+            p.y,
+            owner,
+            false,
+            projSourceOrgan
+          );
           p.hitCreatureIds?.push(target.id);
 
           if (p.kind === "BOMB_GLOB") {
@@ -1790,6 +1849,19 @@ export class ArenaSimulation {
    * Returns a read-only deep-cloned snapshot for stateless renderer, audio, and determinism checks.
    */
   getSnapshot(): SimSnapshot {
+    let playerNemesisOrganId: OrganId | null = null;
+    let playerNemesisDamage = 0;
+    const entries = Object.entries(this.playerDamageByEnemyOrgan) as Array<
+      [OrganId, number]
+    >;
+    for (let i = 0; i < entries.length; i++) {
+      const [orgId, dmg] = entries[i];
+      if (dmg > playerNemesisDamage) {
+        playerNemesisDamage = dmg;
+        playerNemesisOrganId = orgId;
+      }
+    }
+
     return {
       tick: this.tick,
       seed: this.seed,
@@ -1810,6 +1882,8 @@ export class ArenaSimulation {
       })),
       tethers: this.tethers.map((t) => ({ ...t })),
       winnerId: this.winnerId,
+      playerNemesisOrganId,
+      playerNemesisDamage,
       hitStopTicks: this.hitStopTicks,
       cues: this.tickCues.map((cue) => ({ ...cue })),
       maxPenetrationSeen: this.maxPenetrationSeen,

@@ -1,12 +1,17 @@
+export type CoreBodyPlanId = "DART" | "DRIFTER" | "LEVIATHAN";
+
+export type OrganSizeClass = "SMALL" | "MEDIUM" | "LARGE";
+
 export type OrganId =
+  | "CALCIFIED_SPINE"  // 1-Bio structural bone segment + 1-hop Neural Conduit for synergies
   | "JET_FLAGELLA"     // Continuous/burst directional thrust + real torque when off-center
-  | "BONE_SPIKE"       // Velocity-scaled puncture damage + knockback on tip contact
+  | "BONE_SPIKE"       // Velocity-scaled puncture damage + 1.35x limb-shear on high-speed whip hits
   | "BUMPER_SAC"       // High-elasticity bounce pad + Spacebar/RMB radial repulse blast
   | "HARPOON_TENDRIL"  // Active elastic tether to reel or whip enemies & mines
   | "RECOIL_SPITTER"   // Fires heavy acid globs + real Newton's 3rd law recoil
-  | "GRINDER_MAW"      // Continuous grinding contact damage + brief snare/grip
+  | "GRINDER_MAW"      // Large Depth-1 jaw: continuous shred + 1.35x limb damage + snare
   | "VOLATILE_BLISTER" // Explodes with massive knockback on hard hit or manual trigger (6s regrow)
-  | "CHITIN_PLATE";    // Heavy directional armor (+mass/inertia, 75% dmg reduction on arc)
+  | "CHITIN_PLATE";    // Large Depth-1 Bulwark: dense 135-HP armor shield, 75% dmg reduction
 
 export type SynergyId =
   | "BOMB_LOBBER"       // VOLATILE_BLISTER + RECOIL_SPITTER
@@ -46,14 +51,16 @@ export interface ActiveSynergy {
   nodeIdB: string;
   organA: OrganId;
   organB: OrganId;
+  viaSpineNodeId?: string;  // Present when bridged via a 1-hop Calcified Spine conduit
 }
 
 export interface CreatureBlueprint {
   id: string;
   name: string;
-  color: string;          // Bioluminescent accent hue
-  organs: OrganNode[];    // Freeform branching organ tree (up to 16 organs, depth <= 3)
-  mutations?: MutationId[]; // Up to 2 Rule-Bender Core Mutations
+  color: string;               // Bioluminescent accent hue
+  coreBodyPlan?: CoreBodyPlanId; // Defaults to "DRIFTER"
+  organs: OrganNode[];         // Freeform branching organ tree (up to 16 organs, depth <= 3)
+  mutations?: MutationId[];    // Up to 2 Rule-Bender Core Mutations
 }
 
 export type ControlScheme = "MOUSE_AIM" | "KEYBOARD";
@@ -85,6 +92,8 @@ export interface MountedOrganState {
   maxHp: number;
   severed: boolean;
   cooldownTicks: number;
+  maxCooldownTicks: number;     // Last applied cooldown duration for on-organ radial recharge arc
+  readyPulseTicks: number;      // Brief glow pulse when cooldown finishes (0->ready transition)
   disabledTicks: number;        // Used for Volatile Blister regrow timer
   flashTicks: number;
   synergyCooldownTicks: number; // Internal cooldown for Slingshot Whip / Reactive Carapace
@@ -186,6 +195,10 @@ export interface CreatureEntity {
   blueprintId: string;
   name: string;
   color: string;
+  coreBodyPlan: CoreBodyPlanId;
+  coreMass: number;
+  turnTorqueMult: number;
+  cruiseMult: number;
   isPlayer: boolean;
   isClone: boolean;
   ownerCreatureId: number | null;
@@ -278,6 +291,7 @@ export type SimEventCueKind =
   | "MINE_EXPLODE"
   | "REEF_BOUNCE"
   | "CHITIN_BLOCK"
+  | "FLESH_HIT"
   | "GRAVITY_PULL"
   | "CHAIN_TRIGGER"
   | "MITOSIS_SPAWN"
@@ -314,6 +328,8 @@ export interface SimSnapshot {
   projectiles: ProjectileEntity[];
   tethers: TetherConstraint[];
   winnerId: string | null;
+  playerNemesisOrganId: OrganId | null;
+  playerNemesisDamage: number;
   hitStopTicks: number;
   cues: SimEventCue[];
   maxPenetrationSeen: number;

@@ -1,8 +1,9 @@
-import { SIM_CONFIG } from "../config.ts";
+import { CORE_BODY_PLANS, SIM_CONFIG } from "../config.ts";
 import { BOT_ARCHETYPES, computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation, EMPTY_INPUT } from "../sim/engine.ts";
-import { buildAttachedNode } from "../sim/organs.ts";
-import type { ControlInput, CreatureBlueprint, SimSnapshot } from "../sim/types.ts";
+import { buildAttachedNode, validateOrganPlacement } from "../sim/organs.ts";
+import { computeActiveSynergies } from "../sim/synergies.ts";
+import type { ControlInput, CoreBodyPlanId, CreatureBlueprint, SimSnapshot } from "../sim/types.ts";
 
 const DEG = Math.PI / 180;
 
@@ -905,8 +906,8 @@ function checkInvariant13BreakableLimbsAndCascadeSevering(): InvariantResult {
   const inertiaBefore = c.momentOfInertia;
   const hpBefore = c.hp;
 
-  // Deal lethal damage to depth-1 parent organ (maxHp = 60, 75% share -> 90 raw deals 67.5 limb dmg >= 60)
-  sim.dealDirectOrganDamage(c.id, "p1", 90);
+  // Deal lethal damage to depth-1 parent organ (BUMPER_SAC maxHp = 68, 75% share -> 105 raw deals 78.75 >= 68)
+  sim.dealDirectOrganDamage(c.id, "p1", 105);
 
   const parentState = c.organs.find((o) => o.node.nodeId === "p1")!;
   const childState = c.organs.find((o) => o.node.nodeId === "c1")!;
@@ -1234,8 +1235,228 @@ function checkInvariant15BloomScrapRegrowAndBotParity(matchHealth: {
   };
 }
 
+function checkInvariant16AnatomicalSizeDepthAndSpineConduit(): InvariantResult {
+  // Part A: Large organ (CHITIN_PLATE, maxDepth: 1) at Depth 2 must be REJECTED; Small organ (BONE_SPIKE, maxDepth: 3) at Depth 3 must be ACCEPTED
+  const corePlan: CoreBodyPlanId = "DRIFTER";
+  const spine1 = buildAttachedNode({
+    nodeId: "s1",
+    parent: "CORE",
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 0,
+    coreBodyPlan: corePlan,
+  });
+  const spine2 = buildAttachedNode({
+    nodeId: "s2",
+    parent: spine1,
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 0,
+    coreBodyPlan: corePlan,
+  });
+  const badLargeDepth2 = buildAttachedNode({
+    nodeId: "badL",
+    parent: spine1,
+    organId: "CHITIN_PLATE",
+    attachAngleRad: 0,
+    coreBodyPlan: corePlan,
+  });
+  const goodSmallDepth3 = buildAttachedNode({
+    nodeId: "okS",
+    parent: spine2,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 0,
+    coreBodyPlan: corePlan,
+  });
+
+  const largeCheck = validateOrganPlacement([spine1], badLargeDepth2, 40, undefined, corePlan);
+  const smallCheck = validateOrganPlacement([spine1, spine2], goodSmallDepth3, 40, undefined, corePlan);
+
+  // Part B: 1-hop Neural Conduit (Blister -> Spine -> Spitter) activates BOMB_LOBBER via Spine;
+  // 2-hop chain (Blister -> Spine1 -> Spine2 -> Spitter) far enough apart does NOT activate BOMB_LOBBER.
+  const cSpine1 = buildAttachedNode({
+    nodeId: "sp1",
+    parent: "CORE",
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 0,
+    coreBodyPlan: corePlan,
+  });
+  const blister1Hop = buildAttachedNode({
+    nodeId: "bl1",
+    parent: cSpine1,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: 95 * DEG,
+    coreBodyPlan: corePlan,
+  });
+  const spitter1Hop = buildAttachedNode({
+    nodeId: "re1",
+    parent: cSpine1,
+    organId: "RECOIL_SPITTER",
+    attachAngleRad: -95 * DEG,
+    coreBodyPlan: corePlan,
+  });
+  const syn1Hop = computeActiveSynergies([cSpine1, blister1Hop, spitter1Hop]);
+  const oneHopActivates = syn1Hop.some(
+    (s) => s.id === "BOMB_LOBBER" && s.viaSpineNodeId === "sp1"
+  );
+
+  // 2-hop test: Blister on CORE at 0°, Spine1 attached to Blister at 0°, Spine2 attached to Spine1 at 0°, Spitter attached to Spine2 at 0°
+  const b2Root = buildAttachedNode({
+    nodeId: "b2r",
+    parent: "CORE",
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: 0,
+    coreBodyPlan: corePlan,
+  });
+  const b2SpineA = buildAttachedNode({
+    nodeId: "b2sa",
+    parent: b2Root,
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 0,
+    coreBodyPlan: corePlan,
+  });
+  const b2SpineB = buildAttachedNode({
+    nodeId: "b2sb",
+    parent: b2SpineA,
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 0,
+    coreBodyPlan: corePlan,
+  });
+  const b2Spitter = buildAttachedNode({
+    nodeId: "b2sp",
+    parent: b2SpineB,
+    organId: "RECOIL_SPITTER",
+    attachAngleRad: 0,
+    coreBodyPlan: corePlan,
+  });
+  const syn2Hop = computeActiveSynergies([b2Root, b2SpineA, b2SpineB, b2Spitter]);
+  const twoHopBlocked = !syn2Hop.some((s) => s.id === "BOMB_LOBBER");
+
+  // Part C: DART achieves strictly higher angular acceleration than LEVIATHAN under identical mouse-aim torque
+  function measurePeakAngularAccel(plan: CoreBodyPlanId): number {
+    const bp: CreatureBlueprint = {
+      id: `turn-${plan}`,
+      name: plan,
+      color: "#22d3ee",
+      coreBodyPlan: plan,
+      organs: [
+        buildAttachedNode({
+          nodeId: "n1",
+          parent: "CORE",
+          organId: "BONE_SPIKE",
+          attachAngleRad: 0,
+          coreBodyPlan: plan,
+        }),
+      ],
+    };
+    const sim = new ArenaSimulation(
+      [{ blueprint: bp, isPlayer: true, x: 0, y: 0, angle: 0 }],
+      { seed: 1601, enableArenaToys: false, enableBlooms: false, testDriveMode: true }
+    );
+    const id = sim.creatures[0].id;
+    let prevOmega = 0;
+    let peakAlpha = 0;
+    for (let t = 0; t < 20; t++) {
+      sim.step({
+        [id]: {
+          moveX: 0,
+          moveY: 0,
+          throttle: 0,
+          turn: 0,
+          boost: false,
+          firePrimary: false,
+          aimWorldX: 0,
+          aimWorldY: 400, // 90 deg flick
+          hasAimTarget: true,
+          scheme: "MOUSE_AIM",
+        },
+      });
+      const omega = sim.creatures[0].angularVelocity;
+      const alpha = Math.abs(omega - prevOmega) * SIM_CONFIG.tickRate;
+      if (alpha > peakAlpha) peakAlpha = alpha;
+      prevOmega = omega;
+    }
+    return peakAlpha;
+  }
+
+  const dartAlpha = measurePeakAngularAccel("DART");
+  const leviathanAlpha = measurePeakAngularAccel("LEVIATHAN");
+  const agilityProof = dartAlpha > leviathanAlpha * 1.5;
+
+  const passed =
+    !largeCheck.valid &&
+    smallCheck.valid &&
+    oneHopActivates &&
+    twoHopBlocked &&
+    agilityProof;
+
+  return {
+    name: "16. Anatomical Size, Depth & Spine Conduit Proof",
+    passed,
+    detail: `largeD2Rejected=${!largeCheck.valid}, smallD3Ok=${smallCheck.valid}, spine1Hop=${oneHopActivates}, spine2HopBlocked=${twoHopBlocked}, dartα=${dartAlpha.toFixed(1)} vs leviathanα=${leviathanAlpha.toFixed(1)}`,
+  };
+}
+
+function checkInvariant17CoreBodyPlanAndBotParity(matchHealth: {
+  winCounts: Record<string, number>;
+  avgDurationSec: number;
+  anyNonFinite: boolean;
+  outOfBoundsCount: number;
+}): InvariantResult {
+  const expectedPlans: Record<string, CoreBodyPlanId> = {
+    "bot-scorpion-whip": "DART",
+    "bot-manta-juggernaut": "LEVIATHAN",
+    "bot-abyssal-angler": "DRIFTER",
+    "bot-rocket-squid": "DART",
+    "bot-mine-trawler": "LEVIATHAN",
+  };
+
+  let allPlansMatch = true;
+  let allOrgansValid = true;
+  const invalidReasons: string[] = [];
+
+  for (const arch of BOT_ARCHETYPES) {
+    const bp = arch.blueprint;
+    const plan = bp.coreBodyPlan ?? "DRIFTER";
+    if (expectedPlans[bp.id] !== plan) {
+      allPlansMatch = false;
+      invalidReasons.push(`${bp.id}:plan=${plan}`);
+    }
+    const mounted: typeof bp.organs = [];
+    for (const node of bp.organs) {
+      const check = validateOrganPlacement(mounted, node, SIM_CONFIG.sandboxBiomassCap, undefined, plan);
+      if (!check.valid) {
+        allOrgansValid = false;
+        invalidReasons.push(`${bp.id}/${node.nodeId}:${check.reason}`);
+      }
+      mounted.push(node);
+    }
+  }
+
+  const winPcts = BOT_ARCHETYPES.map((a) => ({
+    id: a.blueprint.id.replace("bot-", ""),
+    plan: CORE_BODY_PLANS[a.blueprint.coreBodyPlan ?? "DRIFTER"].name,
+    wins: matchHealth.winCounts[a.blueprint.id] ?? 0,
+  }));
+  const allInBand = winPcts.every((w) => w.wins >= 8 && w.wins <= 38);
+  const noStalemates = matchHealth.avgDurationSec >= 12 && matchHealth.avgDurationSec <= 40;
+
+  const passed =
+    allPlansMatch &&
+    allOrgansValid &&
+    allInBand &&
+    noStalemates &&
+    !matchHealth.anyNonFinite &&
+    matchHealth.outOfBoundsCount === 0;
+
+  const summary = winPcts.map((w) => `${w.id}(${w.plan[0]}):${w.wins}%`).join(", ");
+  return {
+    name: "17. Core Body-Plan & Gauntlet Parity Proof",
+    passed,
+    detail: `plansMatch=${allPlansMatch}, geometryValid=${allOrgansValid}${invalidReasons.length ? ` [${invalidReasons.join("; ")}]` : ""}, wins=[${summary}]`,
+  };
+}
+
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (15 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (17 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -1251,12 +1472,14 @@ function main(): void {
   const r13 = checkInvariant13BreakableLimbsAndCascadeSevering();
   const r14 = checkInvariant14MouseWhipAndSpinCoexistence();
   const r15 = checkInvariant15BloomScrapRegrowAndBotParity(r9Wrap);
+  const r16 = checkInvariant16AnatomicalSizeDepthAndSpineConduit();
+  const r17 = checkInvariant17CoreBodyPlanAndBotParity(r9Wrap);
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
     passed: !r9Wrap.anyNonFinite && r1.passed && r3.passed && r8.passed && r11.passed && r12.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 15 unit proofs and 100 open-water matches"
+      ? "0 NaN/Infinity values across all 17 unit proofs and 100 open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -1276,6 +1499,8 @@ function main(): void {
     r13,
     r14,
     r15,
+    r16,
+    r17,
   ];
 
   let allPassed = true;
@@ -1288,7 +1513,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 15 PHYSICS, SEVERING, WHIP, BLOOM & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 17 PHYSICS, SEVERING, WHIP, CORE-PLAN & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

@@ -193,6 +193,9 @@ export class SoundEngine {
       case "CHITIN_BLOCK":
         if (this.canTrigger(cue.kind, 0.06)) this.synthChitinKnock(gainScale);
         break;
+      case "FLESH_HIT":
+        if (this.canTrigger(cue.kind, 0.08)) this.synthThud(gainScale * 0.52);
+        break;
       case "CREATURE_KO":
         if (this.canTrigger(cue.kind, 0.25)) this.synthCreatureKO(gainScale);
         break;
