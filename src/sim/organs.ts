@@ -387,12 +387,21 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         if (moveLen > 0.05) {
           const ux = input.moveX / moveLen;
           const uy = input.moveY / moveLen;
-          const dirDot = tx * ux + ty * uy;
-          if (
-            dirDot >= SIM_CONFIG.directionalJetDotThreshold ||
-            torqueLever >= SIM_CONFIG.directionalJetLeverThreshold
-          ) {
-            const scale = Math.min(1, moveLen);
+          const scale = Math.min(1, moveLen);
+          const isSpinJet =
+            Math.abs(organ.mount.mountAngleOffsetRad) >= SIM_CONFIG.spinJetAngleThresholdRad;
+
+          if (!isSpinJet) {
+            // Gimbaled Swim Jet (-30°, 0°, +30°): clean directional thrust at center of mass (zero accidental spin!)
+            applyForceAtWorldPoint(
+              creature,
+              ux * thrustMag * 0.85 * scale,
+              uy * thrustMag * 0.85 * scale,
+              creature.x,
+              creature.y
+            );
+          } else {
+            // Explicit Spin Jet (±60°): full tangential off-center Beyblade torque!
             applyForceAtWorldPoint(
               creature,
               tx * thrustMag * scale,
@@ -433,16 +442,33 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       if (!forceFreeFire && (!input.boost || organ.cooldownTicks > 0)) return;
       const spec = ORGAN_SPECS.JET_FLAGELLA;
       const burst = (spec.burstImpulse ?? 4400) * getCreatureThrustMultiplier(creature);
-      const tx = -Math.cos(organ.worldAngle);
-      const ty = -Math.sin(organ.worldAngle);
+      const scheme = input.scheme ?? "DIRECTIONAL";
+      const isSpinJet =
+        Math.abs(organ.mount.mountAngleOffsetRad) >= SIM_CONFIG.spinJetAngleThresholdRad;
 
-      applyImpulseAtWorldPoint(
-        creature,
-        tx * burst,
-        ty * burst,
-        organ.worldX,
-        organ.worldY
-      );
+      if (scheme === "DIRECTIONAL" && !isSpinJet) {
+        // Gimbaled Dash Burst: dashes crisply along WASD intent (or facing angle if stationary)
+        const moveLen = Math.hypot(input.moveX, input.moveY);
+        const dx = moveLen > 0.05 ? input.moveX / moveLen : Math.cos(creature.angle);
+        const dy = moveLen > 0.05 ? input.moveY / moveLen : Math.sin(creature.angle);
+        applyImpulseAtWorldPoint(
+          creature,
+          dx * burst,
+          dy * burst,
+          creature.x,
+          creature.y
+        );
+      } else {
+        const tx = -Math.cos(organ.worldAngle);
+        const ty = -Math.sin(organ.worldAngle);
+        applyImpulseAtWorldPoint(
+          creature,
+          tx * burst,
+          ty * burst,
+          organ.worldX,
+          organ.worldY
+        );
+      }
       if (!forceFreeFire) {
         organ.cooldownTicks = spec.burstCooldownTicks ?? 50;
       }
@@ -919,26 +945,39 @@ export function computeBlueprintPhysicsPreview(
     inertia += spec.mass * (0.5 * spec.radius * spec.radius + localX * localX + localY * localY);
 
     if (mount.organId === "JET_FLAGELLA") {
-      const tx = -Math.cos(worldAngle);
-      const ty = -Math.sin(worldAngle);
-      const fx = tx * (spec.continuousThrust ?? 3350);
-      const fy = ty * (spec.continuousThrust ?? 3350);
-      const rLen = Math.hypot(localX, localY) || 1;
-      const torqueLever = Math.abs((localX * ty - localY * tx) / rLen);
-      if (tx >= -0.35 || torqueLever >= 0.45) {
+      const isSpinJet =
+        Math.abs(mount.mountAngleOffsetRad) >= SIM_CONFIG.spinJetAngleThresholdRad;
+      const thrustMag = spec.continuousThrust ?? 3350;
+      if (!isSpinJet) {
+        // Gimbaled Swim Jet: clean linear thrust with zero accidental spin
+        netForwardThrust += thrustMag * 0.85;
+        organVectors.push({
+          socket: mount.socket,
+          organId: mount.organId,
+          localX,
+          localY,
+          kind: "THRUST",
+          vx: 1,
+          vy: 0,
+        });
+      } else {
+        const tx = -Math.cos(worldAngle);
+        const ty = -Math.sin(worldAngle);
+        const fx = tx * thrustMag;
+        const fy = ty * thrustMag;
         netForwardThrust += fx;
         netRightThrust += fy;
         netSpinTorque += localX * fy - localY * fx;
+        organVectors.push({
+          socket: mount.socket,
+          organId: mount.organId,
+          localX,
+          localY,
+          kind: "THRUST",
+          vx: tx,
+          vy: ty,
+        });
       }
-      organVectors.push({
-        socket: mount.socket,
-        organId: mount.organId,
-        localX,
-        localY,
-        kind: "THRUST",
-        vx: tx,
-        vy: ty,
-      });
     } else if (mount.organId === "RECOIL_SPITTER") {
       const rx = -Math.cos(worldAngle) * (spec.spitterRecoilImpulse ?? 4600);
       const ry = -Math.sin(worldAngle) * (spec.spitterRecoilImpulse ?? 4600);

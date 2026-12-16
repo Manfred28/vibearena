@@ -486,7 +486,7 @@ function drawCreature(
     ctx.fill();
   }
 
-  // Bright forward heading chevron for Player
+  // Bright forward heading chevron + subtle aim sightline for Player
   if (creature.isPlayer) {
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 2.2;
@@ -496,6 +496,19 @@ function drawCreature(
     ctx.lineTo(r * 0.92, 0);
     ctx.lineTo(r * 0.7, 5);
     ctx.stroke();
+
+    if (Math.abs(creature.angularVelocity) < 5.5) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(103, 232, 249, 0.32)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 6]);
+      ctx.beginPath();
+      ctx.moveTo(r + 16, 0);
+      ctx.lineTo(r + 125, 0);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
   }
 
   ctx.restore();

@@ -386,7 +386,9 @@ function wrapAngleLocal(rad: number): number {
  */
 export function applyCoreControlForces(
   body: CreatureEntity,
-  input: ControlInput
+  input: ControlInput,
+  autoAimAngle?: number,
+  dragEnabled = true
 ): void {
   const scheme = input.scheme ?? "DIRECTIONAL";
   const turn = Math.max(-1, Math.min(1, input.turn));
@@ -401,8 +403,8 @@ export function applyCoreControlForces(
     if (throttle !== 0) {
       const baseMag =
         throttle > 0
-          ? throttle * SIM_CONFIG.coreForwardForce * (body.isClone ? 0.65 : 1)
-          : throttle * SIM_CONFIG.coreReverseForce * (body.isClone ? 0.65 : 1);
+          ? throttle * SIM_CONFIG.coreForwardForce * 0.55 * (body.isClone ? 0.65 : 1)
+          : throttle * SIM_CONFIG.coreReverseForce * 0.55 * (body.isClone ? 0.65 : 1);
       const mag = baseMag * thrustMult;
       const fx = Math.cos(body.angle) * mag;
       const fy = Math.sin(body.angle) * mag;
@@ -424,29 +426,50 @@ export function applyCoreControlForces(
   const rawMx = Number.isFinite(input.moveX) ? input.moveX : 0;
   const rawMy = Number.isFinite(input.moveY) ? input.moveY : 0;
   const moveLen = Math.hypot(rawMx, rawMy);
+  const speed = Math.hypot(body.vx, body.vy);
+
+  // Dual-regime traction weight: crisp control at swim speeds, 0 above 385 px/s so knockback launches stay huge!
+  const tractionWeight =
+    speed >= SIM_CONFIG.directionalTractionZeroSpeed
+      ? 0
+      : speed <= SIM_CONFIG.directionalTractionFullSpeed
+      ? 1
+      : (SIM_CONFIG.directionalTractionZeroSpeed - speed) /
+        (SIM_CONFIG.directionalTractionZeroSpeed - SIM_CONFIG.directionalTractionFullSpeed);
+
+  // Mass-aware core propulsion: heavy builds still feel weightier, never paralyzed
+  const massAssist = Math.pow(Math.max(10, body.totalMass) / 18, 0.45);
 
   if (moveLen > 0.05) {
     const clampedMag = Math.min(1, moveLen);
     const ux = rawMx / moveLen;
     const uy = rawMy / moveLen;
 
-    // 1. Direct screen-space core swim force (never shoots sideways into rim just from spinning!)
+    // 1. Direct screen-space core swim force (snappy ramp up to cruise speed, tapers cleanly above cruise)
+    const velAlongMove = body.vx * ux + body.vy * uy;
+    const cruiseCap = SIM_CONFIG.directionalCoreCruiseSpeed * thrustMult;
+    const cruiseTaper =
+      velAlongMove <= cruiseCap * 0.7
+        ? 1
+        : velAlongMove >= cruiseCap * 1.15
+        ? 0.12
+        : 1 - 0.88 * ((velAlongMove - cruiseCap * 0.7) / (cruiseCap * 0.45));
+    const reverseMult =
+      velAlongMove < -15 && tractionWeight > 0
+        ? 1 + (SIM_CONFIG.directionalReverseBrakeBoost - 1) * tractionWeight
+        : 1;
     const swimMag =
       clampedMag *
       SIM_CONFIG.coreForwardForce *
+      massAssist *
+      cruiseTaper *
+      reverseMult *
       (body.isClone ? 0.65 : 1) *
       thrustMult;
     applyForceAtWorldPoint(body, ux * swimMag, uy * swimMag, body.x, body.y);
 
-    // 2. Smart lateral traction below 380 px/s (crisp cornering, zero impact on high-speed knockback!)
-    const speed = Math.hypot(body.vx, body.vy);
-    if (speed < SIM_CONFIG.directionalTractionZeroSpeed) {
-      const tractionWeight =
-        speed <= SIM_CONFIG.directionalTractionFullSpeed
-          ? 1
-          : (SIM_CONFIG.directionalTractionZeroSpeed - speed) /
-            (SIM_CONFIG.directionalTractionZeroSpeed -
-              SIM_CONFIG.directionalTractionFullSpeed);
+    // 2. Smart lateral traction below 385 px/s (crisp cornering, zero impact on high-speed knockback!)
+    if (dragEnabled && tractionWeight > 0) {
       const latX = -uy;
       const latY = ux;
       const vLat = body.vx * latX + body.vy * latY;
@@ -456,17 +479,27 @@ export function applyCoreControlForces(
         SIM_CONFIG.directionalLateralTractionRate *
         tractionWeight *
         clampedMag;
-      applyForceAtWorldPoint(
-        body,
-        latX * latForce,
-        latY * latForce,
-        body.x,
-        body.y
-      );
+      applyForceAtWorldPoint(body, latX * latForce, latY * latForce, body.x, body.y);
     }
+  } else if (dragEnabled && tractionWeight > 0 && speed > 1) {
+    // 2b. Crisp falloff braking on key release (stops in ~0.3s at swim speed; respects dragEnabled=false!)
+    const brakeScale =
+      body.totalMass * SIM_CONFIG.directionalSwimBrakeRate * tractionWeight;
+    applyForceAtWorldPoint(
+      body,
+      -body.vx * brakeScale,
+      -body.vy * brakeScale,
+      body.x,
+      body.y
+    );
+  }
 
-    // 3. Spin-friendly auto-facing PD torque (yields smoothly to high spin or off-center jets!)
-    if (Math.abs(turn) < 0.01) {
+  // 3. Spin-friendly auto-facing PD torque (Pure-WASD enemy-tracking aim, or movement direction if no target)
+  // Only explicit Spin Jets (|mountAngleOffset| >= 45 deg) disable auto-facing—ordinary Jets never break your aim!
+  if (Math.abs(turn) < 0.01) {
+    const hasDesiredAngle =
+      autoAimAngle !== undefined || moveLen > 0.05;
+    if (hasDesiredAngle) {
       const absOmega = Math.abs(body.angularVelocity);
       const fadeStart = SIM_CONFIG.directionalAutoFaceSpinFadeStart;
       const fadeEnd = SIM_CONFIG.directionalAutoFaceSpinFadeEnd;
@@ -477,29 +510,22 @@ export function applyCoreControlForces(
           ? 0
           : (fadeEnd - absOmega) / (fadeEnd - fadeStart);
 
-      let netJetLever = 0;
+      let hasExplicitSpinJet = false;
       for (let i = 0; i < body.organs.length; i++) {
         const org = body.organs[i];
         if (org.disabledTicks > 0 || org.mount.organId !== "JET_FLAGELLA") continue;
-        const tx = -Math.cos(org.worldAngle);
-        const ty = -Math.sin(org.worldAngle);
-        const rx = org.worldX - body.x;
-        const ry = org.worldY - body.y;
-        const rLen = Math.hypot(rx, ry) || 1;
-        const signedLever = (rx * ty - ry * tx) / rLen;
-        const dirDot = tx * ux + ty * uy;
-        if (
-          dirDot >= SIM_CONFIG.directionalJetDotThreshold ||
-          Math.abs(signedLever) >= SIM_CONFIG.directionalJetLeverThreshold
-        ) {
-          netJetLever += signedLever;
+        if (Math.abs(org.mount.mountAngleOffsetRad) >= SIM_CONFIG.spinJetAngleThresholdRad) {
+          hasExplicitSpinJet = true;
+          break;
         }
       }
 
-      const offCenterJetFiring = Math.abs(netJetLever) >= 0.35;
-      const assistWeight = offCenterJetFiring ? 0 : spinFade;
+      const assistWeight = hasExplicitSpinJet ? 0 : spinFade;
       if (assistWeight > 0.01) {
-        const desiredAngle = Math.atan2(uy, ux);
+        const desiredAngle =
+          autoAimAngle !== undefined
+            ? autoAimAngle
+            : Math.atan2(rawMy, rawMx);
         const angleErr = wrapAngleLocal(desiredAngle - body.angle);
         const rawTau =
           (angleErr * SIM_CONFIG.directionalAutoFaceKp -
@@ -507,7 +533,7 @@ export function applyCoreControlForces(
           inertiaScale *
           assistWeight *
           (body.isClone ? 0.6 : 1);
-        const maxTau = SIM_CONFIG.coreSteerTorque * 1.35 * inertiaScale;
+        const maxTau = SIM_CONFIG.coreSteerTorque * 1.65 * inertiaScale;
         const clampedTau = Math.max(-maxTau, Math.min(maxTau, rawTau));
         applyTorque(body, clampedTau);
       }
