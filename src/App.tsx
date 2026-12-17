@@ -68,6 +68,8 @@ const DEFAULT_ROOM_CONFIG: RoomConfig = {
   enableBlooms: true,
 };
 
+const EMPTY_BLUEPRINTS: CreatureBlueprint[] = [];
+
 const EMPTY_DIAGNOSTICS: NetworkDiagnosticsSummary = {
   localPeerId: "",
   isHost: false,
@@ -664,10 +666,16 @@ export function App() {
                   clearInterval(mpTimersRef.current.helloRetry);
                   mpTimersRef.current.helloRetry = null;
                 }
-                cur.localBlueprint = selfEntry.blueprint;
-                cur.localReady = selfEntry.ready;
-                setMpLocalBlueprint(selfEntry.blueprint);
-                setMpLocalReady(selfEntry.ready);
+                const prevBpJson = JSON.stringify(cur.localBlueprint);
+                const nextBpJson = JSON.stringify(selfEntry.blueprint);
+                if (prevBpJson !== nextBpJson) {
+                  cur.localBlueprint = selfEntry.blueprint;
+                  setMpLocalBlueprint(selfEntry.blueprint);
+                }
+                if (cur.localReady !== selfEntry.ready) {
+                  cur.localReady = selfEntry.ready;
+                  setMpLocalReady(selfEntry.ready);
+                }
               }
 
               if (
@@ -1524,7 +1532,7 @@ export function App() {
           roundIndex={0}
           seed={mpActiveMatch.seed}
           playerBlueprint={mpLocalBlueprint}
-          opponentBlueprints={[]}
+          opponentBlueprints={EMPTY_BLUEPRINTS}
           onMatchComplete={() => {}}
           onRematch={() => launchHostMatch(true)}
           onBackToLab={handleHostReturnToLobby}

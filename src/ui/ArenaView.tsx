@@ -239,6 +239,21 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const controlSchemeRef = useRef<ControlScheme>(controlScheme);
   controlSchemeRef.current = controlScheme;
 
+  // Keep latest object props in a ref so parent re-renders (e.g. diagnostics/lobby heartbeat)
+  // never tear down and restart an in-progress simulation or guest interpolation loop.
+  const simPropsRef = useRef({
+    playerBlueprint,
+    opponentBlueprints,
+    multiplayerSpawns,
+    activeLocalBlueprint,
+  });
+  simPropsRef.current = {
+    playerBlueprint,
+    opponentBlueprints,
+    multiplayerSpawns,
+    activeLocalBlueprint,
+  };
+
   const pointerScreenRef = useRef<{ x: number; y: number } | null>(null);
   const aimWorldRef = useRef<{ x: number; y: number } | null>(null);
   const cameraRef = useRef<CameraState>({
@@ -477,7 +492,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     const resolveKoCause = (snap: SimSnapshot): string => {
       if (snap.winnerId === "DRAW") return "Mutual Abyssal Annihilation";
       const winnerC = snap.creatures.find((c) => c.blueprintId === snap.winnerId && !c.isClone);
-      if (snap.winnerId === activeLocalBlueprint.id) {
+      if (snap.winnerId === simPropsRef.current.activeLocalBlueprint.id) {
         return isMultiplayer
           ? "All Rival Predators Neutralized"
           : "Rival Organism Neutralized";
@@ -498,9 +513,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       let lastInputSentAt = 0;
       let lastSentSnapshot: ControlInput | null = null;
 
-      // Build an initial preview snapshot so canvas renders immediately before first packet arrives
+      // Build an initial preview snapshot so canvas renders immediately and unpacker
+      // already has full creature metadata even before the first keyframe arrives
       const previewSim = new ArenaSimulation(
-        (multiplayerSpawns ?? []).map((s) => ({
+        (simPropsRef.current.multiplayerSpawns ?? []).map((s) => ({
           blueprint: s.blueprint,
           isPlayer: s.creatureId === localCreatureId,
           isHuman: s.isHuman,
@@ -509,6 +525,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         { seed, enableArenaToys, enableBlooms }
       );
       let renderSnap: SimSnapshot = previewSim.getSnapshot();
+      unpacker.seedMetaFromSnapshot(renderSnap);
       const initLocal = renderSnap.creatures.find((c) => c.id === localCreatureId);
       cameraRef.current = {
         x: initLocal?.x ?? 0,
@@ -694,17 +711,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     // =========================================================================
     // PATH B: SINGLE-PLAYER OR MULTIPLAYER HOST (Authoritative 60 Hz Simulation)
     // =========================================================================
+    const currentProps = simPropsRef.current;
     const spawnSpecs: CreatureSpawnSpec[] =
-      isMultiplayer && multiplayerSpawns
-        ? multiplayerSpawns.map((s) => ({
+      isMultiplayer && currentProps.multiplayerSpawns
+        ? currentProps.multiplayerSpawns.map((s) => ({
             blueprint: s.blueprint,
             isPlayer: s.creatureId === localCreatureId,
             isHuman: s.isHuman,
             peerId: s.peerId,
           }))
         : [
-            { blueprint: playerBlueprint, isPlayer: true, isHuman: true },
-            ...opponentBlueprints.map((bp) => ({
+            { blueprint: currentProps.playerBlueprint, isPlayer: true, isHuman: true },
+            ...currentProps.opponentBlueprints.map((bp) => ({
               blueprint: bp,
               isPlayer: false,
               isHuman: false,
@@ -723,8 +741,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     let winnerBroadcastsRemaining = 0;
 
     const remotePeerIds =
-      isMultiplayer && multiplayerSpawns
-        ? multiplayerSpawns
+      isMultiplayer && currentProps.multiplayerSpawns
+        ? currentProps.multiplayerSpawns
             .filter((s) => s.isHuman && s.peerId && s.peerId !== localPeerId)
             .map((s) => s.peerId!)
         : [];
@@ -898,8 +916,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [
     spawnsKey,
-    playerBlueprint,
-    opponentBlueprints,
     seed,
     inputRef,
     setMouseWorldAim,
@@ -910,12 +926,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     hostPeerId,
     localCreatureId,
     matchId,
-    multiplayerSpawns,
     enableArenaToys,
     enableBlooms,
     remoteInputsRef,
     incomingSnapshotHandlerRef,
-    activeLocalBlueprint.id,
   ]);
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {

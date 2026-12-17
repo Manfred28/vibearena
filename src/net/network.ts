@@ -724,7 +724,11 @@ export class P2PNetworkManager {
       }
       const tid = this.peerIdToTrysteroId.get(target);
       if (this.rtcRtAction && tid) {
-        void this.rtcRtAction.send(json, { target: tid }).catch(() => {});
+        void this.rtcRtAction.send(json, { target: tid }).catch(() => {
+          if (!this.closed && this.mqtt) {
+            void this.mqtt.publish(json, true);
+          }
+        });
         return byteLen;
       }
       if (this.mqtt) {
@@ -768,7 +772,11 @@ export class P2PNetworkManager {
     }
 
     if (this.rtcRtAction && rtcTargets.length > 0) {
-      void this.rtcRtAction.send(json, { target: rtcTargets }).catch(() => {});
+      void this.rtcRtAction.send(json, { target: rtcTargets }).catch(() => {
+        if (!this.closed && this.mqtt) {
+          void this.mqtt.publish(json, true);
+        }
+      });
     }
 
     if (needMqtt && this.mqtt) {

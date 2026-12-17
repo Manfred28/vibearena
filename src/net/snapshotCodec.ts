@@ -294,6 +294,7 @@ export class SnapshotPacker {
     const shouldIncludeMeta =
       forceMeta ||
       this.packCount === 0 ||
+      (this.packCount <= 15 && this.packCount % 5 === 0) ||
       sig !== this.lastMetaSig ||
       this.packCount % 45 === 0 ||
       snapshot.winnerId !== null;
@@ -445,6 +446,16 @@ export class SnapshotUnpacker {
 
   hasMeta(): boolean {
     return this.meta !== null;
+  }
+
+  seedMetaFromSnapshot(snapshot: SimSnapshot): void {
+    const seeded = buildSnapshotMeta(snapshot);
+    this.meta = seeded;
+    this.metaByCreatureId.clear();
+    for (let i = 0; i < seeded.creatures.length; i++) {
+      const cm = seeded.creatures[i];
+      this.metaByCreatureId.set(cm.id, cm);
+    }
   }
 
   unpack(packed: PackedSnapshot): SimSnapshot | null {

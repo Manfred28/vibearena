@@ -56,6 +56,8 @@ export function useKeyboardInput(
   onUserGesture?: () => void
 ) {
   const inputRef = useRef<ControlInput>(makeEmptyInput(scheme));
+  const onUserGestureRef = useRef(onUserGesture);
+  onUserGestureRef.current = onUserGesture;
   const pressedRef = useRef<Set<string>>(new Set());
   const mouseRef = useRef<{
     lmb: boolean;
@@ -151,10 +153,10 @@ export function useKeyboardInput(
       if (mouseRef.current.lmb === nextLmb && mouseRef.current.rmb === nextRmb) return;
       mouseRef.current.lmb = nextLmb;
       mouseRef.current.rmb = nextRmb;
-      if (nextLmb || nextRmb) onUserGesture?.();
+      if (nextLmb || nextRmb) onUserGestureRef.current?.();
       syncInput();
     },
-    [onUserGesture, syncInput]
+    [syncInput]
   );
 
   const clearMouseButtons = useCallback(() => {
@@ -202,7 +204,7 @@ export function useKeyboardInput(
 
       if (gameCodes.has(e.code)) {
         e.preventDefault();
-        onUserGesture?.();
+        onUserGestureRef.current?.();
         if (!pressedRef.current.has(e.code)) {
           pressedRef.current.add(e.code);
           syncInput();
@@ -232,7 +234,7 @@ export function useKeyboardInput(
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleBlur);
     };
-  }, [enabled, scheme, onUserGesture, syncInput]);
+  }, [enabled, scheme, syncInput]);
 
   return {
     inputRef,
