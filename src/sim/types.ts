@@ -63,19 +63,19 @@ export interface CreatureBlueprint {
   mutations?: MutationId[];    // Up to 2 Rule-Bender Core Mutations
 }
 
-export type ControlScheme = "MOUSE_AIM" | "KEYBOARD";
+export type ControlScheme = "MOUSE_AIM" | "KEYBOARD" | "TANK";
 
 export interface ControlInput {
   moveX: number;          // -1..1 world-space horizontal intent (WASD)
   moveY: number;          // -1..1 world-space vertical intent (WASD)
-  throttle: number;       // Optional forward/reverse throttle (used in unit torque tests)
-  turn: number;           // -1 (left) to +1 (right) (Q/E manual rotate)
+  throttle: number;       // -1..1 forward/reverse throttle along facing (TANK mode & unit torque tests)
+  turn: number;           // -1 (left) to +1 (right) (A/D in TANK, Q/E in KEYBOARD)
   boost: boolean;         // RMB or Space: Jet burst + Bumper blast + Gravity Stomach pull
   firePrimary: boolean;   // LMB or J/Shift: Harpoon, Spitter, Blister
   aimWorldX?: number;     // World-space mouse target X (MOUSE_AIM)
   aimWorldY?: number;     // World-space mouse target Y (MOUSE_AIM)
   hasAimTarget?: boolean; // True when mouse aim target is active
-  scheme?: ControlScheme | "TANK"; // Defaults to "MOUSE_AIM"
+  scheme?: ControlScheme; // Defaults to "MOUSE_AIM"
 }
 
 export interface MountedOrganState {

@@ -8,6 +8,7 @@ import {
   Play,
   Sparkles,
   Crosshair,
+  Compass,
   Keyboard,
   Heart,
   Volume2,
@@ -579,6 +580,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           !prev ||
           Math.abs(prev.moveX - cur.moveX) > 0.02 ||
           Math.abs(prev.moveY - cur.moveY) > 0.02 ||
+          Math.abs(prev.throttle - cur.throttle) > 0.02 ||
           Math.abs(prev.turn - cur.turn) > 0.02;
         const aimChanged =
           cur.hasAimTarget &&
@@ -1305,7 +1307,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               : "text-slate-400"
           }
         >
-          [WASD] Swim
+          {controlScheme === "TANK" ? "[W/S] Forward" : "[WASD] Swim"}
         </span>
 
         {controlScheme === "MOUSE_AIM" ? (
@@ -1321,6 +1323,40 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               }
             >
               [LMB] Fire
+            </span>
+            <span
+              className={
+                activeKeys.boost
+                  ? "text-amber-300 font-semibold"
+                  : hasBoostOrgan
+                  ? "text-slate-300"
+                  : "text-slate-600"
+              }
+            >
+              [RMB / Space] Boost
+            </span>
+          </>
+        ) : controlScheme === "TANK" ? (
+          <>
+            <span
+              className={
+                activeKeys.left || activeKeys.right || activeKeys.rotLeft || activeKeys.rotRight
+                  ? "text-cyan-300 font-semibold"
+                  : "text-slate-400"
+              }
+            >
+              [A/D] Turn
+            </span>
+            <span
+              className={
+                activeKeys.fire
+                  ? "text-lime-300 font-semibold"
+                  : hasFireOrgan
+                  ? "text-slate-300"
+                  : "text-slate-600"
+              }
+            >
+              [LMB / J] Fire
             </span>
             <span
               className={
@@ -1437,7 +1473,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 <button
                   onClick={() =>
                     onChangeControlScheme(
-                      controlScheme === "MOUSE_AIM" ? "KEYBOARD" : "MOUSE_AIM"
+                      controlScheme === "MOUSE_AIM"
+                        ? "TANK"
+                        : controlScheme === "TANK"
+                        ? "KEYBOARD"
+                        : "MOUSE_AIM"
                     )
                   }
                   className="py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
@@ -1446,6 +1486,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     <>
                       <Crosshair className="w-3.5 h-3.5 text-cyan-300" />
                       Mouse-Aim
+                    </>
+                  ) : controlScheme === "TANK" ? (
+                    <>
+                      <Compass className="w-3.5 h-3.5 text-cyan-300" />
+                      Tank
                     </>
                   ) : (
                     <>

@@ -79,13 +79,14 @@ export interface MatchSpawnEntry {
 export interface CompactControlInput {
   mx: number;
   my: number;
+  th?: number;
   tn: number;
   b: 0 | 1;
   f: 0 | 1;
   ax?: number;
   ay?: number;
   ha?: 0 | 1;
-  sc: "M" | "K";
+  sc: "M" | "K" | "T";
 }
 
 export function packControlInput(input: ControlInput): CompactControlInput {
@@ -95,8 +96,11 @@ export function packControlInput(input: ControlInput): CompactControlInput {
     tn: Math.round(input.turn * 100) / 100,
     b: input.boost ? 1 : 0,
     f: input.firePrimary ? 1 : 0,
-    sc: input.scheme === "KEYBOARD" ? "K" : "M",
+    sc: input.scheme === "KEYBOARD" ? "K" : input.scheme === "TANK" ? "T" : "M",
   };
+  if (input.throttle !== 0) {
+    packed.th = Math.round(input.throttle * 100) / 100;
+  }
   if (input.hasAimTarget && input.aimWorldX !== undefined && input.aimWorldY !== undefined) {
     packed.ax = Math.round(input.aimWorldX * 10) / 10;
     packed.ay = Math.round(input.aimWorldY * 10) / 10;
@@ -106,11 +110,12 @@ export function packControlInput(input: ControlInput): CompactControlInput {
 }
 
 export function unpackControlInput(packed: CompactControlInput): ControlInput {
-  const scheme: ControlScheme = packed.sc === "K" ? "KEYBOARD" : "MOUSE_AIM";
+  const scheme: ControlScheme =
+    packed.sc === "K" ? "KEYBOARD" : packed.sc === "T" ? "TANK" : "MOUSE_AIM";
   return {
     moveX: packed.mx,
     moveY: packed.my,
-    throttle: 0,
+    throttle: packed.th ?? 0,
     turn: packed.tn,
     boost: packed.b === 1,
     firePrimary: packed.f === 1,

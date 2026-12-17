@@ -2642,21 +2642,21 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                       : "text-slate-400"
                   }
                 >
-                  WASD
+                  {controlScheme === "TANK" ? "W/S Fwd · A/D Turn" : "WASD"}
                 </span>
                 <span
                   className={
                     activeKeys.fire ? "text-lime-300 font-semibold" : "text-slate-400"
                   }
                 >
-                  {controlScheme === "MOUSE_AIM" ? "LMB Fire" : "J Fire"}
+                  {controlScheme === "KEYBOARD" ? "J Fire" : "LMB / J Fire"}
                 </span>
                 <span
                   className={
                     activeKeys.boost ? "text-amber-300 font-semibold" : "text-slate-400"
                   }
                 >
-                  {controlScheme === "MOUSE_AIM" ? "RMB Boost" : "Space Boost"}
+                  {controlScheme === "KEYBOARD" ? "Space Boost" : "RMB / Space Boost"}
                 </span>
               </div>
             </div>

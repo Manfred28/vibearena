@@ -527,22 +527,35 @@ export function applyCoreControlForces(
 
   if (scheme === "TANK") {
     const throttle = Math.max(-1, Math.min(1, input.throttle));
+    const massAssist = Math.pow(Math.max(10, body.totalMass) / 18, 0.45);
     if (throttle !== 0) {
+      const fxDir = Math.cos(body.angle);
+      const fyDir = Math.sin(body.angle);
+      const velForward = body.vx * fxDir + body.vy * fyDir;
+      const cruiseCap = SIM_CONFIG.directionalCoreCruiseSpeed * body.cruiseMult * thrustMult;
+      const cruiseTaper =
+        throttle > 0
+          ? velForward > cruiseCap
+            ? Math.max(0.28, 1 - (velForward - cruiseCap) / 220)
+            : 1
+          : velForward < -cruiseCap * 0.72
+          ? Math.max(0.25, 1 - (-velForward - cruiseCap * 0.72) / 180)
+          : 1;
       const baseMag =
         throttle > 0
-          ? throttle * SIM_CONFIG.coreForwardForce * 0.55 * (body.isClone ? 0.65 : 1)
-          : throttle * SIM_CONFIG.coreReverseForce * 0.55 * (body.isClone ? 0.65 : 1);
-      const mag = baseMag * thrustMult;
-      const fx = Math.cos(body.angle) * mag;
-      const fy = Math.sin(body.angle) * mag;
-      applyForceAtWorldPoint(body, fx, fy, body.x, body.y);
+          ? throttle * SIM_CONFIG.coreForwardForce * 0.78 * body.cruiseMult * massAssist * cruiseTaper
+          : throttle * SIM_CONFIG.coreReverseForce * 0.78 * body.cruiseMult * massAssist * cruiseTaper;
+      const mag = baseMag * thrustMult * (body.isClone ? 0.65 : 1);
+      applyForceAtWorldPoint(body, fxDir * mag, fyDir * mag, body.x, body.y);
     }
 
     if (turn !== 0) {
       const tau =
         turn *
         SIM_CONFIG.coreSteerTorque *
+        1.15 *
         inertiaScale *
+        body.turnTorqueMult *
         (body.isClone ? 0.55 : 1);
       applyTorque(body, tau);
     }

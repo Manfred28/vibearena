@@ -96,7 +96,7 @@ const CONTROL_SCHEME_KEY = "abyssal_hunter_control_scheme";
 function loadControlScheme(): ControlScheme {
   try {
     const saved = window.localStorage.getItem(CONTROL_SCHEME_KEY);
-    if (saved === "MOUSE_AIM" || saved === "KEYBOARD") return saved;
+    if (saved === "MOUSE_AIM" || saved === "KEYBOARD" || saved === "TANK") return saved;
   } catch {
     // Ignore storage unavailability
   }

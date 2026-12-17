@@ -93,28 +93,34 @@ export function useKeyboardInput(
       p.has("KeyZ") ||
       p.has("KeyX");
 
-    let moveX = (right ? 1 : 0) - (left ? 1 : 0);
-    let moveY = (down ? 1 : 0) - (up ? 1 : 0);
+    const isTank = scheme === "TANK";
+    let moveX = isTank ? 0 : (right ? 1 : 0) - (left ? 1 : 0);
+    let moveY = isTank ? 0 : (down ? 1 : 0) - (up ? 1 : 0);
     const len = Math.hypot(moveX, moveY);
     if (len > 1) {
       moveX /= len;
       moveY /= len;
     }
 
-    const useMouseButtons = scheme === "MOUSE_AIM";
+    const throttle = isTank ? (up ? 1 : 0) - (down ? 1 : 0) : 0;
+    const turn = isTank
+      ? (right || rotRight ? 1 : 0) - (left || rotLeft ? 1 : 0)
+      : (rotRight ? 1 : 0) - (rotLeft ? 1 : 0);
+
+    const useMouseButtons = scheme === "MOUSE_AIM" || isTank;
     const boost = keyBoost || (useMouseButtons && m.rmb);
     const fire = keyFire || (useMouseButtons && m.lmb);
 
     inputRef.current = {
       moveX,
       moveY,
-      throttle: 0,
-      turn: (rotRight ? 1 : 0) - (rotLeft ? 1 : 0),
+      throttle,
+      turn,
       boost,
       firePrimary: fire,
       aimWorldX: m.aimWorldX,
       aimWorldY: m.aimWorldY,
-      hasAimTarget: useMouseButtons && m.hasAimTarget,
+      hasAimTarget: scheme === "MOUSE_AIM" && m.hasAimTarget,
       scheme,
     };
 

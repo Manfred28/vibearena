@@ -253,9 +253,9 @@ export const SIM_CONFIG = {
   reefRockRestitution: 0.7,
 
   // Biomass Blooms (Active Anti-Stalemate Objectives)
-  bloomFirstSpawnTick: 6 * 60,     // First bloom at 6s
-  bloomSpawnIntervalTicks: 12 * 60,// Every 12s thereafter
-  bloomMaxActiveRegular: 2,
+  bloomFirstSpawnTick: 12 * 60,    // First bloom at 12s (reduced frequency)
+  bloomSpawnIntervalTicks: 24 * 60,// Every 24s thereafter
+  bloomMaxActiveRegular: 1,
   bloomRadius: 26,
   bloomMinSpawnDist: 300,
   bloomMaxSpawnDist: 700,
@@ -263,7 +263,7 @@ export const SIM_CONFIG = {
   bloomSuperchargeTicks: 5 * 60,   // 5s Supercharge
   bloomSuperchargeThrustMult: 1.3,
   bloomSuperchargeCdMult: 1.3,
-  apexBloomSpawnTick: 30 * 60,     // Golden Apex Bloom at 30s at (0,0) for decisive climax
+  apexBloomSpawnTick: 38 * 60,     // Golden Apex Bloom at 38s at (0,0) for decisive climax
   apexBloomRadius: 34,
   apexBloomHealAmount: 60,
   apexSurgeTicks: 10 * 60,         // 10s Apex Surge

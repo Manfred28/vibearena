@@ -297,7 +297,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <button
             onClick={() =>
               onChangeControlScheme(
-                controlScheme === "MOUSE_AIM" ? "KEYBOARD" : "MOUSE_AIM"
+                controlScheme === "MOUSE_AIM"
+                  ? "TANK"
+                  : controlScheme === "TANK"
+                  ? "KEYBOARD"
+                  : "MOUSE_AIM"
               )
             }
             className="h-10 px-3.5 rounded-lg bg-[#081521]/80 hover:bg-[#0e2234]/90 border border-slate-700/70 text-xs font-medium text-slate-200 flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
@@ -306,6 +310,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <>
                 <Crosshair className="w-3.5 h-3.5 text-cyan-300" />
                 Mouse-Aim + WASD
+              </>
+            ) : controlScheme === "TANK" ? (
+              <>
+                <Compass className="w-3.5 h-3.5 text-cyan-300" />
+                Tank (W Forward)
               </>
             ) : (
               <>
@@ -431,18 +440,24 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
         {/* Quiet Bottom Controls Summary */}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-400/85 font-mono">
-          <span>WASD Swim</span>
-          <span aria-hidden="true">·</span>
           <span>
-            {controlScheme === "MOUSE_AIM" ? "Mouse Aim & Whip" : "Q / E Rotate"}
+            {controlScheme === "TANK" ? "W / S Thrust Forward" : "WASD Swim"}
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            {controlScheme === "MOUSE_AIM" ? "LMB Fire" : "J / Shift Fire"}
+            {controlScheme === "MOUSE_AIM"
+              ? "Mouse Aim & Whip"
+              : controlScheme === "TANK"
+              ? "A / D Turn"
+              : "Q / E Rotate"}
           </span>
           <span aria-hidden="true">·</span>
           <span>
-            {controlScheme === "MOUSE_AIM" ? "RMB / Space Boost" : "Space Boost"}
+            {controlScheme === "KEYBOARD" ? "J / Shift Fire" : "LMB / J Fire"}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            {controlScheme === "KEYBOARD" ? "Space Boost" : "RMB / Space Boost"}
           </span>
           <span aria-hidden="true">·</span>
           <span>Esc Pause</span>

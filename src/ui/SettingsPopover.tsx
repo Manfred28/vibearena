@@ -1,5 +1,5 @@
 import React from "react";
-import { Volume2, VolumeX, Crosshair, Keyboard, X } from "lucide-react";
+import { Volume2, VolumeX, Crosshair, Compass, Keyboard, X } from "lucide-react";
 import type { ControlScheme } from "../sim/types.ts";
 
 interface SettingsPopoverProps {
@@ -27,7 +27,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-2xl bg-[#091622] border border-slate-700/80 p-5 shadow-2xl flex flex-col gap-5 animate-game-in"
+        className="w-full max-w-md rounded-2xl bg-[#091622] border border-slate-700/80 p-5 shadow-2xl flex flex-col gap-5 animate-game-in"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between">
@@ -78,8 +78,8 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
 
         {/* Control Scheme */}
         <div className="flex flex-col gap-2">
-          <span className="text-xs font-medium text-slate-300">Aiming Style</span>
-          <div className="grid grid-cols-2 gap-2">
+          <span className="text-xs font-medium text-slate-300">Movement &amp; Aiming</span>
+          <div className="grid grid-cols-3 gap-2">
             <button
               onClick={() => onChangeControlScheme("MOUSE_AIM")}
               className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col gap-1 ${
@@ -89,11 +89,27 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               }`}
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <Crosshair className="w-3.5 h-3.5 text-cyan-300" />
+                <Crosshair className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                 Mouse-Aim
               </div>
               <span className="text-[11px] text-slate-400 leading-snug">
-                Cursor whips tails, LMB fire, RMB boost
+                8-way WASD, cursor whips tails
+              </span>
+            </button>
+            <button
+              onClick={() => onChangeControlScheme("TANK")}
+              className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col gap-1 ${
+                controlScheme === "TANK"
+                  ? "bg-cyan-500/15 border-cyan-400/70 text-cyan-100"
+                  : "bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <Compass className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                Tank
+              </div>
+              <span className="text-[11px] text-slate-400 leading-snug">
+                W swims forward along facing, A/D turn
               </span>
             </button>
             <button
@@ -105,11 +121,11 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
               }`}
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold">
-                <Keyboard className="w-3.5 h-3.5 text-cyan-300" />
+                <Keyboard className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
                 Keyboard
               </div>
               <span className="text-[11px] text-slate-400 leading-snug">
-                Auto-aim + Q/E turn, J fire, Space boost
+                8-way WASD + auto-aim, Q/E turn
               </span>
             </button>
           </div>
