@@ -1,5 +1,4 @@
 import React, { useCallback, useMemo, useState } from "react";
-import { Volume2, VolumeX, ArrowLeft, Play } from "lucide-react";
 import {
   ALL_MUTATION_IDS,
   ALL_ORGAN_IDS,
@@ -25,8 +24,10 @@ import type {
 } from "./sim/types.ts";
 import { ArenaView } from "./ui/ArenaView.tsx";
 import { CreatureLab, type DraftBatch, type DraftOffer } from "./ui/CreatureLab.tsx";
+import { SettingsPopover } from "./ui/SettingsPopover.tsx";
+import { TitleScreen } from "./ui/TitleScreen.tsx";
 
-type ScreenState = "LAB" | "ARENA";
+type ScreenState = "TITLE" | "LAB" | "ARENA";
 
 export interface NemesisHint {
   organId: OrganId;
@@ -110,7 +111,7 @@ function generateMixedDraftBatch(
     const pickedOrgans = prng.shuffle(ALL_ORGAN_IDS).slice(0, 3);
     return {
       title,
-      subtitle: "3 Modular Organs",
+      subtitle: "Choose 1 of 3 Modular Organs",
       offers: pickedOrgans.map((organId) => ({ kind: "ORGAN", organId })),
     };
   }
@@ -119,7 +120,7 @@ function generateMixedDraftBatch(
   const pickedMut = prng.pick(availableMutations);
   return {
     title,
-    subtitle: "2 Organs · 1 Mutation",
+    subtitle: "2 Modular Organs · 1 Core Mutation",
     offers: [
       { kind: "ORGAN", organId: pickedOrgans[0] },
       { kind: "ORGAN", organId: pickedOrgans[1] },
@@ -147,8 +148,8 @@ function generateMilestoneDualBatches(
   const pickedMuts = prng.shuffle(mutationPool).slice(0, 3);
 
   const organBatch: DraftBatch = {
-    title: `Round ${nextRoundNum} Milestone (1/2) — Pick 1 Organ`,
-    subtitle: "Step 1: Grow Anatomy",
+    title: `Round ${nextRoundNum} Milestone (1/2)`,
+    subtitle: "Step 1 — Draft a Modular Organ",
     offers: pickedOrgans.map((organId) => ({ kind: "ORGAN", organId })),
   };
 
@@ -157,8 +158,8 @@ function generateMilestoneDualBatches(
   }
 
   const mutationBatch: DraftBatch = {
-    title: `Round ${nextRoundNum} Milestone (2/2) — Pick 1 Mutation`,
-    subtitle: "Step 2: Core Rule-Bender",
+    title: `Round ${nextRoundNum} Milestone (2/2)`,
+    subtitle: "Step 2 — Draft a Core Mutation",
     offers: pickedMuts.map((mutationId) => ({ kind: "MUTATION", mutationId })),
   };
 
@@ -166,7 +167,7 @@ function generateMilestoneDualBatches(
 }
 
 export function App() {
-  const [screen, setScreen] = useState<ScreenState>("LAB");
+  const [screen, setScreen] = useState<ScreenState>("TITLE");
   const [mode, setMode] = useState<GameMode>("GAUNTLET");
   const [controlScheme, setControlScheme] = useState<ControlScheme>(loadControlScheme);
   const [roundIndex, setRoundIndex] = useState(0);
@@ -180,14 +181,14 @@ export function App() {
   const [coreChosenForRun, setCoreChosenForRun] = useState<boolean>(false);
   const [nemesisHint, setNemesisHint] = useState<NemesisHint | null>(null);
   const [rerollNonce, setRerollNonce] = useState<number>(1);
+  const [settingsOpen, setSettingsOpen] = useState(false);
 
   const [blueprint, setBlueprint] = useState<CreatureBlueprint>(() =>
     cloneBlueprint(PLAYER_STARTER_BLUEPRINT)
   );
   const [ownedBench, setOwnedBench] = useState<OrganId[]>([]);
-  // Gauntlet starts with an immediate Round 1 Starter Draft (Pick 1 of 3) once Core Body-Plan is chosen
   const [draftQueue, setDraftQueue] = useState<DraftBatch[]>(() => [
-    generateMixedDraftBatch(4208, [], "Round 1 Starter Draft — Pick 1"),
+    generateMixedDraftBatch(4208, [], "Starter Evolution"),
   ]);
 
   const [muted, setMuted] = useState(() => soundEngine.isMuted());
@@ -209,9 +210,7 @@ export function App() {
     setNemesisHint(null);
     setBlueprint(cloneBlueprint(PLAYER_STARTER_BLUEPRINT));
     setOwnedBench([]);
-    setDraftQueue([
-      generateMixedDraftBatch(seedOffset, [], "Round 1 Starter Draft — Pick 1"),
-    ]);
+    setDraftQueue([generateMixedDraftBatch(seedOffset, [], "Starter Evolution")]);
   }, []);
 
   const handleChangeControlScheme = useCallback((next: ControlScheme) => {
@@ -223,35 +222,54 @@ export function App() {
     }
   }, []);
 
-  const handleToggleMute = () => {
+  const handleToggleMute = useCallback(() => {
     soundEngine.unlock();
-    const next = !muted;
-    soundEngine.setMuted(next);
-    setMuted(next);
-  };
+    setMuted((prev) => {
+      const next = !prev;
+      soundEngine.setMuted(next);
+      return next;
+    });
+  }, []);
 
-  const handleVolumeChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleVolumeChange = useCallback((next: number) => {
     soundEngine.unlock();
-    const next = Number(e.target.value);
     soundEngine.setVolume(next);
     setVolume(next);
-    if (muted && next > 0) {
+    if (next > 0) {
       soundEngine.setMuted(false);
       setMuted(false);
     }
-  };
+  }, []);
 
-  const handleModeChange = (nextMode: GameMode) => {
-    soundEngine.unlock();
-    setMode(nextMode);
-    setScreen("LAB");
-    if (nextMode === "GAUNTLET") {
-      resetGauntletRun(matchSeed + 23);
-    } else {
-      setDraftQueue([]);
-      setNemesisHint(null);
-    }
-  };
+  const handleStartFromTitle = useCallback(
+    (selectedMode: GameMode) => {
+      soundEngine.unlock();
+      setMode(selectedMode);
+      if (selectedMode === "GAUNTLET") {
+        resetGauntletRun(matchSeed + 23);
+      } else {
+        setDraftQueue([]);
+        setNemesisHint(null);
+      }
+      setScreen("LAB");
+    },
+    [matchSeed, resetGauntletRun]
+  );
+
+  const handleModeChange = useCallback(
+    (nextMode: GameMode) => {
+      soundEngine.unlock();
+      setMode(nextMode);
+      setScreen("LAB");
+      if (nextMode === "GAUNTLET") {
+        resetGauntletRun(matchSeed + 23);
+      } else {
+        setDraftQueue([]);
+        setNemesisHint(null);
+      }
+    },
+    [matchSeed, resetGauntletRun]
+  );
 
   const handleSelectCorePlan = useCallback(
     (plan: CoreBodyPlanId) => {
@@ -265,7 +283,7 @@ export function App() {
           generateMixedDraftBatch(
             matchSeed + 41 + plan.length * 13,
             [],
-            "Round 1 Starter Draft — Pick 1"
+            "Starter Evolution"
           ),
         ]);
       } else {
@@ -277,6 +295,7 @@ export function App() {
 
   const handleClaimDraft = useCallback(
     (offer: DraftOffer) => {
+      soundEngine.unlock();
       if (offer.kind === "ORGAN") {
         const autoNode = findAutoSnapNode(
           blueprint.organs,
@@ -329,7 +348,7 @@ export function App() {
           generateMixedDraftBatch(
             seed,
             equippedMuts,
-            `Counter-Draft (Round ${roundIndex + 1}) — Pick 1`
+            `Counter-Draft · Round ${roundIndex + 1}`
           ),
         ];
       }
@@ -395,7 +414,6 @@ export function App() {
             setRoundIndex(nextRound);
             setOpponentIndex(nextRound);
             const draftSeed = matchSeed + nextRound * 97;
-            // Milestone Dual-Pick after Round 1 (roundIndex 0) and Round 3 (roundIndex 2)
             if (roundIndex === 0 || roundIndex === 2) {
               setDraftQueue(
                 generateMilestoneDualBatches(
@@ -409,14 +427,13 @@ export function App() {
                 generateMixedDraftBatch(
                   draftSeed,
                   blueprint.mutations ?? [],
-                  `Round ${nextRound + 1} Draft — Pick 1`
+                  `Round ${nextRound + 1} Evolution`
                 ),
               ]);
             }
             setScreen("LAB");
           }
         } else {
-          // 3-Heart Gauntlet Defeat: -1 Heart, +1 Free Draft Reroll & Nemesis Organ Hint
           const remaining = Math.max(0, hearts - 1);
           if (remaining <= 0) {
             resetGauntletRun(matchSeed + 157);
@@ -455,117 +472,22 @@ export function App() {
   const activeDraftBatch = draftQueue[0] ?? null;
 
   return (
-    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#060e16] text-slate-100">
-      <header className="h-13 shrink-0 px-4 border-b border-slate-800/80 bg-[#09141e]/95 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="font-display text-lg font-bold tracking-tight text-slate-50 whitespace-nowrap">
-            Abyssal Hunter
-          </span>
-        </div>
-
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-1 p-1 rounded-lg bg-[#071018] border border-slate-800/80">
-            {(
-              [
-                { id: "GAUNTLET", label: "5-Round Gauntlet" },
-                { id: "CHAOS_PIT", label: "Chaos Pit (FFA)" },
-                { id: "SANDBOX", label: "Sandbox" },
-              ] as const
-            ).map((item) => {
-              const active = mode === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => handleModeChange(item.id)}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? "bg-slate-800 text-cyan-200"
-                      : "text-slate-400 hover:text-slate-100"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div
-            className="flex items-center gap-1 p-1 rounded-lg bg-[#071018] border border-slate-800/80"
-            title="Switch between Mouse-Aim + WASD (Body-Whip) and Pure Keyboard controls"
-          >
-            {(
-              [
-                { id: "MOUSE_AIM", label: "Mouse-Aim" },
-                { id: "KEYBOARD", label: "Keyboard" },
-              ] as const
-            ).map((item) => {
-              const active = controlScheme === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => handleChangeControlScheme(item.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/40"
-                      : "text-slate-400 hover:text-slate-100 border border-transparent"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleToggleMute}
-              title={muted ? "Unmute Audio" : "Mute Audio"}
-              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-colors cursor-pointer"
-            >
-              {muted ? (
-                <VolumeX className="w-4 h-4 text-rose-400" />
-              ) : (
-                <Volume2 className="w-4 h-4" />
-              )}
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={muted ? 0 : volume}
-              onChange={handleVolumeChange}
-              aria-label="Master Volume"
-              className="w-16 accent-cyan-400 cursor-pointer"
-            />
-          </div>
-
-          {screen === "LAB" ? (
-            <button
-              onClick={handleEnterArena}
-              className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-xs tracking-wide transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              Enter Arena
-            </button>
-          ) : (
-            <button
-              onClick={() => setScreen("LAB")}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 font-medium text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Creature Lab
-            </button>
-          )}
-        </div>
-      </header>
-
-      {screen === "LAB" ? (
+    <div className="h-screen w-screen overflow-hidden flex flex-col bg-[#040b12] text-slate-100">
+      {screen === "TITLE" ? (
+        <TitleScreen
+          mode={mode}
+          controlScheme={controlScheme}
+          muted={muted}
+          onSelectMode={setMode}
+          onChangeControlScheme={handleChangeControlScheme}
+          onToggleMute={handleToggleMute}
+          onStartGame={handleStartFromTitle}
+        />
+      ) : screen === "LAB" ? (
         <CreatureLab
           mode={mode}
           controlScheme={controlScheme}
+          muted={muted}
           roundIndex={roundIndex}
           hearts={hearts}
           bonusBiomass={bonusBiomass}
@@ -579,18 +501,25 @@ export function App() {
           draftBatch={activeDraftBatch}
           opponentIndex={opponentIndex}
           onChangeOpponentIndex={setOpponentIndex}
+          onChangeMode={handleModeChange}
           onSelectCorePlan={handleSelectCorePlan}
           onUpdateBlueprint={setBlueprint}
           onUpdateBench={setOwnedBench}
           onClaimDraft={handleClaimDraft}
           onRerollDraft={handleRerollDraft}
           onDigestBenchOrgan={handleDigestBenchOrgan}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onBackToTitle={() => setScreen("TITLE")}
           onEnterArena={handleEnterArena}
         />
       ) : (
         <ArenaView
           mode={mode}
           controlScheme={controlScheme}
+          muted={muted}
+          volume={volume}
+          onToggleMute={handleToggleMute}
+          onChangeVolume={handleVolumeChange}
           onChangeControlScheme={handleChangeControlScheme}
           roundIndex={roundIndex}
           gauntletHearts={hearts}
@@ -600,6 +529,19 @@ export function App() {
           onMatchComplete={handleMatchComplete}
           onRematch={handleRematch}
           onBackToLab={() => setScreen("LAB")}
+          onBackToTitle={() => setScreen("TITLE")}
+        />
+      )}
+
+      {settingsOpen && (
+        <SettingsPopover
+          muted={muted}
+          volume={volume}
+          controlScheme={controlScheme}
+          onToggleMute={handleToggleMute}
+          onChangeVolume={handleVolumeChange}
+          onChangeControlScheme={handleChangeControlScheme}
+          onClose={() => setSettingsOpen(false)}
         />
       )}
     </div>

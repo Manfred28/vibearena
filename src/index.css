@@ -6,28 +6,146 @@
     color-scheme: dark;
   }
 
-  h1, h2, h3, .font-display {
-    font-family: "Outfit", system-ui, sans-serif;
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #040b12;
+    user-select: none;
   }
 
-  .font-mono, .tabular-nums {
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: "Outfit", system-ui, sans-serif;
+    text-wrap: balance;
+  }
+
+  .font-mono,
+  .tabular-nums {
     font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
     font-variant-numeric: tabular-nums;
   }
 }
 
+@keyframes gameFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes gameOverlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes gameCardRise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes huntFlash {
+  0% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+  20% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  80% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+.animate-game-in {
+  animation: gameFadeIn 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-overlay-in {
+  animation: gameOverlayIn 160ms ease-out both;
+}
+
+.animate-card-rise {
+  animation: gameCardRise 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-hunt-banner {
+  animation: huntFlash 1150ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Subtle game-native custom range slider for Pause & Audio menus */
+input[type="range"].game-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  outline: none;
+}
+
+input[type="range"].game-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #38bdf8;
+  border: 2px solid #040b12;
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+input[type="range"].game-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
 /* Custom subtle scrollbars for organ lists on smaller screens */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(7, 16, 24, 0.6);
+  background: rgba(4, 11, 18, 0.45);
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.22);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(56, 189, 248, 0.45);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-game-in,
+  .animate-overlay-in,
+  .animate-card-rise,
+  .animate-hunt-banner {
+    animation: none !important;
+  }
 }

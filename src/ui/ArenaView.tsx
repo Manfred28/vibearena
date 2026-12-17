@@ -6,11 +6,14 @@ import {
   Skull,
   Pause,
   Play,
-  MessageSquare,
   Sparkles,
   Crosshair,
   Keyboard,
   Heart,
+  Volume2,
+  VolumeX,
+  Home,
+  MessageSquare,
 } from "lucide-react";
 import {
   CORE_BODY_PLANS,
@@ -39,10 +42,15 @@ import type {
   SimSnapshot,
 } from "../sim/types.ts";
 import { useKeyboardInput } from "./useKeyboardInput.ts";
+import { OrganIcon } from "./OrganIcons.tsx";
 
 interface ArenaViewProps {
   mode: GameMode;
   controlScheme: ControlScheme;
+  muted: boolean;
+  volume: number;
+  onToggleMute: () => void;
+  onChangeVolume: (vol: number) => void;
   onChangeControlScheme: (next: ControlScheme) => void;
   roundIndex: number;
   gauntletHearts?: number;
@@ -56,6 +64,7 @@ interface ArenaViewProps {
   ) => void;
   onRematch: () => void;
   onBackToLab: () => void;
+  onBackToTitle: () => void;
 }
 
 interface HudState {
@@ -68,8 +77,6 @@ interface HudState {
   playerTotalLimbs: number;
   playerSuperchargeSec: number;
   playerApexSurgeSec: number;
-  playerSpeed: number;
-  playerSpin: number;
   activeBloomCount: number;
   apexBloomActive: boolean;
   opponents: Array<{
@@ -92,6 +99,10 @@ interface HudState {
 export const ArenaView: React.FC<ArenaViewProps> = ({
   mode,
   controlScheme,
+  muted,
+  volume,
+  onToggleMute,
+  onChangeVolume,
   onChangeControlScheme,
   roundIndex,
   gauntletHearts = SIM_CONFIG.gauntletMaxHearts,
@@ -101,6 +112,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   onMatchComplete,
   onRematch,
   onBackToLab,
+  onBackToTitle,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [paused, setPaused] = useState(false);
@@ -112,7 +124,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const controlSchemeRef = useRef<ControlScheme>(controlScheme);
   controlSchemeRef.current = controlScheme;
 
-  // Screen-space cursor & dynamic follow-camera refs (re-projected every frame so aim stays locked!)
   const pointerScreenRef = useRef<{ x: number; y: number } | null>(null);
   const aimWorldRef = useRef<{ x: number; y: number } | null>(null);
   const cameraRef = useRef<CameraState>({
@@ -146,8 +157,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       playerTotalLimbs: playerBlueprint.organs.length,
       playerSuperchargeSec: 0,
       playerApexSurgeSec: 0,
-      playerSpeed: 0,
-      playerSpin: 0,
       activeBloomCount: 0,
       apexBloomActive: false,
       opponents: opponentBlueprints.map((bp, i) => {
@@ -179,7 +188,37 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     [seed, playerBlueprint, opponentBlueprints]
   );
 
-  // Window-level pointerup / blur safety so LMB/RMB never get stuck if released off-canvas
+  // Escape key pauses/resumes; Enter continues cleanly after match ends
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Escape") {
+        if (hud.winnerId === null) {
+          e.preventDefault();
+          setPaused((p) => !p);
+        }
+      } else if (e.code === "Enter" && hud.winnerId !== null) {
+        e.preventDefault();
+        const won = hud.winnerId === playerBlueprint.id;
+        if (mode === "GAUNTLET") {
+          onMatchComplete(won, hud.nemesisOrganId, hud.nemesisDamage);
+        } else {
+          onRematch();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    hud.winnerId,
+    hud.nemesisOrganId,
+    hud.nemesisDamage,
+    playerBlueprint.id,
+    mode,
+    onMatchComplete,
+    onRematch,
+  ]);
+
+  // Window-level pointerup / blur safety
   useEffect(() => {
     const onGlobalPointerUp = (e: PointerEvent) => {
       if (e.button === 0) setMouseButtons(false, undefined);
@@ -258,8 +297,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         playerTotalLimbs: player?.organs.length ?? 0,
         playerSuperchargeSec: player ? player.superchargeTicks / SIM_CONFIG.tickRate : 0,
         playerApexSurgeSec: player ? player.apexSurgeTicks / SIM_CONFIG.tickRate : 0,
-        playerSpeed: player ? Math.hypot(player.vx, player.vy) : 0,
-        playerSpin: player ? Math.abs(player.angularVelocity) : 0,
         activeBloomCount: activeBlooms.length,
         apexBloomActive: activeBlooms.some((b) => b.isApex),
         opponents: opps,
@@ -277,7 +314,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
       const rect = canvas.getBoundingClientRect();
 
-      // Re-project mouse screen position into world space against current follow-camera
       if (
         controlSchemeRef.current === "MOUSE_AIM" &&
         pointerScreenRef.current &&
@@ -315,7 +351,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             particles.ingestSnapshot(latestSnap);
             soundEngine.processSnapshot(latestSnap);
 
-            // Visceral damped camera shake scaled by impact drama
             for (const cue of latestSnap.cues) {
               if (cue.kind === "BLISTER_EXPLODE" || cue.kind === "MINE_EXPLODE") {
                 shakeAmp = Math.max(shakeAmp, 15);
@@ -363,7 +398,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         particles.update(frameDt);
         shakeAmp = Math.max(0, shakeAmp * Math.pow(0.84, frameDt * 60));
 
-        // Update dynamic follow-camera with subtle look-ahead toward mouse aim
         cameraRef.current = updateFollowCamera(
           cameraRef.current,
           latestSnap,
@@ -468,12 +502,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       o.organId === "VOLATILE_BLISTER"
   );
 
-  const playerKbRisk =
-    1 + Math.max(0, 1 - hud.playerHp / hud.playerMaxHp) * SIM_CONFIG.lowHpKnockbackScale;
+  const playerHpPct = Math.max(0, Math.min(100, (hud.playerHp / hud.playerMaxHp) * 100));
+  const lowHpDanger = hud.playerAlive && playerHpPct < 30;
 
   return (
-    <div className="relative flex-1 min-h-0 w-full bg-[#060e16] overflow-hidden select-none">
-      {/* Full-Viewport Open-Water 2D Physics Arena Canvas */}
+    <div className="relative h-screen w-screen bg-[#040b12] overflow-hidden select-none">
+      {/* 100% Fullscreen Open-Water 2D Physics Canvas */}
       <canvas
         ref={canvasRef}
         onPointerMove={handleCanvasPointerMove}
@@ -488,366 +522,407 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         }`}
       />
 
-      {/* Top Non-Obstructive Combat HUD */}
-      <div className="absolute top-3 left-4 right-4 flex items-start justify-between gap-4 pointer-events-none">
-        {/* Player Vitals Card */}
-        <div className="w-72 bg-[#0b1722]/88 backdrop-blur-sm border border-cyan-400/50 rounded-xl px-3.5 py-2.5">
+      {/* Diegetic Low-HP Crimson Danger Vignette */}
+      <div
+        className="absolute inset-0 pointer-events-none transition-opacity duration-300"
+        style={{
+          opacity: lowHpDanger ? 0.65 : 0,
+          background:
+            "radial-gradient(circle at center, transparent 58%, rgba(190, 18, 60, 0.42) 100%)",
+        }}
+      />
+
+      {/* Opening Hunt Banner (Fades cleanly in 1.1s, never blocks clicks) */}
+      {!matchEnded && elapsedSec < 1.3 && (
+        <div
+          key={spawnsKey}
+          className="absolute inset-0 flex items-center justify-center pointer-events-none z-10"
+        >
+          <div className="animate-hunt-banner text-center">
+            <div className="text-xs font-mono tracking-[0.26em] text-cyan-300/90 uppercase">
+              {mode === "GAUNTLET"
+                ? `Round ${roundIndex + 1} of 5`
+                : mode === "CHAOS_PIT"
+                ? "4-Way Abyssal FFA"
+                : "Open-Water Duel"}
+            </div>
+            <div className="font-display font-extrabold text-5xl tracking-wider text-slate-50 drop-shadow-[0_4px_24px_rgba(34,211,238,0.45)]">
+              HUNT
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Top Frameless Game HUD */}
+      <div className="absolute top-0 left-0 right-0 px-5 pt-4 pb-10 flex items-start justify-between gap-4 pointer-events-none bg-gradient-to-b from-[#040b12]/75 via-[#040b12]/25 to-transparent">
+        {/* Player Gauge (Top-Left) */}
+        <div className="w-72 flex flex-col gap-1.5">
           <div className="flex items-baseline justify-between gap-2">
-            <span className="text-xs font-semibold text-cyan-200 truncate">
-              {playerBlueprint.name} ·{" "}
-              <span className="text-slate-400 font-normal">
-                {CORE_BODY_PLANS[playerBlueprint.coreBodyPlan ?? "DRIFTER"].name}
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-display font-bold text-sm text-slate-50 truncate drop-shadow">
+                {playerBlueprint.name}
               </span>
-            </span>
-            <span className="text-xs font-mono tabular-nums text-slate-100 shrink-0">
-              {Math.ceil(hud.playerHp)} / {hud.playerMaxHp}
+              {mode === "GAUNTLET" && (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {Array.from({ length: SIM_CONFIG.gauntletMaxHearts }, (_, i) => (
+                    <Heart
+                      key={i}
+                      className={`w-3.5 h-3.5 ${
+                        i < gauntletHearts
+                          ? "fill-rose-400 text-rose-400 drop-shadow-[0_0_6px_rgba(251,113,133,0.55)]"
+                          : "text-slate-700"
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+            <span className="font-mono text-xs font-semibold tabular-nums text-slate-100 shrink-0">
+              {Math.ceil(hud.playerHp)}
+              <span className="text-slate-400 font-normal">/{hud.playerMaxHp}</span>
             </span>
           </div>
-          {mode === "GAUNTLET" && (
-            <div className="mt-1 flex items-center gap-1 text-[11px] text-rose-300">
-              {Array.from({ length: SIM_CONFIG.gauntletMaxHearts }, (_, i) => (
-                <Heart
-                  key={i}
-                  className={`w-3 h-3 ${
-                    i < gauntletHearts
-                      ? "fill-rose-400 text-rose-400"
-                      : "text-slate-700"
-                  }`}
-                />
-              ))}
-              <span className="ml-1 font-mono tabular-nums text-[10px] text-slate-400">
-                Round {roundIndex + 1}/5
-              </span>
-            </div>
-          )}
-          <div className="mt-1.5 h-2 rounded-full bg-slate-900 overflow-hidden">
+
+          {/* Fighting-Game Health Bar with Delayed Impact Drain Trail */}
+          <div className="relative h-3 rounded-sm bg-slate-950/85 border border-slate-700/70 overflow-hidden shadow-[0_2px_12px_rgba(0,0,0,0.45)]">
+            {/* Delayed white-amber damage drain bar */}
             <div
-              className="h-full transition-[width] duration-75"
+              className="absolute inset-y-0 left-0 bg-rose-300/75 transition-[width] duration-500 ease-out"
+              style={{ width: `${playerHpPct}%` }}
+            />
+            {/* Live HP fill */}
+            <div
+              className="relative h-full transition-[width] duration-75"
               style={{
-                width: `${Math.max(0, Math.min(100, (hud.playerHp / hud.playerMaxHp) * 100))}%`,
+                width: `${playerHpPct}%`,
                 backgroundColor:
                   hud.playerApexSurgeSec > 0
                     ? "#facc15"
                     : hud.playerSuperchargeSec > 0
                     ? "#38bdf8"
+                    : lowHpDanger
+                    ? "#f43f5e"
                     : playerBlueprint.color,
               }}
             />
           </div>
-          <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-400">
-            <span
-              className={
-                hud.playerIntactLimbs < hud.playerTotalLimbs
-                  ? "text-amber-300 font-semibold"
-                  : "text-slate-300"
-              }
+
+          {/* Limb Integrity Pips + Active Surge Status */}
+          <div className="flex items-center justify-between gap-2">
+            <div
+              className="flex items-center gap-1"
+              title={`Intact Limbs: ${hud.playerIntactLimbs}/${hud.playerTotalLimbs}`}
             >
-              Limbs {hud.playerIntactLimbs}/{hud.playerTotalLimbs}
-            </span>
-            <span>{Math.round(hud.playerSpeed)} px/s</span>
-            <span className={playerKbRisk >= 1.6 ? "text-amber-300 font-semibold" : ""}>
-              KB {playerKbRisk.toFixed(1)}x
-            </span>
-          </div>
-          {(hud.playerApexSurgeSec > 0 || hud.playerSuperchargeSec > 0) && (
-            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-semibold">
-              {hud.playerApexSurgeSec > 0 && (
-                <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 flex items-center gap-1 font-mono tabular-nums">
-                  <Sparkles className="w-3 h-3" />
-                  APEX SURGE {hud.playerApexSurgeSec.toFixed(1)}s
-                </span>
-              )}
-              {hud.playerSuperchargeSec > 0 && (
-                <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/50 text-cyan-200 font-mono tabular-nums">
-                  SUPERCHARGE {hud.playerSuperchargeSec.toFixed(1)}s
-                </span>
-              )}
+              {Array.from({ length: hud.playerTotalLimbs }, (_, i) => (
+                <span
+                  key={i}
+                  className={`h-1.5 rounded-full transition-all ${
+                    i < hud.playerIntactLimbs
+                      ? "w-3 bg-cyan-300/90"
+                      : "w-2 bg-slate-800 border border-slate-700"
+                  }`}
+                />
+              ))}
+              <span className="ml-1 text-[10px] font-mono tabular-nums text-slate-400">
+                {hud.playerIntactLimbs}/{hud.playerTotalLimbs}
+              </span>
             </div>
-          )}
+
+            {(hud.playerApexSurgeSec > 0 || hud.playerSuperchargeSec > 0) && (
+              <div className="flex items-center gap-2 text-[11px] font-mono font-semibold tabular-nums">
+                {hud.playerApexSurgeSec > 0 && (
+                  <span className="text-amber-300 flex items-center gap-1 drop-shadow">
+                    <Sparkles className="w-3 h-3" />
+                    APEX {hud.playerApexSurgeSec.toFixed(1)}s
+                  </span>
+                )}
+                {hud.playerSuperchargeSec > 0 && (
+                  <span className="text-cyan-300 drop-shadow">
+                    SURGE {hud.playerSuperchargeSec.toFixed(1)}s
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Center Open-Water Timer, Bloom Objective Status, Callouts & Pause */}
-        <div className="flex items-center gap-2 pointer-events-auto">
-          <div className="bg-[#0b1722]/88 backdrop-blur-sm border border-slate-800/90 rounded-xl px-4 py-2 text-center">
-            <div className="text-sm font-mono font-bold tabular-nums text-slate-100">
-              {elapsedSec.toFixed(1)}s
-            </div>
-            <div
-              className={`text-[11px] font-medium whitespace-nowrap ${
-                hud.apexBloomActive
-                  ? "text-amber-300 font-semibold"
-                  : hud.activeBloomCount > 0
-                  ? "text-cyan-300"
-                  : "text-slate-400"
-              }`}
-            >
-              {hud.apexBloomActive
-                ? "Golden Apex Bloom at Center!"
-                : apexPassed
-                ? hud.activeBloomCount > 0
-                  ? `${hud.activeBloomCount} Biomass Bloom${hud.activeBloomCount > 1 ? "s" : ""} Active`
-                  : "Open Water · Hunt & Sever"
-                : `Apex Bloom in ${Math.ceil(apexStartsIn)}s${
-                    hud.activeBloomCount > 0 ? ` · ${hud.activeBloomCount} Active` : ""
-                  }`}
-            </div>
+        {/* Center Minimal Clock & Objective Line */}
+        <div className="flex flex-col items-center text-center pt-0.5">
+          <div className="font-mono text-base font-bold tabular-nums text-slate-100 drop-shadow">
+            {elapsedSec.toFixed(1)}s
           </div>
-
-          <button
-            onClick={() => setShowCallouts((s) => !s)}
-            title={showCallouts ? "Hide Floating Callouts" : "Show Floating Callouts"}
-            className={`px-2.5 py-2.5 rounded-xl border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-              showCallouts
-                ? "bg-[#0b1722]/88 border-cyan-500/40 text-cyan-200 hover:bg-slate-800"
-                : "bg-[#0b1722]/88 border-slate-800 text-slate-400 hover:text-slate-200"
+          <div
+            className={`text-[11px] font-medium whitespace-nowrap drop-shadow ${
+              hud.apexBloomActive
+                ? "text-amber-300 font-semibold"
+                : hud.activeBloomCount > 0
+                ? "text-cyan-300"
+                : "text-slate-400"
             }`}
           >
-            <MessageSquare className="w-3.5 h-3.5" />
-            Callouts
-          </button>
+            {hud.apexBloomActive
+              ? "Golden Apex Bloom at Center"
+              : apexPassed
+              ? hud.activeBloomCount > 0
+                ? `${hud.activeBloomCount} Biomass Bloom${hud.activeBloomCount > 1 ? "s" : ""}`
+                : "Open Water"
+              : `Apex Bloom in ${Math.ceil(apexStartsIn)}s${
+                  hud.activeBloomCount > 0 ? ` · ${hud.activeBloomCount} Active` : ""
+                }`}
+          </div>
+        </div>
+
+        {/* Rival Gauges + Subtle Pause Button (Top-Right) */}
+        <div className="flex items-start gap-3">
+          <div className="w-60 flex flex-col gap-2">
+            {hud.opponents.map((opp) => {
+              const oppPct = Math.max(0, Math.min(100, (opp.hp / opp.maxHp) * 100));
+              return (
+                <div
+                  key={opp.id}
+                  className={`flex flex-col gap-1 transition-opacity ${
+                    !opp.alive ? "opacity-35" : ""
+                  }`}
+                >
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span
+                      className="font-display font-bold text-xs truncate drop-shadow"
+                      style={{ color: opp.color }}
+                    >
+                      {opp.name}
+                    </span>
+                    <span className="font-mono text-[11px] tabular-nums text-slate-200 shrink-0">
+                      {opp.alive ? `${Math.ceil(opp.hp)}/${opp.maxHp}` : "KO"}
+                    </span>
+                  </div>
+                  <div className="relative h-2 rounded-sm bg-slate-950/85 border border-slate-700/70 overflow-hidden">
+                    <div
+                      className="absolute inset-y-0 right-0 bg-white/50 transition-[width] duration-500 ease-out"
+                      style={{ width: `${oppPct}%` }}
+                    />
+                    <div
+                      className="relative h-full ml-auto transition-[width] duration-75"
+                      style={{
+                        width: `${oppPct}%`,
+                        backgroundColor: opp.apexSurged ? "#facc15" : opp.color,
+                      }}
+                    />
+                  </div>
+                  {opp.alive && (
+                    <div className="flex items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums text-slate-400">
+                      {opp.apexSurged && (
+                        <span className="text-amber-300 font-semibold">APEX</span>
+                      )}
+                      {!opp.apexSurged && opp.supercharged && (
+                        <span className="text-cyan-300 font-semibold">SURGE</span>
+                      )}
+                      <span>
+                        {opp.intactLimbs}/{opp.totalLimbs} limbs
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
 
           <button
             onClick={() => setPaused((p) => !p)}
-            title={paused ? "Resume" : "Pause"}
-            className="p-2.5 rounded-xl bg-[#0b1722]/88 hover:bg-slate-800 border border-slate-800/90 text-slate-200 transition-colors cursor-pointer"
+            title="Pause (Esc)"
+            aria-label="Pause Game"
+            className="pointer-events-auto w-9 h-9 rounded-lg bg-[#07131e]/75 hover:bg-[#0e2234] border border-slate-700/70 text-slate-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
             {paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
           </button>
         </div>
-
-        {/* Color-Matched Opponent Vitals Cards */}
-        <div className="w-64 flex flex-col gap-1.5">
-          {hud.opponents.map((opp) => (
-            <div
-              key={opp.id}
-              className={`bg-[#0b1722]/88 backdrop-blur-sm border rounded-xl px-3.5 py-2 ${
-                !opp.alive ? "opacity-40" : ""
-              }`}
-              style={{
-                borderColor: opp.alive
-                  ? opp.apexSurged
-                    ? "rgba(250, 204, 21, 0.75)"
-                    : `${opp.color}55`
-                  : "rgba(30,41,59,0.7)",
-              }}
-            >
-              <div className="flex items-baseline justify-between gap-2">
-                <span
-                  className="text-xs font-semibold truncate"
-                  style={{ color: opp.color }}
-                >
-                  {opp.name}
-                </span>
-                <span className="text-xs font-mono tabular-nums text-slate-200">
-                  {opp.alive ? `${Math.ceil(opp.hp)} / ${opp.maxHp}` : "KO"}
-                </span>
-              </div>
-              <div className="mt-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                <div
-                  className="h-full transition-[width] duration-75"
-                  style={{
-                    width: `${Math.max(0, Math.min(100, (opp.hp / opp.maxHp) * 100))}%`,
-                    backgroundColor: opp.apexSurged ? "#facc15" : opp.color,
-                  }}
-                />
-              </div>
-              {opp.alive && (
-                <div className="mt-1 flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
-                  <span>
-                    Limbs {opp.intactLimbs}/{opp.totalLimbs}
-                  </span>
-                  {opp.apexSurged ? (
-                    <span className="text-amber-300 font-semibold">APEX</span>
-                  ) : opp.supercharged ? (
-                    <span className="text-cyan-300 font-semibold">SUPER</span>
-                  ) : null}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
       </div>
 
-      {/* Compact Bottom Keybind Strip */}
-      <div className="absolute bottom-3 left-1/2 -translate-x-1/2 flex items-center gap-3 bg-[#0b1722]/90 backdrop-blur-sm border border-slate-800/90 rounded-xl px-4 py-2 text-xs pointer-events-none">
-        <div className="flex items-center gap-1.5">
-          <kbd
-            className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
-              activeKeys.up || activeKeys.down || activeKeys.left || activeKeys.right
-                ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
-                : "bg-slate-900 border-slate-700 text-slate-300"
-            }`}
-          >
-            WASD
-          </kbd>
-          <span className="text-slate-400 whitespace-nowrap">Swim</span>
-        </div>
-
-        <span className="text-slate-700">·</span>
+      {/* Quiet Diegetic Bottom Keycaps (No bulky bar or web buttons) */}
+      <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 flex items-center gap-4 text-[11px] font-mono pointer-events-none opacity-70">
+        <span
+          className={
+            activeKeys.up || activeKeys.down || activeKeys.left || activeKeys.right
+              ? "text-cyan-300 font-semibold"
+              : "text-slate-400"
+          }
+        >
+          [WASD] Swim
+        </span>
 
         {controlScheme === "MOUSE_AIM" ? (
           <>
-            <div className="flex items-center gap-1.5">
-              <kbd className="px-1.5 py-0.5 rounded font-mono text-[11px] border bg-slate-900 border-slate-700 text-cyan-200">
-                Mouse
-              </kbd>
-              <span className="text-slate-400 whitespace-nowrap">Aim &amp; Whip</span>
-            </div>
-
-            <span className="text-slate-700">·</span>
-
-            <div className="flex items-center gap-1.5">
-              <kbd
-                className={`px-2 py-0.5 rounded font-mono text-[11px] border whitespace-nowrap ${
-                  activeKeys.fire
-                    ? "bg-lime-500/25 border-lime-400 text-lime-200"
-                    : "bg-slate-900 border-slate-700 text-slate-300"
-                }`}
-              >
-                LMB / J
-              </kbd>
-              <span
-                className={`whitespace-nowrap ${
-                  hasFireOrgan ? "text-lime-300" : "text-slate-500"
-                }`}
-              >
-                Fire
-              </span>
-            </div>
-
-            <span className="text-slate-700">·</span>
-
-            <div className="flex items-center gap-1.5">
-              <kbd
-                className={`px-2 py-0.5 rounded font-mono text-[11px] border whitespace-nowrap ${
-                  activeKeys.boost
-                    ? "bg-amber-500/25 border-amber-400 text-amber-200"
-                    : "bg-slate-900 border-slate-700 text-slate-300"
-                }`}
-              >
-                RMB / Space
-              </kbd>
-              <span
-                className={`whitespace-nowrap ${
-                  hasBoostOrgan ? "text-amber-300" : "text-slate-500"
-                }`}
-              >
-                Boost / Blast
-              </span>
-            </div>
+            <span className="text-slate-400">[Mouse] Whip</span>
+            <span
+              className={
+                activeKeys.fire
+                  ? "text-lime-300 font-semibold"
+                  : hasFireOrgan
+                  ? "text-slate-300"
+                  : "text-slate-600"
+              }
+            >
+              [LMB] Fire
+            </span>
+            <span
+              className={
+                activeKeys.boost
+                  ? "text-amber-300 font-semibold"
+                  : hasBoostOrgan
+                  ? "text-slate-300"
+                  : "text-slate-600"
+              }
+            >
+              [RMB / Space] Boost
+            </span>
           </>
         ) : (
           <>
-            <div className="flex items-center gap-1.5">
-              <kbd
-                className={`px-1.5 py-0.5 rounded font-mono text-[11px] border ${
-                  activeKeys.rotLeft || activeKeys.rotRight
-                    ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
-                    : "bg-slate-900 border-slate-700 text-slate-300"
-                }`}
-              >
-                Q/E
-              </kbd>
-              <span className="text-slate-400 whitespace-nowrap">Rotate</span>
-            </div>
-
-            <span className="text-slate-700">·</span>
-
-            <div className="flex items-center gap-1.5">
-              <kbd
-                className={`px-2 py-0.5 rounded font-mono text-[11px] border ${
-                  activeKeys.boost
-                    ? "bg-amber-500/25 border-amber-400 text-amber-200"
-                    : "bg-slate-900 border-slate-700 text-slate-300"
-                }`}
-              >
-                Space
-              </kbd>
-              <span
-                className={`whitespace-nowrap ${
-                  hasBoostOrgan ? "text-amber-300" : "text-slate-500"
-                }`}
-              >
-                Boost / Blast
-              </span>
-            </div>
-
-            <span className="text-slate-700">·</span>
-
-            <div className="flex items-center gap-1.5">
-              <kbd
-                className={`px-2 py-0.5 rounded font-mono text-[11px] border whitespace-nowrap ${
-                  activeKeys.fire
-                    ? "bg-lime-500/25 border-lime-400 text-lime-200"
-                    : "bg-slate-900 border-slate-700 text-slate-300"
-                }`}
-              >
-                J / Shift
-              </kbd>
-              <span
-                className={`whitespace-nowrap ${
-                  hasFireOrgan ? "text-lime-300" : "text-slate-500"
-                }`}
-              >
-                Fire
-              </span>
-            </div>
+            <span
+              className={
+                activeKeys.rotLeft || activeKeys.rotRight
+                  ? "text-cyan-300 font-semibold"
+                  : "text-slate-400"
+              }
+            >
+              [Q/E] Turn
+            </span>
+            <span
+              className={
+                activeKeys.fire
+                  ? "text-lime-300 font-semibold"
+                  : hasFireOrgan
+                  ? "text-slate-300"
+                  : "text-slate-600"
+              }
+            >
+              [J / Shift] Fire
+            </span>
+            <span
+              className={
+                activeKeys.boost
+                  ? "text-amber-300 font-semibold"
+                  : hasBoostOrgan
+                  ? "text-slate-300"
+                  : "text-slate-600"
+              }
+            >
+              [Space] Boost
+            </span>
           </>
         )}
 
-        <span className="text-slate-700">·</span>
-
-        <button
-          onClick={() =>
-            onChangeControlScheme(
-              controlScheme === "MOUSE_AIM" ? "KEYBOARD" : "MOUSE_AIM"
-            )
-          }
-          title="Switch between Mouse-Aim + WASD and Pure Keyboard controls"
-          className="pointer-events-auto px-2 py-0.5 rounded bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] font-medium text-cyan-200 transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1"
-        >
-          {controlScheme === "MOUSE_AIM" ? (
-            <>
-              <Crosshair className="w-3 h-3" />
-              Mouse-Aim
-            </>
-          ) : (
-            <>
-              <Keyboard className="w-3 h-3" />
-              Keyboard
-            </>
-          )}
-        </button>
+        <span className="text-slate-500">[Esc] Menu</span>
       </div>
 
-      {/* Paused Overlay */}
+      {/* Game Pause Menu (Esc) */}
       {paused && !matchEnded && (
-        <div className="absolute inset-0 bg-[#040a10]/70 backdrop-blur-xs flex items-center justify-center">
-          <div className="bg-[#0b1722] border border-slate-700/80 rounded-2xl p-6 w-88 text-center flex flex-col gap-3">
-            <h2 className="text-xl font-display font-bold text-slate-100">Match Paused</h2>
-            <p className="text-xs text-slate-400">
-              {playerBlueprint.organs.map((o) => ORGAN_SPECS[o.organId].shortLabel).join(" · ")}
-            </p>
-            {(playerSynergies.length > 0 || (playerBlueprint.mutations?.length ?? 0) > 0) && (
-              <p className="text-xs text-amber-300">
-                {[
-                  ...playerSynergies.map((s) => SYNERGY_SPECS[s.id].name),
-                  ...(playerBlueprint.mutations ?? []).map((m) => MUTATION_SPECS[m].name),
-                ].join(" · ")}
+        <div className="absolute inset-0 z-30 bg-[#030910]/75 backdrop-blur-xs flex items-center justify-center p-4 animate-overlay-in">
+          <div className="bg-[#091622] border border-slate-700/80 rounded-2xl p-6 w-96 shadow-2xl flex flex-col gap-5 animate-game-in">
+            <div className="text-center">
+              <h2 className="text-2xl font-display font-bold text-slate-50">Paused</h2>
+              <p className="mt-1 text-xs text-slate-400">
+                {playerBlueprint.organs
+                  .map((o) => ORGAN_SPECS[o.organId].shortLabel)
+                  .join(" · ")}
               </p>
-            )}
-            <div className="flex flex-col gap-2 pt-1">
+              {(playerSynergies.length > 0 ||
+                (playerBlueprint.mutations?.length ?? 0) > 0) && (
+                <p className="mt-1 text-xs text-amber-300/90">
+                  {[
+                    ...playerSynergies.map((s) => SYNERGY_SPECS[s.id].name),
+                    ...(playerBlueprint.mutations ?? []).map(
+                      (m) => MUTATION_SPECS[m].name
+                    ),
+                  ].join(" · ")}
+                </p>
+              )}
+            </div>
+
+            {/* Inline Audio, Aim & Callout Controls */}
+            <div className="flex flex-col gap-3 py-3 border-y border-slate-800/90">
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={onToggleMute}
+                  aria-label={muted ? "Unmute Audio" : "Mute Audio"}
+                  className="w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 flex items-center justify-center text-slate-200 cursor-pointer shrink-0"
+                >
+                  {muted ? (
+                    <VolumeX className="w-4 h-4 text-rose-400" />
+                  ) : (
+                    <Volume2 className="w-4 h-4 text-cyan-300" />
+                  )}
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={muted ? 0 : volume}
+                  onChange={(e) => onChangeVolume(Number(e.target.value))}
+                  aria-label="Master Volume"
+                  className="game-slider flex-1"
+                />
+                <span className="w-9 text-right font-mono text-[11px] tabular-nums text-slate-400">
+                  {muted ? "Off" : `${Math.round(volume * 100)}%`}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() =>
+                    onChangeControlScheme(
+                      controlScheme === "MOUSE_AIM" ? "KEYBOARD" : "MOUSE_AIM"
+                    )
+                  }
+                  className="py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  {controlScheme === "MOUSE_AIM" ? (
+                    <>
+                      <Crosshair className="w-3.5 h-3.5 text-cyan-300" />
+                      Mouse-Aim
+                    </>
+                  ) : (
+                    <>
+                      <Keyboard className="w-3.5 h-3.5 text-cyan-300" />
+                      Keyboard
+                    </>
+                  )}
+                </button>
+
+                <button
+                  onClick={() => setShowCallouts((s) => !s)}
+                  className={`py-2 px-3 rounded-lg border text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                    showCallouts
+                      ? "bg-cyan-500/15 border-cyan-400/50 text-cyan-200"
+                      : "bg-slate-900 border-slate-700/80 text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  Callouts: {showCallouts ? "On" : "Off"}
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-2">
               <button
                 onClick={() => setPaused(false)}
-                className="w-full py-2.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-sm cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm transition-all cursor-pointer"
               >
-                Resume Hunt
+                Resume
               </button>
               <button
                 onClick={onBackToLab}
-                className="w-full py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-sm cursor-pointer"
+                className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                Return to Creature Lab
+                <ArrowLeft className="w-4 h-4" />
+                Evolution Lab
+              </button>
+              <button
+                onClick={onBackToTitle}
+                className="w-full py-2 rounded-xl hover:bg-slate-800/70 text-slate-400 hover:text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Home className="w-3.5 h-3.5" />
+                Title Menu
               </button>
             </div>
           </div>
@@ -856,19 +931,19 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
       {/* Match Outcome Modal */}
       {matchEnded && (
-        <div className="absolute inset-0 bg-[#040a10]/75 backdrop-blur-xs flex items-center justify-center">
-          <div className="bg-[#0b1722] border border-slate-700/90 rounded-2xl p-6 w-[380px] text-center flex flex-col gap-4 shadow-2xl">
+        <div className="absolute inset-0 z-30 bg-[#030910]/80 backdrop-blur-xs flex items-center justify-center p-4 animate-overlay-in">
+          <div className="bg-[#091622] border border-slate-700/90 rounded-2xl p-6 w-[400px] text-center flex flex-col gap-4 shadow-2xl animate-game-in">
             <div className="flex flex-col items-center gap-2">
               <div
-                className={`w-12 h-12 rounded-xl flex items-center justify-center ${
+                className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
                   playerWon
-                    ? "bg-cyan-500/20 text-cyan-300 border border-cyan-400/40"
-                    : "bg-rose-500/20 text-rose-300 border border-rose-400/40"
+                    ? "bg-cyan-500/18 text-cyan-300 border border-cyan-400/45"
+                    : "bg-rose-500/18 text-rose-300 border border-rose-400/45"
                 }`}
               >
-                {playerWon ? <Trophy className="w-6 h-6" /> : <Skull className="w-6 h-6" />}
+                {playerWon ? <Trophy className="w-7 h-7" /> : <Skull className="w-7 h-7" />}
               </div>
-              <h2 className="text-2xl font-display font-bold text-slate-50">
+              <h2 className="text-3xl font-display font-extrabold text-slate-50">
                 {isGauntletFinalWin
                   ? "Apex Hunter"
                   : playerWon
@@ -878,13 +953,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               <p className="text-sm text-slate-300">{hud.koCause}</p>
             </div>
 
-            <div className="flex items-center justify-center gap-4 text-xs font-mono tabular-nums text-slate-400 py-2 border-y border-slate-800/80">
-              <span>Time: {elapsedSec.toFixed(1)}s</span>
+            <div className="flex items-center justify-center gap-4 text-xs font-mono tabular-nums text-slate-400 py-2.5 border-y border-slate-800/80">
+              <span>{elapsedSec.toFixed(1)}s</span>
               <span>·</span>
-              <span>HP Left: {Math.ceil(hud.playerHp)}</span>
+              <span>HP {Math.ceil(hud.playerHp)}</span>
               <span>·</span>
               <span>
-                Limbs: {hud.playerIntactLimbs}/{hud.playerTotalLimbs}
+                Limbs {hud.playerIntactLimbs}/{hud.playerTotalLimbs}
               </span>
             </div>
 
@@ -894,7 +969,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 ? ORGAN_SPECS[hud.nemesisOrganId]
                 : null;
               return (
-                <div className="rounded-xl bg-rose-950/40 border border-rose-500/35 px-3.5 py-2.5 text-left flex flex-col gap-1.5">
+                <div className="rounded-xl bg-rose-950/35 border border-rose-500/35 px-4 py-3 text-left flex flex-col gap-2">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-rose-200">
                       {remainingHearts > 0
@@ -914,12 +989,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                       ))}
                     </div>
                   </div>
-                  {nemesisSpec && hud.nemesisDamage > 0 && (
-                    <div className="text-[11px] text-amber-200/90 flex items-center gap-1.5">
-                      <span
-                        className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: nemesisSpec.accentColor }}
-                      />
+                  {nemesisSpec && hud.nemesisDamage > 0 && hud.nemesisOrganId && (
+                    <div className="text-xs text-amber-200/95 flex items-center gap-2">
+                      <OrganIcon organId={hud.nemesisOrganId} size={22} className="shrink-0" />
                       <span>
                         Top threat: <strong>{nemesisSpec.name}</strong> (
                         {Math.round(hud.nemesisDamage)} dmg)
@@ -935,47 +1007,50 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               );
             })()}
 
-            <div className="flex flex-col gap-2">
+            <div className="flex flex-col gap-2 pt-1">
               {mode === "GAUNTLET" && playerWon ? (
                 <button
                   onClick={() => onMatchComplete(true)}
-                  className="w-full py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm transition-colors cursor-pointer"
+                  className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm transition-all cursor-pointer"
                 >
                   {isGauntletFinalWin
                     ? "Start New Gauntlet"
                     : roundIndex === 0 || roundIndex === 2
-                    ? `Milestone Dual-Draft & Round ${roundIndex + 2}`
-                    : `Draft Organ / Mutation & Round ${roundIndex + 2}`}
+                    ? `Milestone Draft · Round ${roundIndex + 2}`
+                    : `Draft Upgrade · Round ${roundIndex + 2}`}
                 </button>
               ) : mode === "GAUNTLET" && !playerWon ? (
                 <button
                   onClick={() =>
                     onMatchComplete(false, hud.nemesisOrganId, hud.nemesisDamage)
                   }
-                  className="w-full py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm transition-colors cursor-pointer"
+                  className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm transition-all cursor-pointer"
                 >
                   {gauntletHearts - 1 > 0
-                    ? "Return to Lab (+1 Free Reroll)"
+                    ? "Counter-Build in Lab (+1 Reroll)"
                     : "Start New Gauntlet"}
                 </button>
               ) : (
                 <>
                   <button
                     onClick={onRematch}
-                    className="w-full py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
                   >
                     <RotateCcw className="w-4 h-4" />
                     Rematch
                   </button>
                   <button
                     onClick={onBackToLab}
-                    className="w-full py-2 px-4 rounded-lg bg-slate-800/90 hover:bg-slate-700 text-slate-200 text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    className="w-full py-2.5 px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <ArrowLeft className="w-4 h-4" />
-                    Retune in Creature Lab
+                    Evolution Lab
                   </button>
                 </>
               )}
+              <span className="text-[11px] font-mono text-slate-500">
+                Press Enter to continue
+              </span>
             </div>
           </div>
         </div>

@@ -18,6 +18,10 @@ import {
   Flame,
   AlertTriangle,
   X,
+  Home,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import {
   ALL_CORE_BODY_PLAN_IDS,
@@ -65,7 +69,8 @@ import type {
   OrganNode,
 } from "../sim/types.ts";
 import { useKeyboardInput } from "./useKeyboardInput.ts";
-import { CoreBodyPlanIcon, OrganIcon } from "./OrganIcons.tsx";
+import { OrganIcon } from "./OrganIcons.tsx";
+import { CorePlanOverlay, DraftOverlay } from "./DraftOverlay.tsx";
 import type { NemesisHint } from "../App.tsx";
 
 export type DraftOffer =
@@ -81,6 +86,7 @@ export interface DraftBatch {
 interface CreatureLabProps {
   mode: GameMode;
   controlScheme: ControlScheme;
+  muted: boolean;
   roundIndex: number;
   hearts: number;
   bonusBiomass: number;
@@ -94,12 +100,15 @@ interface CreatureLabProps {
   draftBatch: DraftBatch | null;
   opponentIndex: number;
   onChangeOpponentIndex: (next: number) => void;
+  onChangeMode: (next: GameMode) => void;
   onSelectCorePlan: (plan: CoreBodyPlanId) => void;
   onUpdateBlueprint: (bp: CreatureBlueprint) => void;
   onUpdateBench: (bench: OrganId[]) => void;
   onClaimDraft: (offer: DraftOffer) => void;
   onRerollDraft: () => void;
   onDigestBenchOrgan: (benchIndex: number, reward: "BIOMASS" | "REROLL") => void;
+  onOpenSettings: () => void;
+  onBackToTitle: () => void;
   onEnterArena: () => void;
 }
 
@@ -639,6 +648,7 @@ function sizeClassShort(sizeClass: "SMALL" | "MEDIUM" | "LARGE"): string {
 export const CreatureLab: React.FC<CreatureLabProps> = ({
   mode,
   controlScheme,
+  muted,
   roundIndex,
   hearts,
   bonusBiomass,
@@ -652,12 +662,15 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
   draftBatch,
   opponentIndex,
   onChangeOpponentIndex,
+  onChangeMode,
   onSelectCorePlan,
   onUpdateBlueprint,
   onUpdateBench,
   onClaimDraft,
   onRerollDraft,
   onDigestBenchOrgan,
+  onOpenSettings,
+  onBackToTitle,
   onEnterArena,
 }) => {
   const corePlanId: CoreBodyPlanId = blueprint.coreBodyPlan ?? "DRIFTER";
@@ -672,6 +685,12 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
   const [mirrorX, setMirrorX] = useState(true);
   const [dragPreview, setDragPreview] = useState<DragPreview | null>(null);
   const [testDriveResetNonce, setTestDriveResetNonce] = useState(0);
+  const [leftTab, setLeftTab] = useState<"ORGANS" | "MUTATIONS" | "SYNERGIES">("ORGANS");
+  const [peekingBuild, setPeekingBuild] = useState(false);
+
+  useEffect(() => {
+    setPeekingBuild(false);
+  }, [draftBatch]);
 
   // Refs for smooth pointer dragging without re-binding listeners
   const dragSourceRef = useRef<DragSource | null>(null);
@@ -1367,363 +1386,369 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
     (physicsStats.biomassUsed / Math.max(1, biomassBudget)) * 100
   );
 
-  return (
-    <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#060e16]">
-      {/* Core Body-Plan Picker Modal (Shown at the start of every fresh Gauntlet Run) */}
-      {mode === "GAUNTLET" && !coreChosenForRun && (
-        <div className="absolute inset-0 z-30 bg-[#040a10]/82 backdrop-blur-xs flex items-center justify-center p-6">
-          <div className="w-full max-w-3xl bg-[#091521] border border-cyan-500/40 rounded-2xl p-6 shadow-2xl flex flex-col gap-5">
-            <div className="text-center">
-              <div className="text-[11px] font-mono uppercase tracking-widest text-cyan-300/90">
-                5-Round Gauntlet · 3 Hearts
-              </div>
-              <h2 className="mt-1 text-2xl font-display font-bold text-slate-50">
-                Choose Your Core Body-Plan
-              </h2>
-              <p className="mt-1 text-xs text-slate-400">
-                Your Core determines hull HP, turn torque, swim speed, and starting Biomass. Large organs mount at Depth 1; Calcified Spines bridge 1-hop synergies.
-              </p>
-            </div>
+  const showCorePicker = mode === "GAUNTLET" && !coreChosenForRun;
+  const showDraftModal =
+    mode === "GAUNTLET" && coreChosenForRun && draftBatch !== null && !peekingBuild;
 
-            <div className="grid grid-cols-3 gap-3.5">
-              {ALL_CORE_BODY_PLAN_IDS.map((planId) => {
-                const plan = CORE_BODY_PLANS[planId];
-                const isRecommended = planId === "DRIFTER";
+  return (
+    <div className="relative h-screen w-screen flex flex-col overflow-hidden bg-[#040b12] text-slate-100">
+      {/* Compact Game Top Bar (Evolution Chamber HUD) */}
+      <header className="h-12 shrink-0 px-4 border-b border-slate-800/80 bg-[#07121c]/95 flex items-center justify-between gap-4 z-20">
+        {/* Left: Title Exit + Mode / Run Progress */}
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            onClick={onBackToTitle}
+            title="Return to Title Menu"
+            className="h-8 px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Home className="w-3.5 h-3.5 text-cyan-300" />
+            Menu
+          </button>
+
+          {mode === "GAUNTLET" ? (
+            <div className="flex items-center gap-2.5 text-xs min-w-0">
+              <span className="font-display font-bold text-slate-100 whitespace-nowrap">
+                Gauntlet · Round {roundIndex + 1}/5
+              </span>
+              <span className="text-slate-600" aria-hidden="true">
+                ·
+              </span>
+              <span
+                className="flex items-center gap-1 shrink-0"
+                title="Gauntlet Hearts Remaining"
+              >
+                {Array.from({ length: SIM_CONFIG.gauntletMaxHearts }, (_, i) => (
+                  <Heart
+                    key={i}
+                    className={`w-3.5 h-3.5 ${
+                      i < hearts
+                        ? "fill-rose-400 text-rose-400"
+                        : "text-slate-700"
+                    }`}
+                  />
+                ))}
+              </span>
+              <span className="hidden md:inline text-slate-600" aria-hidden="true">
+                ·
+              </span>
+              <span className="hidden md:inline text-cyan-200 font-medium whitespace-nowrap">
+                {coreSpec.name}
+              </span>
+              {bonusBiomass > 0 && (
+                <span className="hidden lg:inline text-[11px] font-mono text-emerald-300 whitespace-nowrap">
+                  +{bonusBiomass}/{SIM_CONFIG.gauntletMaxBonusBiomass} Bio
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#050d15] border border-slate-800">
+              {(
+                [
+                  { id: "GAUNTLET", label: "Gauntlet" },
+                  { id: "CHAOS_PIT", label: "Chaos Pit" },
+                  { id: "SANDBOX", label: "Sandbox" },
+                ] as const
+              ).map((item) => {
+                const active = mode === item.id;
                 return (
                   <button
-                    key={planId}
-                    onClick={() => onSelectCorePlan(planId)}
-                    className={`group p-4 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                      isRecommended
-                        ? "bg-[#0d1f2e] border-cyan-400/60 hover:border-cyan-300"
-                        : "bg-slate-900/80 border-slate-800 hover:border-cyan-400/60 hover:bg-[#0c1b29]"
+                    key={item.id}
+                    onClick={() => onChangeMode(item.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? "bg-slate-800 text-cyan-200"
+                        : "text-slate-400 hover:text-slate-100"
                     }`}
                   >
-                    <div>
-                      <div className="mb-3 flex items-center justify-center rounded-lg bg-[#060f18] border border-slate-800/80 py-2.5">
-                        <CoreBodyPlanIcon planId={planId} size={62} />
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-base font-display font-bold text-slate-50 group-hover:text-cyan-200 transition-colors">
-                          {plan.name}
-                        </span>
-                        <span className="text-[11px] font-mono text-cyan-300">
-                          {plan.startBiomass} Bio
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-medium text-slate-400">
-                        {planId === "DART"
-                          ? "Agile Whip Hunter"
-                          : planId === "DRIFTER"
-                            ? "Balanced Abyssal Hull"
-                            : "Heavy Dreadnought"}
-                      </div>
-                      <p className="mt-2 text-xs text-slate-300/90 leading-relaxed">
-                        {plan.tagline}
-                      </p>
-                    </div>
-
-                    <div className="pt-2.5 border-t border-slate-800/90 flex flex-col gap-1 text-[11px] font-mono tabular-nums text-slate-400">
-                      <div className="flex justify-between">
-                        <span>Core HP</span>
-                        <strong className="text-slate-100">{plan.maxHp}</strong>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Hull Radius / Mass</span>
-                        <strong className="text-slate-200">
-                          {plan.radius}px · {plan.mass}kg
-                        </strong>
-                      </div>
-                      <div className="flex justify-between">
-                        <span>Turn / Swim</span>
-                        <strong className="text-cyan-300">
-                          {Math.round(plan.turnTorqueMult * 100)}% ·{" "}
-                          {Math.round(plan.cruiseMult * 100)}%
-                        </strong>
-                      </div>
-                    </div>
+                    {item.label}
                   </button>
                 );
               })}
             </div>
-          </div>
+          )}
         </div>
-      )}
 
-      {/* Nemesis Organ Hint Banner (Shown in Gauntlet Lab after a Heart-Loss Defeat) */}
-      {mode === "GAUNTLET" && nemesisHint && (
-        <div className="shrink-0 px-4 py-1.5 bg-rose-950/50 border-b border-rose-500/40 flex items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span className="text-rose-100 truncate">
-              Last defeat — top threat:{" "}
-              <strong style={{ color: ORGAN_SPECS[nemesisHint.organId].accentColor }}>
-                {ORGAN_SPECS[nemesisHint.organId].name}
-              </strong>{" "}
-              ({nemesisHint.damage} dmg). Use your Free Reroll or Digest bench parts to counter-build.
-            </span>
-          </div>
-          <button
-            onClick={onDismissNemesisHint}
-            aria-label="Dismiss hint"
-            className="p-0.5 rounded hover:bg-rose-900/60 text-rose-300 cursor-pointer shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Active Gauntlet Draft Banner (Top Strip when a draft pick is ready) */}
-      {draftBatch && mode === "GAUNTLET" && (
-        <div className="shrink-0 px-4 py-2 bg-[#0b1926] border-b border-cyan-500/35 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-display font-bold text-slate-100 truncate">
-                {draftBatch.title}
-              </div>
-              <div className="text-[11px] text-cyan-300/80 font-mono tabular-nums">
-                {draftBatch.subtitle} · Round {roundIndex + 1} Cap: {biomassBudget} Bio
-                {bonusBiomass > 0 ? ` (+${bonusBiomass} Digested)` : ""}
-              </div>
+        {/* Center: Biomass Gauge + Core Hull Switcher (Sandbox/FFA) */}
+        <div className="flex items-center gap-4 shrink-0">
+          <div className="w-40">
+            <div className="flex items-baseline justify-between text-[11px] font-mono tabular-nums">
+              <span className="text-slate-400">Biomass</span>
+              <span
+                className={
+                  physicsStats.biomassUsed >= biomassBudget
+                    ? "text-amber-300 font-bold"
+                    : "text-cyan-300 font-bold"
+                }
+              >
+                {physicsStats.biomassUsed}/{biomassBudget}
+              </span>
+            </div>
+            <div className="mt-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
+              <div
+                className="h-full transition-[width] duration-150"
+                style={{
+                  width: `${biomassPct}%`,
+                  backgroundColor:
+                    physicsStats.biomassUsed >= biomassBudget
+                      ? "#f59e0b"
+                      : "#22d3ee",
+                }}
+              />
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            {draftBatch.offers.map((offer, idx) => {
-              if (offer.kind === "ORGAN") {
-                const spec = ORGAN_SPECS[offer.organId];
+          {mode !== "GAUNTLET" && (
+            <div
+              className="hidden sm:flex items-center gap-1 p-0.5 rounded-lg bg-[#050d15] border border-slate-800"
+              title="Switch Core Hull"
+            >
+              {ALL_CORE_BODY_PLAN_IDS.map((pid) => {
+                const active = pid === corePlanId;
                 return (
                   <button
-                    key={`offer-${idx}-${offer.organId}`}
-                    onClick={() => onClaimDraft(offer)}
-                    className="px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 hover:border-cyan-400/70 text-left transition-colors cursor-pointer flex items-center gap-2"
+                    key={pid}
+                    onClick={() => onSelectCorePlan(pid)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      active
+                        ? "bg-cyan-500/20 text-cyan-200"
+                        : "text-slate-400 hover:text-slate-100"
+                    }`}
                   >
-                    <OrganIcon organId={offer.organId} size={22} className="shrink-0" />
-                    <div>
-                      <div className="text-xs font-semibold text-slate-100 whitespace-nowrap">
-                        {spec.name}{" "}
-                        <span className="text-[10px] font-mono text-slate-400">
-                          [{sizeClassShort(spec.sizeClass)}]
-                        </span>
-                      </div>
-                      <div className="text-[10px] text-slate-400 whitespace-nowrap font-mono tabular-nums">
-                        {spec.biomassCost} Bio · {spec.limbMaxHp} HP · D1
-                        {spec.maxDepth > 1 ? `–${spec.maxDepth}` : ""}
-                      </div>
-                    </div>
+                    {CORE_BODY_PLANS[pid].name}
                   </button>
                 );
-              }
-              const mSpec = MUTATION_SPECS[offer.mutationId];
-              return (
-                <button
-                  key={`offer-${idx}-${offer.mutationId}`}
-                  onClick={() => onClaimDraft(offer)}
-                  className="px-3 py-1.5 rounded-lg bg-violet-950/60 hover:bg-violet-900/60 border border-violet-500/50 hover:border-amber-300 text-left transition-colors cursor-pointer flex items-center gap-2"
-                >
-                  <Sparkles
-                    className="w-3.5 h-3.5 shrink-0"
-                    style={{ color: mSpec.color }}
-                  />
-                  <div>
-                    <div className="text-xs font-semibold text-amber-200 whitespace-nowrap">
-                      {mSpec.name}
-                    </div>
-                    <div className="text-[10px] text-violet-200/80 whitespace-nowrap">
-                      {mSpec.shortRule}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-
-            {freeRerolls > 0 && (
-              <button
-                onClick={onRerollDraft}
-                title="Spend 1 Free Draft Reroll for a fresh set of 3 offers"
-                className="px-2.5 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/60 text-amber-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Dices className="w-3.5 h-3.5" />
-                Reroll ({freeRerolls})
-              </button>
-            )}
-          </div>
+              })}
+            </div>
+          )}
         </div>
-      )}
 
-      {/* Main 3-Column Lab Workspace */}
-      <div className="flex-1 min-h-0 grid grid-cols-[276px_1fr_328px] overflow-hidden">
-        {/* LEFT COLUMN: Organ Palette / Bench + Core Mutations + Synergies */}
-        <aside className="min-h-0 border-r border-slate-800/80 bg-[#08121c] flex flex-col overflow-hidden">
-          <div className="p-3 border-b border-slate-800/80 flex items-center justify-between">
-            <div>
-              <h2 className="text-xs font-display font-bold uppercase tracking-wider text-slate-200">
-                {mode === "GAUNTLET" ? "Drafted Organ Bench" : "Modular Organs"}
-              </h2>
-              <p className="text-[11px] text-slate-400">
+        {/* Right: Mirror X + Counter-Draft + Audio/Controls */}
+        <div className="flex items-center gap-2 shrink-0">
+          {mode === "GAUNTLET" && freeRerolls > 0 && !draftBatch && (
+            <button
+              onClick={onRerollDraft}
+              className="h-8 px-2.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/55 text-amber-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Dices className="w-3.5 h-3.5" />
+              Counter-Draft ({freeRerolls})
+            </button>
+          )}
+
+          <button
+            onClick={() => setMirrorX((m) => !m)}
+            title="Mirror newly placed organs & rotations across centerline"
+            className={`h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+              mirrorX
+                ? "bg-cyan-500/18 border-cyan-400/55 text-cyan-200"
+                : "bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200"
+            }`}
+          >
+            <FlipHorizontal2 className="w-3.5 h-3.5" />
+            Mirror {mirrorX ? "On" : "Off"}
+          </button>
+
+          <button
+            onClick={onOpenSettings}
+            title="Audio & Controls"
+            aria-label="Audio and Controls"
+            className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white flex items-center gap-1.5 text-xs transition-colors cursor-pointer"
+          >
+            {muted ? (
+              <VolumeX className="w-3.5 h-3.5 text-rose-400" />
+            ) : (
+              <Volume2 className="w-3.5 h-3.5 text-cyan-300" />
+            )}
+            <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main 3-Zone Evolution Chamber Workspace */}
+      <div className="flex-1 min-h-0 grid grid-cols-[276px_1fr_320px] overflow-hidden">
+        {/* LEFT TRAY: Tabbed Organs / Mutations / Synergies */}
+        <aside className="min-h-0 border-r border-slate-800/80 bg-[#07121c] flex flex-col overflow-hidden">
+          {/* Segmented Tab Switcher */}
+          <div className="p-2.5 border-b border-slate-800/80">
+            <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#050d15] border border-slate-800/80">
+              <button
+                onClick={() => setLeftTab("ORGANS")}
+                className={`py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  leftTab === "ORGANS"
+                    ? "bg-slate-800 text-cyan-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
                 {mode === "GAUNTLET"
-                  ? "Drag to mount, or Digest for +1 Bio / +1 Reroll"
-                  : "L: Depth 1 · M: Depth 1–2 · S: Depth 1–3"}
-              </p>
+                  ? `Bench (${ownedBench.length})`
+                  : "Organs"}
+              </button>
+              <button
+                onClick={() => setLeftTab("MUTATIONS")}
+                className={`py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  leftTab === "MUTATIONS"
+                    ? "bg-slate-800 text-violet-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Core ({(blueprint.mutations ?? []).length}/2)
+              </button>
+              <button
+                onClick={() => setLeftTab("SYNERGIES")}
+                className={`py-1.5 rounded-md text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                  leftTab === "SYNERGIES"
+                    ? "bg-slate-800 text-amber-200"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Combos ({activeSynergies.length})
+              </button>
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-3">
-            {/* Organ Palette (Sandbox / Chaos Pit) or Bench (Gauntlet) */}
-            {mode === "GAUNTLET" ? (
-              ownedBench.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/40 p-3 text-center text-xs text-slate-400">
-                  {draftBatch
-                    ? "Pick a draft offer above to add an organ or mutation."
-                    : "Bench empty — detach any limb to Digest it for +1 Bio / Reroll, or win to draft more."}
+          {/* Tab Body */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-2">
+            {leftTab === "ORGANS" && (
+              <>
+                <div className="text-[11px] text-slate-400 px-0.5 pb-1">
+                  {mode === "GAUNTLET"
+                    ? "Drag onto creature, or Digest unmounted parts for +1 Bio / Reroll."
+                    : "Drag or click to mount · L: Depth 1 · M: D1–2 · S: D1–3"}
                 </div>
-              ) : (
-                <div className="flex flex-col gap-1.5">
-                  {ownedBench.map((organId, benchIndex) => {
+
+                {mode === "GAUNTLET" ? (
+                  ownedBench.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/35 p-4 text-center text-xs text-slate-400 leading-relaxed">
+                      {draftBatch
+                        ? "Open your Evolution Draft to claim a new organ or mutation."
+                        : "Bench is empty. Detach any limb to Digest it for +1 Bio or a Reroll, or win the next hunt to draft more."}
+                    </div>
+                  ) : (
+                    ownedBench.map((organId, benchIndex) => {
+                      const spec = ORGAN_SPECS[organId];
+                      const canAfford =
+                        physicsStats.biomassUsed + spec.biomassCost <= biomassBudget;
+                      const canDigestBio =
+                        bonusBiomass < SIM_CONFIG.gauntletMaxBonusBiomass;
+                      return (
+                        <div
+                          key={`bench-${benchIndex}-${organId}`}
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            dragSourceRef.current = {
+                              kind: "PALETTE",
+                              organId,
+                              benchIndex,
+                            };
+                            dragMovedRef.current = false;
+                            dragStartClientRef.current = {
+                              x: e.clientX,
+                              y: e.clientY,
+                            };
+                          }}
+                          className={`p-2.5 rounded-xl border transition-colors select-none cursor-grab active:cursor-grabbing ${
+                            canAfford
+                              ? "bg-[#0a1826] border-slate-800 hover:border-cyan-400/60"
+                              : "bg-slate-900/45 border-slate-800/70"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <OrganIcon organId={organId} size={22} className="shrink-0" />
+                              <span className="text-xs font-semibold text-slate-100 truncate">
+                                {spec.name}
+                              </span>
+                            </div>
+                            <span className="text-[11px] font-mono tabular-nums text-cyan-300 shrink-0">
+                              {spec.biomassCost} Bio
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400 font-mono tabular-nums">
+                            <span className="font-sans truncate">{spec.role}</span>
+                            <span className="shrink-0">
+                              {sizeClassShort(spec.sizeClass)} · {spec.limbMaxHp} HP · D1
+                              {spec.maxDepth > 1 ? `–${spec.maxDepth}` : ""}
+                            </span>
+                          </div>
+                          <div
+                            onPointerDown={(e) => e.stopPropagation()}
+                            className="mt-2 pt-2 border-t border-slate-800/80 flex items-center gap-1.5"
+                          >
+                            <button
+                              onClick={() => onDigestBenchOrgan(benchIndex, "BIOMASS")}
+                              disabled={!canDigestBio}
+                              className="flex-1 py-1.5 px-2 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/70 disabled:opacity-35 border border-emerald-500/40 text-[10px] font-semibold text-emerald-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Flame className="w-3 h-3 shrink-0" />
+                              {canDigestBio ? "Digest +1 Bio" : "Bio Max"}
+                            </button>
+                            <button
+                              onClick={() => onDigestBenchOrgan(benchIndex, "REROLL")}
+                              className="flex-1 py-1.5 px-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/70 border border-amber-500/40 text-[10px] font-semibold text-amber-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                            >
+                              <Dices className="w-3 h-3 shrink-0" />
+                              +1 Reroll
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )
+                ) : (
+                  ALL_ORGAN_IDS.map((organId) => {
                     const spec = ORGAN_SPECS[organId];
                     const canAfford =
-                      physicsStats.biomassUsed + spec.biomassCost <= biomassBudget;
-                    const canDigestBio =
-                      bonusBiomass < SIM_CONFIG.gauntletMaxBonusBiomass;
+                      physicsStats.biomassUsed + spec.biomassCost <= biomassBudget &&
+                      blueprint.organs.length < SIM_CONFIG.maxOrgansPerCreature;
                     return (
                       <div
-                        key={`bench-${benchIndex}-${organId}`}
+                        key={organId}
                         onPointerDown={(e) => {
                           e.preventDefault();
-                          dragSourceRef.current = {
-                            kind: "PALETTE",
-                            organId,
-                            benchIndex,
-                          };
+                          dragSourceRef.current = { kind: "PALETTE", organId };
                           dragMovedRef.current = false;
                           dragStartClientRef.current = {
                             x: e.clientX,
                             y: e.clientY,
                           };
                         }}
-                        className={`p-2 rounded-lg border transition-colors select-none cursor-grab active:cursor-grabbing ${
+                        className={`p-2.5 rounded-xl border transition-colors select-none cursor-grab active:cursor-grabbing ${
                           canAfford
-                            ? "bg-slate-900/80 border-slate-800 hover:border-cyan-400/60"
-                            : "bg-slate-900/50 border-slate-800/70"
+                            ? "bg-[#0a1826] border-slate-800 hover:border-cyan-400/60"
+                            : "bg-slate-900/35 border-slate-800/60 opacity-50"
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <OrganIcon organId={organId} size={20} className="shrink-0" />
+                            <OrganIcon organId={organId} size={22} className="shrink-0" />
                             <span className="text-xs font-semibold text-slate-100 truncate">
                               {spec.name}
                             </span>
-                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                              [{sizeClassShort(spec.sizeClass)}]
-                            </span>
                           </div>
-                          <span className="text-[10px] font-mono tabular-nums text-cyan-300 shrink-0">
+                          <span className="text-[11px] font-mono tabular-nums text-cyan-300 shrink-0">
                             {spec.biomassCost} Bio
                           </span>
                         </div>
-                        <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
-                          <span className="truncate">{spec.role}</span>
-                          <span className="font-mono tabular-nums shrink-0">
-                            {spec.limbMaxHp} HP · D1
+                        <div className="mt-1 flex items-center justify-between text-[10px] text-slate-400 font-mono tabular-nums">
+                          <span className="font-sans truncate">{spec.role}</span>
+                          <span className="shrink-0">
+                            {sizeClassShort(spec.sizeClass)} · {spec.limbMaxHp} HP · D1
                             {spec.maxDepth > 1 ? `–${spec.maxDepth}` : ""}
                           </span>
                         </div>
-                        {/* Bench Digest Economy Actions */}
-                        <div
-                          onPointerDown={(e) => e.stopPropagation()}
-                          className="mt-2 pt-1.5 border-t border-slate-800/80 flex items-center gap-1.5"
-                        >
-                          <button
-                            onClick={() => onDigestBenchOrgan(benchIndex, "BIOMASS")}
-                            disabled={!canDigestBio}
-                            title={
-                              canDigestBio
-                                ? "Digest this unmounted organ for +1 Permanent Biomass Cap this run"
-                                : "Max +4 Permanent Biomass Cap reached"
-                            }
-                            className="flex-1 py-1 px-1.5 rounded bg-emerald-950/60 hover:bg-emerald-900/70 disabled:opacity-35 border border-emerald-500/40 text-[10px] font-medium text-emerald-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-                          >
-                            <Flame className="w-3 h-3 shrink-0" />
-                            {canDigestBio ? "Digest +1 Bio" : "Bio Max"}
-                          </button>
-                          <button
-                            onClick={() => onDigestBenchOrgan(benchIndex, "REROLL")}
-                            title="Digest this unmounted organ for +1 Draft Reroll"
-                            className="flex-1 py-1 px-1.5 rounded bg-amber-950/60 hover:bg-amber-900/70 border border-amber-500/40 text-[10px] font-medium text-amber-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
-                          >
-                            <Dices className="w-3 h-3 shrink-0" />
-                            +1 Reroll
-                          </button>
-                        </div>
                       </div>
                     );
-                  })}
-                </div>
-              )
-            ) : (
-              <div className="flex flex-col gap-1.5">
-                {ALL_ORGAN_IDS.map((organId) => {
-                  const spec = ORGAN_SPECS[organId];
-                  const canAfford =
-                    physicsStats.biomassUsed + spec.biomassCost <= biomassBudget &&
-                    blueprint.organs.length < SIM_CONFIG.maxOrgansPerCreature;
-                  return (
-                    <div
-                      key={organId}
-                      onPointerDown={(e) => {
-                        e.preventDefault();
-                        dragSourceRef.current = { kind: "PALETTE", organId };
-                        dragMovedRef.current = false;
-                        dragStartClientRef.current = {
-                          x: e.clientX,
-                          y: e.clientY,
-                        };
-                      }}
-                      className={`p-2 rounded-lg border transition-colors select-none cursor-grab active:cursor-grabbing ${
-                        canAfford
-                          ? "bg-slate-900/80 border-slate-800 hover:border-cyan-400/60"
-                          : "bg-slate-900/40 border-slate-800/60 opacity-55"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <OrganIcon organId={organId} size={20} className="shrink-0" />
-                          <span className="text-xs font-semibold text-slate-100 truncate">
-                            {spec.name}
-                          </span>
-                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                            [{sizeClassShort(spec.sizeClass)}]
-                          </span>
-                        </div>
-                        <span className="text-[10px] font-mono tabular-nums text-cyan-300 shrink-0">
-                          {spec.biomassCost} Bio
-                        </span>
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-between text-[10px] text-slate-400">
-                        <span className="truncate">{spec.role}</span>
-                        <span className="font-mono tabular-nums shrink-0">
-                          {spec.limbMaxHp} HP · D1
-                          {spec.maxDepth > 1 ? `–${spec.maxDepth}` : ""}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                  })
+                )}
+              </>
             )}
 
-            {/* Core Mutations Section */}
-            <div className="pt-2 border-t border-slate-800/80">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-[11px] font-display font-bold uppercase tracking-wider text-slate-300">
-                  Core Mutations ({(blueprint.mutations ?? []).length}/2)
-                </span>
-                {mode === "GAUNTLET" && (
-                  <span className="text-[10px] text-slate-500">Drafted</span>
-                )}
-              </div>
-              <div className="flex flex-col gap-1.5">
+            {leftTab === "MUTATIONS" && (
+              <>
+                <div className="text-[11px] text-slate-400 px-0.5 pb-1">
+                  {mode === "GAUNTLET"
+                    ? "Equip up to 2 Core Mutations through Gauntlet drafts."
+                    : "Toggle up to 2 rule-bending Core Mutations."}
+                </div>
                 {ALL_MUTATION_IDS.map((mId) => {
                   const spec = MUTATION_SPECS[mId];
                   const active = (blueprint.mutations ?? []).includes(mId);
@@ -1732,17 +1757,15 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                       key={mId}
                       onClick={() => handleToggleMutation(mId)}
                       disabled={mode === "GAUNTLET"}
-                      className={`p-2 rounded-lg border text-left transition-colors ${
+                      className={`p-3 rounded-xl border text-left transition-colors ${
                         active
-                          ? "bg-violet-950/50 border-violet-400/60 text-slate-100"
-                          : "bg-slate-900/50 border-slate-800/80 text-slate-400 hover:text-slate-200"
-                      } ${
-                        mode === "GAUNTLET" ? "cursor-default" : "cursor-pointer"
-                      }`}
+                          ? "bg-violet-950/50 border-violet-400/65 text-slate-100"
+                          : "bg-[#0a1826]/70 border-slate-800/80 text-slate-400 hover:text-slate-200"
+                      } ${mode === "GAUNTLET" ? "cursor-default" : "cursor-pointer"}`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span
-                          className="text-xs font-semibold"
+                          className="text-xs font-display font-bold"
                           style={{ color: active ? spec.color : undefined }}
                         >
                           {spec.name}
@@ -1753,176 +1776,121 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] text-slate-400 mt-0.5">
-                        {spec.shortRule}
-                      </div>
+                      <p className="text-[11px] text-slate-300/90 mt-1 leading-snug">
+                        {spec.description}
+                      </p>
                     </button>
                   );
                 })}
-              </div>
-            </div>
+              </>
+            )}
 
-            {/* Active Proximity / Graph Synergies Summary */}
-            <div className="pt-2 border-t border-slate-800/80">
-              <div className="text-[11px] font-display font-bold uppercase tracking-wider text-slate-300 mb-1.5">
-                Active Synergies ({activeSynergies.length})
-              </div>
-              {activeSynergies.length === 0 ? (
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Attach compatible organs to each other or within 12px proximity to ignite graph synergies.
-                </p>
-              ) : (
-                <div className="flex flex-col gap-1.5">
-                  {activeSynergies.map((syn, i) => {
+            {leftTab === "SYNERGIES" && (
+              <>
+                <div className="text-[11px] text-slate-400 px-0.5 pb-1">
+                  Connect compatible organs directly, within 12px proximity, or across a Calcified Spine.
+                </div>
+                {activeSynergies.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/35 p-4 text-center text-xs text-slate-400 leading-relaxed">
+                    No active combos yet. Drag organs near each other to preview gold synergy arcs live.
+                  </div>
+                ) : (
+                  activeSynergies.map((syn, i) => {
                     const spec = SYNERGY_SPECS[syn.id];
                     return (
                       <div
                         key={`${syn.id}-${syn.nodeIdA}-${syn.nodeIdB}-${i}`}
-                        className="p-2 rounded-lg bg-slate-900/80 border"
+                        className="p-3 rounded-xl bg-[#0a1826] border"
                         style={{ borderColor: `${spec.color}55` }}
                       >
                         <div
-                          className="text-xs font-semibold"
+                          className="text-xs font-display font-bold"
                           style={{ color: spec.color }}
                         >
                           {spec.name}
                         </div>
-                        <div className="text-[10px] text-slate-300 mt-0.5">
+                        <div className="text-[11px] text-slate-300 mt-1 leading-snug">
                           {spec.shortRule}
                         </div>
                       </div>
                     );
-                  })}
-                </div>
-              )}
-            </div>
+                  })
+                )}
+              </>
+            )}
           </div>
         </aside>
 
-        {/* CENTER COLUMN: Freeform Branching Blueprint SVG + Biomass & Organ Controls */}
-        <main className="min-h-0 flex flex-col overflow-hidden bg-[#060f18]">
-          {/* Top Biomass, Core Body-Plan, Gauntlet Hearts & Mirror Symmetry Bar */}
-          <div className="shrink-0 px-4 py-2 border-b border-slate-800/80 bg-[#08131d] flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3.5 min-w-0">
-              {/* Biomass Budget Bar */}
-              <div className="w-36 shrink-0">
-                <div className="flex items-baseline justify-between text-[11px] font-mono tabular-nums">
-                  <span className="text-slate-300 font-semibold">Biomass</span>
-                  <span
-                    className={
-                      physicsStats.biomassUsed >= biomassBudget
-                        ? "text-amber-300 font-bold"
-                        : "text-cyan-300 font-bold"
-                    }
-                  >
-                    {physicsStats.biomassUsed}/{biomassBudget}
-                  </span>
-                </div>
-                <div className="mt-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
-                  <div
-                    className="h-full transition-[width] duration-150"
-                    style={{
-                      width: `${biomassPct}%`,
-                      backgroundColor:
-                        physicsStats.biomassUsed >= biomassBudget
-                          ? "#f59e0b"
-                          : "#22d3ee",
-                    }}
-                  />
-                </div>
-              </div>
+        {/* CENTER CHAMBER: Full-Bleed Creature Blueprint + Floating Contextual Dock */}
+        <main className="relative min-h-0 flex flex-col overflow-hidden bg-[#050d15]">
+          {/* Subtle Ambient Radial Backdrop */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                "radial-gradient(circle at 50% 48%, rgba(14, 52, 74, 0.36) 0%, rgba(5, 13, 21, 0) 68%)",
+            }}
+          />
 
-              {/* Core Body-Plan Switcher (Sandbox/FFA) OR Gauntlet 3-Heart Economy Status */}
-              {mode === "GAUNTLET" ? (
-                <div className="flex items-center gap-2.5 text-[11px] font-mono tabular-nums text-slate-300">
-                  <span className="font-semibold text-cyan-200">{coreSpec.name}</span>
-                  <span className="text-slate-600">·</span>
-                  <span className="flex items-center gap-1" title="Gauntlet Hearts Remaining">
-                    {Array.from({ length: SIM_CONFIG.gauntletMaxHearts }, (_, i) => (
-                      <Heart
-                        key={i}
-                        className={`w-3.5 h-3.5 ${
-                          i < hearts
-                            ? "fill-rose-400 text-rose-400"
-                            : "text-slate-700"
-                        }`}
-                      />
-                    ))}
-                  </span>
-                  {bonusBiomass > 0 && (
-                    <>
-                      <span className="text-slate-600">·</span>
-                      <span className="text-emerald-300">
-                        +{bonusBiomass}/{SIM_CONFIG.gauntletMaxBonusBiomass} Bio
-                      </span>
-                    </>
-                  )}
-                  {freeRerolls > 0 && !draftBatch && (
-                    <button
-                      onClick={onRerollDraft}
-                      className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-[11px] font-sans font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      <Dices className="w-3 h-3" />
-                      Counter-Draft ({freeRerolls})
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div
-                  className="flex items-center gap-1 p-0.5 rounded-lg bg-[#060f18] border border-slate-800"
-                  title="Switch Core Body-Plan freely in Sandbox / FFA"
-                >
-                  {ALL_CORE_BODY_PLAN_IDS.map((pid) => {
-                    const active = pid === corePlanId;
-                    return (
-                      <button
-                        key={pid}
-                        onClick={() => onSelectCorePlan(pid)}
-                        className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                          active
-                            ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/50"
-                            : "text-slate-400 hover:text-slate-100 border border-transparent"
-                        }`}
-                      >
-                        {CORE_BODY_PLANS[pid].name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* Compact Physics Telemetry */}
-              <div className="hidden xl:flex items-center gap-2.5 text-[11px] font-mono tabular-nums text-slate-400">
-                <span>
-                  HP <strong className="text-slate-200">{coreSpec.maxHp}</strong>
-                </span>
-                <span>
-                  Mass <strong className="text-slate-200">{physicsStats.mass.toFixed(1)}</strong>
-                </span>
-                <span>
-                  Turn <strong className="text-cyan-300">{physicsStats.turnAccelDeg}°/s²</strong>
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                onClick={() => setMirrorX((m) => !m)}
-                title="Mirror newly placed organs & rotations across the forward centerline"
-                className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                  mirrorX
-                    ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
-                    : "bg-slate-900 border-slate-700 text-slate-400 hover:text-slate-200"
-                }`}
-              >
-                <FlipHorizontal2 className="w-3.5 h-3.5" />
-                Mirror X: {mirrorX ? "ON" : "OFF"}
-              </button>
-            </div>
+          {/* Top-Left Quiet Physics Readout */}
+          <div className="absolute top-3.5 left-4 z-10 flex items-center gap-3 text-[11px] font-mono tabular-nums text-slate-400 pointer-events-none">
+            <span>
+              HP <strong className="text-slate-200">{coreSpec.maxHp}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Mass <strong className="text-slate-200">{physicsStats.mass.toFixed(1)}</strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              Whip <strong className="text-cyan-300">{physicsStats.turnAccelDeg}°/s²</strong>
+            </span>
           </div>
 
-          {/* Interactive Freeform Blueprint Canvas */}
-          <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden">
+          {/* Floating Resume Draft Prompt (When user clicked "Inspect Creature First") */}
+          {mode === "GAUNTLET" && draftBatch && peekingBuild && (
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20">
+              <button
+                onClick={() => setPeekingBuild(false)}
+                className="px-4 py-1.5 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-xs flex items-center gap-1.5 shadow-[0_6px_24px_rgba(34,211,238,0.35)] cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Resume Evolution Draft
+              </button>
+            </div>
+          )}
+
+          {/* Floating Dismissible Nemesis Threat Hint */}
+          {mode === "GAUNTLET" && nemesisHint && !showDraftModal && !showCorePicker && (
+            <div className="absolute top-12 left-1/2 -translate-x-1/2 z-20 max-w-md px-3.5 py-2 rounded-xl bg-[#1c0c14]/92 border border-rose-500/45 flex items-center gap-2.5 text-xs shadow-lg">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="text-rose-100">
+                Top threat:{" "}
+                <strong style={{ color: ORGAN_SPECS[nemesisHint.organId].accentColor }}>
+                  {ORGAN_SPECS[nemesisHint.organId].name}
+                </strong>{" "}
+                ({nemesisHint.damage} dmg)
+              </span>
+              <button
+                onClick={onDismissNemesisHint}
+                aria-label="Dismiss hint"
+                className="p-0.5 rounded hover:bg-rose-900/60 text-rose-300 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Spin-Jet Detection Indicator */}
+          {physicsStats.hasSpinJet && (
+            <div className="absolute top-3.5 right-4 z-10 text-[11px] font-mono font-semibold text-amber-300 flex items-center gap-1.5 pointer-events-none">
+              <Zap className="w-3.5 h-3.5" />
+              Spin-Jet Active
+            </div>
+          )}
+
+          {/* Interactive Freeform Blueprint SVG */}
+          <div className="relative flex-1 min-h-0 flex items-center justify-center overflow-hidden pb-16">
             <svg
               ref={svgRef}
               viewBox="-185 -148 370 296"
@@ -1942,11 +1910,10 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 </radialGradient>
                 <radialGradient id="labBgGlow" cx="50%" cy="50%" r="55%">
                   <stop offset="0%" stopColor="#0d2536" stopOpacity="0.55" />
-                  <stop offset="100%" stopColor="#060f18" stopOpacity="0" />
+                  <stop offset="100%" stopColor="#050d15" stopOpacity="0" />
                 </radialGradient>
               </defs>
 
-              {/* Soft ambient radial depth glow */}
               <circle cx={0} cy={0} r={145} fill="url(#labBgGlow)" />
 
               {/* Concentric branch depth guides */}
@@ -1985,7 +1952,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 x2={168}
                 y2={0}
                 stroke={mirrorX ? "#22d3ee" : "#1e293b"}
-                strokeOpacity={mirrorX ? 0.32 : 0.45}
+                strokeOpacity={mirrorX ? 0.3 : 0.45}
                 strokeWidth={mirrorX ? 1.1 : 0.8}
                 strokeDasharray={mirrorX ? "5 4" : "2 6"}
               />
@@ -2099,7 +2066,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 );
               })}
 
-              {/* Core Organism Body (Scaled dynamically to Dart / Drifter / Leviathan silhouette) */}
+              {/* Core Organism Body */}
               <g pointerEvents="none">
                 {corePlanId === "DART" && (
                   <>
@@ -2138,7 +2105,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   strokeOpacity={0.45}
                   strokeWidth={1.2}
                 />
-                {/* Cytoplasm vacuoles + wet meniscus highlight */}
                 <circle
                   cx={-coreSpec.radius * 0.34}
                   cy={-coreSpec.radius * 0.32}
@@ -2201,7 +2167,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   fill="#cffafe"
                   fillOpacity={0.32}
                 />
-                {/* Expressive Twin Eyes */}
                 {[-1, 1].map((sign) => (
                   <g key={`eye-${sign}`}>
                     <circle
@@ -2232,7 +2197,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 ))}
               </g>
 
-              {/* Mounted OrganNodes (Draggable & Selectable) */}
+              {/* Mounted OrganNodes */}
               {blueprint.organs.map((node) => {
                 if (hiddenDragIds.has(node.nodeId)) return null;
                 const spec = ORGAN_SPECS[node.organId];
@@ -2240,7 +2205,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 const isSpinJet = isSpinJetNode(node);
                 const angleDeg = node.mountAngleRad * RAD_TO_DEG;
 
-                // Force direction preview arrow for Jets / Spitters
                 const showThrustArrow = node.organId === "JET_FLAGELLA";
                 const thrustAngle = node.mountAngleRad + Math.PI;
                 const arrowLen = 22;
@@ -2265,7 +2229,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     }}
                     className="cursor-grab active:cursor-grabbing"
                   >
-                    {/* Selection halo */}
                     {isSelected && (
                       <circle
                         cx={0}
@@ -2277,8 +2240,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                         strokeDasharray="4 3"
                       />
                     )}
-
-                    {/* Subtle hit & depth badge ring */}
                     <circle
                       cx={0}
                       cy={0}
@@ -2289,13 +2250,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                       strokeOpacity={isSelected ? 0.95 : 0.45}
                       strokeWidth={isSelected ? 1.6 : 1}
                     />
-
-                    {/* Oriented organ glyph */}
                     <g transform={`rotate(${angleDeg})`}>
                       {renderOrganGlyphSvg(node.organId, spec.radius, spec.accentColor)}
                     </g>
-
-                    {/* Thrust force vector indicator for Jet Flagella */}
                     {showThrustArrow && (
                       <g pointerEvents="none" opacity={0.85}>
                         <line
@@ -2315,8 +2272,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                         />
                       </g>
                     )}
-
-                    {/* Depth indicator dot for depth 2 / 3 branches */}
                     {node.depth > 1 && (
                       <text
                         x={0}
@@ -2334,10 +2289,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 );
               })}
 
-              {/* Drag-and-Drop Ghost Silhouette, Validity Ring, Mirrored Twin & Live Synergy Previews */}
+              {/* Drag-and-Drop Ghost Silhouette & Live Synergy Previews */}
               {dragPreview && (
                 <g pointerEvents="none">
-                  {/* Parent stalk preview */}
                   {(() => {
                     const p =
                       dragPreview.node.parentId === "CORE"
@@ -2358,7 +2312,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     );
                   })()}
 
-                  {/* Gold Dashed Proximity & 1-Hop Spine Conduit Synergy Preview Arcs */}
                   {dragPreview.valid &&
                     previewSynergies.map((item, idx) => {
                       const viaSpine = item.viaSpineNodeId
@@ -2389,7 +2342,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                       );
                     })}
 
-                  {/* Shifted Descendant Ghosts (when dragging a parent branch) */}
                   {dragPreview.shiftedDescendants.map((child) => {
                     const cSpec = ORGAN_SPECS[child.organId];
                     return (
@@ -2418,7 +2370,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     );
                   })}
 
-                  {/* Mirrored Twin Ghost Preview */}
                   {dragPreview.mirrorNode && (
                     <g
                       transform={`translate(${dragPreview.mirrorNode.localX}, ${dragPreview.mirrorNode.localY})`}
@@ -2447,7 +2398,6 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     </g>
                   )}
 
-                  {/* Primary Snapped Ghost Node */}
                   <g
                     transform={`translate(${dragPreview.node.localX}, ${dragPreview.node.localY})`}
                   >
@@ -2480,23 +2430,20 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
               )}
             </svg>
 
-            {/* Floating Live Drag Feedback Pill (Synergy Preview or Invalid Reason) */}
+            {/* Floating Live Drag Feedback */}
             {dragPreview && (
-              <div className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-none">
+              <div className="absolute top-11 left-1/2 -translate-x-1/2 pointer-events-none z-20">
                 {!dragPreview.valid ? (
-                  <div className="px-3 py-1 rounded-lg bg-rose-950/90 border border-rose-500/60 text-xs font-medium text-rose-200 whitespace-nowrap">
+                  <div className="px-3 py-1 rounded-lg bg-rose-950/92 border border-rose-500/60 text-xs font-medium text-rose-200 whitespace-nowrap">
                     {dragPreview.reason ?? "Cannot place here"}
                   </div>
                 ) : previewSynergies.length > 0 ? (
-                  <div className="px-3 py-1 rounded-lg bg-amber-950/90 border border-amber-400/70 text-xs font-semibold text-amber-200 whitespace-nowrap flex items-center gap-1.5">
+                  <div className="px-3 py-1 rounded-lg bg-amber-950/92 border border-amber-400/70 text-xs font-semibold text-amber-200 whitespace-nowrap flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                    Synergy:{" "}
-                    {previewSynergies
-                      .map((p) => p.synergy.name)
-                      .join(" + ")}
+                    Synergy: {previewSynergies.map((p) => p.synergy.name).join(" + ")}
                   </div>
                 ) : (
-                  <div className="px-3 py-1 rounded-lg bg-emerald-950/85 border border-emerald-400/50 text-xs font-medium text-emerald-200 whitespace-nowrap">
+                  <div className="px-3 py-1 rounded-lg bg-emerald-950/90 border border-emerald-400/50 text-xs font-medium text-emerald-200 whitespace-nowrap">
                     Depth {dragPreview.node.depth} · Release to attach
                     {dragPreview.mirrorNode ? " (+ Mirror Twin)" : ""}
                   </div>
@@ -2504,18 +2451,10 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
               </div>
             )}
 
-            {/* Spin-Jet Detection Badge */}
-            {physicsStats.hasSpinJet && (
-              <div className="absolute top-3 right-3 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-[11px] font-medium text-amber-200 flex items-center gap-1.5">
-                <Zap className="w-3.5 h-3.5 text-amber-300" />
-                Spin-Jet Mode Active
-              </div>
-            )}
-
-            {/* Quick Sandbox Presets (Bottom-Left of Blueprint) */}
+            {/* Quick Sandbox Presets (Compact bottom-left strip above inspector) */}
             {mode !== "GAUNTLET" && (
-              <div className="absolute bottom-3 left-3 flex items-center gap-1.5 bg-[#08131d]/90 border border-slate-800/90 rounded-lg p-1">
-                <span className="text-[10px] text-slate-400 px-1.5 font-medium">
+              <div className="absolute bottom-[74px] left-4 flex items-center gap-1 bg-[#07121c]/88 border border-slate-800/90 rounded-lg p-1">
+                <span className="text-[10px] text-slate-500 px-1.5 font-medium">
                   Presets
                 </span>
                 {LAB_PRESETS.map((preset) => (
@@ -2533,122 +2472,114 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 ))}
               </div>
             )}
-          </div>
 
-          {/* Bottom Selected Organ Inspector & Rotation Controls */}
-          <div className="shrink-0 px-4 py-2.5 border-t border-slate-800/80 bg-[#08131d] flex items-center justify-between gap-4">
-            {selectedNode ? (
-              <>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{
-                        backgroundColor:
-                          ORGAN_SPECS[selectedNode.organId].accentColor,
-                      }}
+            {/* Floating Contextual Selected Organ Dock */}
+            <div className="absolute bottom-3 left-4 right-4 z-10">
+              {selectedNode ? (
+                <div className="rounded-xl bg-[#07131e]/92 backdrop-blur-sm border border-slate-700/80 px-3.5 py-2.5 flex items-center justify-between gap-4 shadow-xl">
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <OrganIcon
+                      organId={selectedNode.organId}
+                      size={28}
+                      className="shrink-0"
                     />
-                    <span className="text-xs font-display font-bold text-slate-100 truncate">
-                      {ORGAN_SPECS[selectedNode.organId].name}
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {ORGAN_SPECS[selectedNode.organId].sizeClass} · Depth{" "}
-                      {selectedNode.depth}/{ORGAN_SPECS[selectedNode.organId].maxDepth} ·{" "}
-                      {ORGAN_SPECS[selectedNode.organId].biomassCost} Bio ·{" "}
-                      {ORGAN_SPECS[selectedNode.organId].limbMaxHp} HP
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline gap-2">
+                        <span className="text-xs font-display font-bold text-slate-100 truncate">
+                          {ORGAN_SPECS[selectedNode.organId].name}
+                        </span>
+                        <span className="text-[10px] font-mono tabular-nums text-slate-400 whitespace-nowrap">
+                          {sizeClassShort(ORGAN_SPECS[selectedNode.organId].sizeClass)} · D
+                          {selectedNode.depth}/{ORGAN_SPECS[selectedNode.organId].maxDepth}{" "}
+                          · {ORGAN_SPECS[selectedNode.organId].biomassCost} Bio ·{" "}
+                          {ORGAN_SPECS[selectedNode.organId].limbMaxHp} HP
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-amber-300/85 truncate mt-0.5">
+                        {selectedNode.organId === "CALCIFIED_SPINE"
+                          ? "1-Hop Neural Conduit: Bridges synergies between any two compatible organs mounted on it."
+                          : `Synergizes with: ${getPossibleSynergiesForOrgan(
+                              selectedNode.organId
+                            )
+                              .map(
+                                (s) =>
+                                  `${ORGAN_SPECS[s.partnerOrganId].shortLabel} (${s.synergy.name})`
+                              )
+                              .join(" · ")}`}
+                      </div>
+                    </div>
                   </div>
-                  <p className="text-[11px] text-slate-400 truncate mt-0.5">
-                    {ORGAN_SPECS[selectedNode.organId].description}
-                  </p>
-                  <div className="text-[10px] text-amber-300/85 truncate mt-0.5">
-                    {selectedNode.organId === "CALCIFIED_SPINE"
-                      ? "1-Hop Neural Conduit: Bridges synergies between any two compatible organs attached directly to this Spine."
-                      : `Synergizes with: ${getPossibleSynergiesForOrgan(selectedNode.organId)
-                          .map(
-                            (s) =>
-                              `${ORGAN_SPECS[s.partnerOrganId].shortLabel} (${s.synergy.name})`
-                          )
-                          .join(" · ")}`}
-                  </div>
-                </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    onClick={() => rotateSelectedOrgan(-ROTATE_STEP_RAD)}
-                    title="Rotate -15° (Shift+R or Scroll Up)"
-                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    -15°
-                  </button>
-                  <button
-                    onClick={() => rotateSelectedOrgan(ROTATE_STEP_RAD)}
-                    title="Rotate +15° (R or Scroll Down)"
-                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" />
-                    +15°
-                  </button>
-                  <button
-                    onClick={() => rotateSelectedOrgan("OUTWARD")}
-                    title="Point Outward"
-                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  >
-                    <Compass className="w-3.5 h-3.5" />
-                    Out
-                  </button>
-                  <button
-                    onClick={() => rotateSelectedOrgan("FLIP")}
-                    title="Flip 180°"
-                    className="px-2 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 cursor-pointer whitespace-nowrap"
-                  >
-                    180°
-                  </button>
-                  <button
-                    onClick={removeSelectedOrgan}
-                    disabled={blueprint.organs.length <= 1}
-                    title="Detach limb (and child organs) — Delete/Backspace"
-                    className="p-1.5 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-35 border border-rose-500/40 text-rose-300 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => rotateSelectedOrgan(-ROTATE_STEP_RAD)}
+                      title="Rotate -15° (Shift+R or Scroll Up)"
+                      className="h-8 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      -15°
+                    </button>
+                    <button
+                      onClick={() => rotateSelectedOrgan(ROTATE_STEP_RAD)}
+                      title="Rotate +15° (R or Scroll Down)"
+                      className="h-8 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      +15°
+                    </button>
+                    <button
+                      onClick={() => rotateSelectedOrgan("OUTWARD")}
+                      title="Point Outward"
+                      className="h-8 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Compass className="w-3.5 h-3.5" />
+                      Out
+                    </button>
+                    <button
+                      onClick={() => rotateSelectedOrgan("FLIP")}
+                      title="Flip 180°"
+                      className="h-8 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs text-slate-300 cursor-pointer whitespace-nowrap"
+                    >
+                      180°
+                    </button>
+                    <button
+                      onClick={removeSelectedOrgan}
+                      disabled={blueprint.organs.length <= 1}
+                      title="Detach limb (Delete / Backspace)"
+                      className="h-8 w-8 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 disabled:opacity-35 border border-rose-500/40 text-rose-300 flex items-center justify-center cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </>
-            ) : (
-              <div className="text-xs text-slate-400">
-                Click any mounted organ to inspect, rotate (Scroll / R), or detach.
-              </div>
-            )}
+              ) : (
+                <div className="text-center text-xs text-slate-500 py-2">
+                  Click any mounted organ to rotate (Scroll / R) or detach · Drag organs to branch up to Depth 3
+                </div>
+              )}
+            </div>
           </div>
         </main>
 
-        {/* RIGHT COLUMN: Live Mouse-Aim Test-Drive Tank + Upcoming Rival Card */}
-        <aside className="min-h-0 border-l border-slate-800/80 bg-[#08121c] flex flex-col overflow-hidden">
-          {/* Embedded Test-Drive Tank */}
-          <div className="p-3 border-b border-slate-800/80 flex items-center justify-between">
-            <div>
-              <h2 className="text-xs font-display font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+        {/* RIGHT DOCK: Test-Drive Tank, Next Rival Dossier & Single Primary Hunt CTA */}
+        <aside className="min-h-0 border-l border-slate-800/80 bg-[#07121c] flex flex-col overflow-hidden p-3 gap-3">
+          {/* Live Test-Drive Tank */}
+          <div className="flex flex-col gap-2 shrink-0">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-display font-bold text-slate-200">
                 <Crosshair className="w-3.5 h-3.5 text-cyan-400" />
-                Live Test-Drive Tank
-              </h2>
-              <p className="text-[11px] text-slate-400">
-                {controlScheme === "MOUSE_AIM"
-                  ? "WASD swim · Mouse whip · LMB fire · RMB boost"
-                  : "WASD swim · Q/E turn · Space boost · J fire"}
-              </p>
+                Live Test Tank
+              </div>
+              <button
+                onClick={() => setTestDriveResetNonce((n) => n + 1)}
+                title="Reset Test Tank"
+                className="w-7 h-7 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white flex items-center justify-center cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <button
-              onClick={() => setTestDriveResetNonce((n) => n + 1)}
-              title="Reset Test-Drive Tank"
-              className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-            </button>
-          </div>
 
-          <div className="p-3 flex flex-col gap-2">
-            <div className="relative aspect-square w-full rounded-xl overflow-hidden border border-slate-800 bg-[#060e16]">
+            <div className="relative aspect-square w-full rounded-xl overflow-hidden border border-slate-800 bg-[#040b12]">
               <canvas
                 ref={testCanvasRef}
                 onPointerMove={handleTestDrivePointerMove}
@@ -2662,49 +2593,44 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   controlScheme === "MOUSE_AIM" ? "cursor-crosshair" : "cursor-default"
                 }`}
               />
-              {/* Compact live key indicator inside Test-Drive */}
-              <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between pointer-events-none text-[10px] font-mono">
+              <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between pointer-events-none text-[10px] font-mono opacity-80">
                 <span
-                  className={`px-1.5 py-0.5 rounded border ${
+                  className={
                     activeKeys.up || activeKeys.down || activeKeys.left || activeKeys.right
-                      ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
-                      : "bg-[#08121c]/80 border-slate-700/80 text-slate-400"
-                  }`}
+                      ? "text-cyan-300 font-semibold"
+                      : "text-slate-400"
+                  }
                 >
                   WASD
                 </span>
                 <span
-                  className={`px-1.5 py-0.5 rounded border ${
-                    activeKeys.fire
-                      ? "bg-lime-500/25 border-lime-400 text-lime-200"
-                      : "bg-[#08121c]/80 border-slate-700/80 text-slate-400"
-                  }`}
+                  className={
+                    activeKeys.fire ? "text-lime-300 font-semibold" : "text-slate-400"
+                  }
                 >
-                  {controlScheme === "MOUSE_AIM" ? "LMB / J" : "J / Shift"}
+                  {controlScheme === "MOUSE_AIM" ? "LMB Fire" : "J Fire"}
                 </span>
                 <span
-                  className={`px-1.5 py-0.5 rounded border ${
-                    activeKeys.boost
-                      ? "bg-amber-500/25 border-amber-400 text-amber-200"
-                      : "bg-[#08121c]/80 border-slate-700/80 text-slate-400"
-                  }`}
+                  className={
+                    activeKeys.boost ? "text-amber-300 font-semibold" : "text-slate-400"
+                  }
                 >
-                  {controlScheme === "MOUSE_AIM" ? "RMB / Space" : "Space"}
+                  {controlScheme === "MOUSE_AIM" ? "RMB Boost" : "Space Boost"}
                 </span>
               </div>
             </div>
           </div>
 
-          {/* Upcoming Rival Preview Card */}
-          <div className="flex-1 min-h-0 px-3 pb-3 flex flex-col justify-between gap-3 overflow-y-auto">
-            <div className="rounded-xl bg-slate-900/75 border border-slate-800 p-3 flex flex-col gap-2.5">
+          {/* Upcoming Rival Dossier */}
+          <div className="flex-1 min-h-0 flex flex-col justify-between gap-3 overflow-y-auto">
+            <div className="rounded-xl bg-[#0a1826]/85 border border-slate-800 p-3 flex flex-col gap-2.5">
               <div className="flex items-center justify-between gap-2">
-                <div className="text-[11px] font-display font-bold uppercase tracking-wider text-slate-400">
+                <div className="text-[11px] font-mono text-slate-400">
                   {mode === "GAUNTLET"
-                    ? `Round ${roundIndex + 1} / 5 Rival`
+                    ? `Round ${roundIndex + 1} Rival`
                     : mode === "CHAOS_PIT"
-                    ? "Lead FFA Rival (+2 more)"
-                    : "Sparring Opponent"}
+                    ? "Lead Rival (+2 FFA)"
+                    : "Sparring Rival"}
                 </div>
                 {mode !== "GAUNTLET" && (
                   <div className="flex items-center gap-1">
@@ -2715,7 +2641,8 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                             BOT_ARCHETYPES.length
                         )
                       }
-                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      aria-label="Previous Rival"
+                      className="w-6 h-6 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
@@ -2725,7 +2652,8 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                           (opponentIndex + 1) % BOT_ARCHETYPES.length
                         )
                       }
-                      className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      aria-label="Next Rival"
+                      className="w-6 h-6 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
@@ -2736,7 +2664,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
               <div className="flex items-center gap-3">
                 <canvas
                   ref={rivalCanvasRef}
-                  className="w-[104px] h-[104px] rounded-lg bg-[#060e16] border border-slate-800 shrink-0"
+                  className="w-[92px] h-[92px] rounded-lg bg-[#050d15] border border-slate-800 shrink-0"
                 />
                 <div className="min-w-0 flex-1">
                   <div
@@ -2751,16 +2679,16 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   <p className="text-[11px] text-slate-400 mt-1 leading-snug">
                     {activeRival.tagline}
                   </p>
-                  <div className="mt-1.5 flex items-center gap-2 text-[10px] font-mono tabular-nums text-slate-400">
+                  <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-400">
                     <span className="text-cyan-300/90">
                       {CORE_BODY_PLANS[activeRival.blueprint.coreBodyPlan ?? "DRIFTER"].name}
                     </span>
-                    <span>·</span>
+                    <span aria-hidden="true">·</span>
                     <span className="flex items-center gap-1">
                       <Shield className="w-3 h-3 text-slate-500" />
-                      {activeRival.blueprint.organs.length} Limbs
+                      {activeRival.blueprint.organs.length}
                     </span>
-                    <span>·</span>
+                    <span aria-hidden="true">·</span>
                     <span>
                       {computeTotalBiomass(activeRival.blueprint.organs)} Bio
                     </span>
@@ -2769,20 +2697,38 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
               </div>
             </div>
 
+            {/* Single Dominant Primary CTA */}
             <button
               onClick={onEnterArena}
-              className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-bold text-sm tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer shrink-0"
+              className="w-full h-12 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.985] text-slate-950 font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(34,211,238,0.24)] transition-all cursor-pointer shrink-0"
             >
               <Play className="w-4 h-4 fill-current" />
               {mode === "GAUNTLET"
-                ? `Launch Round ${roundIndex + 1} Hunt`
+                ? `Start Round ${roundIndex + 1} Hunt`
                 : mode === "CHAOS_PIT"
-                ? "Enter Open-Water FFA"
-                : "Enter Open-Water Duel"}
+                ? "Enter Chaos Pit"
+                : "Enter Arena"}
             </button>
           </div>
         </aside>
       </div>
+
+      {/* Centered Roguelite Overlays (Core Hull Selection & Evolution Draft) */}
+      {showCorePicker && <CorePlanOverlay onSelectCorePlan={onSelectCorePlan} />}
+
+      {showDraftModal && draftBatch && (
+        <DraftOverlay
+          draftBatch={draftBatch}
+          roundIndex={roundIndex}
+          biomassBudget={biomassBudget}
+          bonusBiomass={bonusBiomass}
+          freeRerolls={freeRerolls}
+          mountedOrgans={blueprint.organs}
+          onClaimDraft={onClaimDraft}
+          onRerollDraft={onRerollDraft}
+          onPeekBuild={() => setPeekingBuild(true)}
+        />
+      )}
     </div>
   );
 };
