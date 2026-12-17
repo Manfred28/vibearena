@@ -16,6 +16,8 @@ import {
   sanitizeBlueprintForBudget,
   slugifyRoomName,
   unpackControlInput,
+  type DraftPlayerStanding,
+  type DraftSeriesState,
   type LobbyBotSlot,
   type LobbyMember,
   type MatchSpawnEntry,
@@ -46,7 +48,14 @@ import { LobbyOverlay } from "./ui/LobbyOverlay.tsx";
 import { SettingsPopover } from "./ui/SettingsPopover.tsx";
 import { TitleScreen } from "./ui/TitleScreen.tsx";
 
-type ScreenState = "TITLE" | "LAB" | "ARENA" | "MP_LOBBY" | "MP_LAB" | "MP_ARENA";
+type ScreenState =
+  | "TITLE"
+  | "LAB"
+  | "ARENA"
+  | "MP_LOBBY"
+  | "MP_LAB"
+  | "MP_DRAFT"
+  | "MP_ARENA";
 
 export interface NemesisHint {
   organId: OrganId;
@@ -64,6 +73,7 @@ const DEFAULT_ROOM_CONFIG: RoomConfig = {
   mode: "DUEL",
   maxSlots: 2,
   biomassBudget: 18,
+  totalRounds: 5,
   enableArenaToys: true,
   enableBlooms: true,
 };
@@ -234,6 +244,15 @@ function buildPeerToCreatureMap(spawns: readonly MatchSpawnEntry[]): Record<stri
   return map;
 }
 
+function hashPeerSeed(text: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h % 100000;
+}
+
 export function App() {
   const [screen, setScreen] = useState<ScreenState>("TITLE");
   const [mode, setMode] = useState<GameMode>("GAUNTLET");
@@ -290,6 +309,20 @@ export function App() {
   const [mpDiagnostics, setMpDiagnostics] =
     useState<NetworkDiagnosticsSummary>(EMPTY_DIAGNOSTICS);
 
+  // Multiplayer Draft Gauntlet local & series state
+  const [mpDraftSeries, setMpDraftSeries] = useState<DraftSeriesState | null>(null);
+  const [mpDraftCoreChosen, setMpDraftCoreChosen] = useState<boolean>(false);
+  const [mpDraftBench, setMpDraftBench] = useState<OrganId[]>([]);
+  const [mpDraftBonusBiomass, setMpDraftBonusBiomass] = useState<number>(0);
+  const [mpDraftFreeRerolls, setMpDraftFreeRerolls] = useState<number>(0);
+  const [mpDraftNemesisHint, setMpDraftNemesisHint] = useState<NemesisHint | null>(null);
+  const [mpDraftQueue, setMpDraftQueue] = useState<DraftBatch[]>([]);
+  const [mpDraftRerollNonce, setMpDraftRerollNonce] = useState<number>(1);
+  const [mpDraftLockedIn, setMpDraftLockedIn] = useState<boolean>(false);
+  const [mpDraftCountdownSec, setMpDraftCountdownSec] = useState<number | null>(null);
+  const mpDraftInitKeyRef = useRef<string>("");
+  const mpLastNemesisRef = useRef<NemesisHint | null>(null);
+
   // High-frequency refs (avoid React re-renders at 30-60 Hz)
   const netManagerRef = useRef<P2PNetworkManager | null>(null);
   const remoteInputsRef = useRef<Record<number, ControlInput>>({});
@@ -316,7 +349,8 @@ export function App() {
     bots: LobbyBotSlot[];
     localBlueprint: CreatureBlueprint;
     localReady: boolean;
-    phase: "LOBBY" | "MATCH";
+    phase: "LOBBY" | "DRAFT" | "MATCH";
+    draftSeries: DraftSeriesState | null;
     activeMatch: ActiveMpMatch | null;
     nextBotSeq: number;
     nextMatchSeq: number;
@@ -335,6 +369,7 @@ export function App() {
     localBlueprint: cloneBlueprint(PLAYER_STARTER_BLUEPRINT),
     localReady: false,
     phase: "LOBBY",
+    draftSeries: null,
     activeMatch: null,
     nextBotSeq: 1,
     nextMatchSeq: 1,
@@ -362,14 +397,26 @@ export function App() {
       netManagerRef.current = null;
       remoteInputsRef.current = {};
       incomingSnapshotHandlerRef.current = null;
+      mpDraftInitKeyRef.current = "";
+      mpLastNemesisRef.current = null;
 
       mpStateRef.current.hostConnected = false;
       mpStateRef.current.phase = "LOBBY";
+      mpStateRef.current.draftSeries = null;
       mpStateRef.current.activeMatch = null;
       mpStateRef.current.members = [];
       mpStateRef.current.bots = [];
 
       setMpHostConnected(false);
+      setMpDraftSeries(null);
+      setMpDraftQueue([]);
+      setMpDraftBench([]);
+      setMpDraftBonusBiomass(0);
+      setMpDraftFreeRerolls(0);
+      setMpDraftNemesisHint(null);
+      setMpDraftCoreChosen(false);
+      setMpDraftLockedIn(false);
+      setMpDraftCountdownSec(null);
       setMpActiveMatch(null);
       setMpMembers([]);
       setMpBots([]);
@@ -402,6 +449,7 @@ export function App() {
       members: st.members,
       bots: st.bots,
       phase: st.phase,
+      draftSeries: st.draftSeries ?? undefined,
       activeMatch: st.activeMatch
         ? {
             matchId: st.activeMatch.matchId,
@@ -410,6 +458,81 @@ export function App() {
           }
         : undefined,
     });
+  }, []);
+
+  const enterLocalDraftRound = useCallback((series: DraftSeriesState) => {
+    const cur = mpStateRef.current;
+    cur.phase = "DRAFT";
+    cur.draftSeries = series;
+    cur.activeMatch = null;
+    setMpDraftSeries(series);
+    setMpActiveMatch(null);
+
+    const roundKey = `${series.seriesId}:${series.roundIndex}`;
+    if (mpDraftInitKeyRef.current === roundKey) {
+      setScreen("MP_DRAFT");
+      return;
+    }
+    mpDraftInitKeyRef.current = roundKey;
+
+    const selfMember = cur.members.find((m) => m.peerId === cur.localPeerId);
+    const assignedColor = selfMember?.color ?? cur.localBlueprint.color ?? PLAYER_COLORS[0];
+    const peerSeed =
+      series.seriesSeed +
+      series.roundIndex * 131 +
+      hashPeerSeed(cur.localPeerId || cur.localName);
+
+    setMpDraftLockedIn(false);
+    setMpDraftCountdownSec(null);
+
+    if (series.roundIndex === 0) {
+      const starter: CreatureBlueprint = {
+        ...cloneBlueprint(PLAYER_STARTER_BLUEPRINT),
+        id: `mp-${cur.localPeerId}`,
+        name: `${cur.localName}'s Hunter`,
+        color: assignedColor,
+      };
+      cur.localBlueprint = starter;
+      setMpLocalBlueprint(starter);
+      setMpDraftBlueprint(cloneBlueprint(starter));
+      setMpDraftCoreChosen(false);
+      setMpDraftBench([]);
+      setMpDraftBonusBiomass(0);
+      setMpDraftFreeRerolls(0);
+      setMpDraftNemesisHint(null);
+      setMpDraftRerollNonce(1);
+      mpLastNemesisRef.current = null;
+      setMpDraftQueue([generateMixedDraftBatch(peerSeed, [], "Starter Evolution")]);
+    } else {
+      const evolved = cloneBlueprint(cur.localBlueprint);
+      setMpDraftBlueprint(evolved);
+      setMpDraftCoreChosen(true);
+      const wonPrev = series.lastRoundWinnerSlotId === cur.localPeerId;
+      if (!wonPrev) {
+        setMpDraftFreeRerolls((r) => r + 1);
+        setMpDraftNemesisHint(mpLastNemesisRef.current);
+      } else {
+        setMpDraftNemesisHint(null);
+      }
+      mpLastNemesisRef.current = null;
+
+      const equippedMuts = evolved.mutations ?? [];
+      if (series.roundIndex === 1 || series.roundIndex === 3) {
+        setMpDraftQueue(
+          generateMilestoneDualBatches(peerSeed, equippedMuts, series.roundIndex + 1)
+        );
+      } else {
+        setMpDraftQueue([
+          generateMixedDraftBatch(
+            peerSeed,
+            equippedMuts,
+            `Round ${series.roundIndex + 1} Evolution`
+          ),
+        ]);
+      }
+    }
+
+    setScreen("MP_DRAFT");
   }, []);
 
   const pickNextPlayerColor = useCallback((existing: readonly LobbyMember[]): string => {
@@ -491,9 +614,12 @@ export function App() {
       st.localBlueprint = starterBp;
       st.localReady = params.isHost;
       st.phase = "LOBBY";
+      st.draftSeries = null;
       st.activeMatch = null;
       st.nextBotSeq = 1;
       st.nextMatchSeq = 1;
+      mpDraftInitKeyRef.current = "";
+      mpLastNemesisRef.current = null;
 
       setMpRoomSlug(slug);
       setMpPassword(pwd);
@@ -507,6 +633,9 @@ export function App() {
       setMpLocalBlueprint(starterBp);
       setMpDraftBlueprint(cloneBlueprint(starterBp));
       setMpLocalReady(params.isHost);
+      setMpDraftSeries(null);
+      setMpDraftLockedIn(false);
+      setMpDraftCountdownSec(null);
       setMpActiveMatch(null);
 
       const handleNetMessage = (msg: NetMessage, fromPeerId: string) => {
@@ -534,17 +663,20 @@ export function App() {
               const existingIdx = cur.members.findIndex((m) => m.peerId === fromPeerId);
               if (existingIdx >= 0) {
                 const prev = cur.members[existingIdx];
-                const sanitized = sanitizeBlueprintForBudget(
-                  { ...msg.blueprint, color: prev.color },
-                  cur.roomConfig.biomassBudget,
-                  prev.color
-                );
+                const sanitized =
+                  cur.phase === "LOBBY"
+                    ? sanitizeBlueprintForBudget(
+                        { ...msg.blueprint, color: prev.color },
+                        cur.roomConfig.biomassBudget,
+                        prev.color
+                      )
+                    : prev.blueprint;
                 const nextMembers = cur.members.slice();
                 nextMembers[existingIdx] = {
                   ...prev,
                   name: msg.name.trim().slice(0, 20) || prev.name,
                   blueprint: sanitized,
-                  ready: msg.ready,
+                  ready: cur.phase === "LOBBY" ? msg.ready : prev.ready,
                   connected: true,
                 };
                 cur.members = nextMembers;
@@ -553,12 +685,15 @@ export function App() {
                 return;
               }
 
-              if (cur.phase === "MATCH") {
+              if (cur.phase !== "LOBBY") {
                 netManagerRef.current?.sendControl(
                   {
                     type: "kick",
                     targetPeerId: fromPeerId,
-                    reason: "A match is already in progress in this room.",
+                    reason:
+                      cur.phase === "DRAFT"
+                        ? "A Draft Gauntlet series is already in progress in this room."
+                        : "A match is already in progress in this room.",
                   },
                   fromPeerId
                 );
@@ -629,6 +764,54 @@ export function App() {
               break;
             }
 
+            case "draftLockIn": {
+              if (cur.phase !== "DRAFT" || !cur.draftSeries) return;
+              const idx = cur.members.findIndex((m) => m.peerId === fromPeerId);
+              if (idx < 0) return;
+              const prev = cur.members[idx];
+              const clampedBonus = Math.max(
+                0,
+                Math.min(SIM_CONFIG.gauntletMaxBonusBiomass, Math.floor(msg.bonusBiomass || 0))
+              );
+              const corePlan = msg.blueprint.coreBodyPlan ?? "DRIFTER";
+              const allowedBudget = getGauntletBiomassBudget(
+                cur.draftSeries.roundIndex,
+                corePlan,
+                clampedBonus
+              );
+              const sanitized = sanitizeBlueprintForBudget(
+                {
+                  ...msg.blueprint,
+                  id: `mp-${prev.peerId}`,
+                  color: prev.color,
+                },
+                allowedBudget,
+                prev.color
+              );
+              const nextMembers = cur.members.slice();
+              nextMembers[idx] = { ...prev, blueprint: sanitized };
+              cur.members = nextMembers;
+              setMpMembers(nextMembers);
+
+              const nextSeries: DraftSeriesState = {
+                ...cur.draftSeries,
+                standings: cur.draftSeries.standings.map((s) =>
+                  s.slotId === fromPeerId
+                    ? {
+                        ...s,
+                        roundReady: msg.ready,
+                        bonusBiomass: clampedBonus,
+                        coreBodyPlan: corePlan,
+                      }
+                    : s
+                ),
+              };
+              cur.draftSeries = nextSeries;
+              setMpDraftSeries(nextSeries);
+              broadcastLobbySync();
+              break;
+            }
+
             case "leave": {
               const nextMembers = cur.members.filter((m) => m.peerId !== fromPeerId);
               if (nextMembers.length !== cur.members.length) {
@@ -637,6 +820,14 @@ export function App() {
                 if (cur.activeMatch) {
                   const cid = cur.activeMatch.peerToCreatureId[fromPeerId];
                   if (cid !== undefined) delete remoteInputsRef.current[cid];
+                }
+                if (cur.draftSeries) {
+                  const nextSeries: DraftSeriesState = {
+                    ...cur.draftSeries,
+                    standings: cur.draftSeries.standings.filter((s) => s.slotId !== fromPeerId),
+                  };
+                  cur.draftSeries = nextSeries;
+                  setMpDraftSeries(nextSeries);
                 }
                 broadcastLobbySync();
               }
@@ -666,11 +857,14 @@ export function App() {
                   clearInterval(mpTimersRef.current.helloRetry);
                   mpTimersRef.current.helloRetry = null;
                 }
-                const prevBpJson = JSON.stringify(cur.localBlueprint);
-                const nextBpJson = JSON.stringify(selfEntry.blueprint);
-                if (prevBpJson !== nextBpJson) {
-                  cur.localBlueprint = selfEntry.blueprint;
-                  setMpLocalBlueprint(selfEntry.blueprint);
+                // Only overwrite localBlueprint from lobbySync when not actively drafting locally
+                if (msg.phase !== "DRAFT") {
+                  const prevBpJson = JSON.stringify(cur.localBlueprint);
+                  const nextBpJson = JSON.stringify(selfEntry.blueprint);
+                  if (prevBpJson !== nextBpJson) {
+                    cur.localBlueprint = selfEntry.blueprint;
+                    setMpLocalBlueprint(selfEntry.blueprint);
+                  }
                 }
                 if (cur.localReady !== selfEntry.ready) {
                   cur.localReady = selfEntry.ready;
@@ -678,7 +872,23 @@ export function App() {
                 }
               }
 
-              if (
+              if (msg.draftSeries) {
+                cur.draftSeries = msg.draftSeries;
+                setMpDraftSeries(msg.draftSeries);
+                const selfStanding = msg.draftSeries.standings.find(
+                  (s) => s.slotId === cur.localPeerId
+                );
+                if (selfStanding && msg.phase === "DRAFT") {
+                  setMpDraftLockedIn(selfStanding.roundReady);
+                }
+              } else if (msg.phase === "LOBBY") {
+                cur.draftSeries = null;
+                setMpDraftSeries(null);
+              }
+
+              if (msg.phase === "DRAFT" && msg.draftSeries) {
+                enterLocalDraftRound(msg.draftSeries);
+              } else if (
                 msg.phase === "MATCH" &&
                 msg.activeMatch &&
                 cur.screen !== "MP_ARENA"
@@ -696,7 +906,29 @@ export function App() {
                   setMpActiveMatch(nextMatch);
                   setScreen("MP_ARENA");
                 }
+              } else if (msg.phase === "LOBBY" && cur.screen === "MP_DRAFT") {
+                cur.phase = "LOBBY";
+                cur.activeMatch = null;
+                setMpActiveMatch(null);
+                setScreen("MP_LOBBY");
               }
+              break;
+            }
+
+            case "startDraftRound": {
+              cur.hostPeerId = fromPeerId;
+              cur.hostConnected = true;
+              cur.roomConfig = msg.roomConfig;
+              setMpHostPeerId(fromPeerId);
+              setMpHostConnected(true);
+              setMpRoomConfig(msg.roomConfig);
+              enterLocalDraftRound(msg.series);
+              break;
+            }
+
+            case "roundComplete": {
+              cur.draftSeries = msg.series;
+              setMpDraftSeries(msg.series);
               break;
             }
 
@@ -713,6 +945,18 @@ export function App() {
               };
               cur.phase = "MATCH";
               cur.activeMatch = nextMatch;
+              if (msg.draftSeries) {
+                cur.draftSeries = msg.draftSeries;
+                setMpDraftSeries(msg.draftSeries);
+              } else {
+                cur.draftSeries = null;
+                setMpDraftSeries(null);
+              }
+              const selfSpawn = msg.spawns.find((s) => s.peerId === cur.localPeerId);
+              if (selfSpawn) {
+                cur.localBlueprint = selfSpawn.blueprint;
+                setMpLocalBlueprint(selfSpawn.blueprint);
+              }
               remoteInputsRef.current = {};
               setMpHostPeerId(fromPeerId);
               setMpHostConnected(true);
@@ -724,7 +968,12 @@ export function App() {
 
             case "returnToLobby": {
               cur.phase = "LOBBY";
+              cur.draftSeries = null;
               cur.activeMatch = null;
+              mpDraftInitKeyRef.current = "";
+              setMpDraftSeries(null);
+              setMpDraftLockedIn(false);
+              setMpDraftCountdownSec(null);
               setMpActiveMatch(null);
               setScreen("MP_LOBBY");
               break;
@@ -764,6 +1013,14 @@ export function App() {
               if (cur.activeMatch) {
                 const cid = cur.activeMatch.peerToCreatureId[timedOutPeerId];
                 if (cid !== undefined) delete remoteInputsRef.current[cid];
+              }
+              if (cur.draftSeries) {
+                const nextSeries: DraftSeriesState = {
+                  ...cur.draftSeries,
+                  standings: cur.draftSeries.standings.filter((s) => s.slotId !== timedOutPeerId),
+                };
+                cur.draftSeries = nextSeries;
+                setMpDraftSeries(nextSeries);
               }
               broadcastLobbySync();
             }
@@ -807,7 +1064,7 @@ export function App() {
         }, 1200);
       }
     },
-    [stopMpTimers, broadcastLobbySync, pickNextPlayerColor, leaveMultiplayer]
+    [stopMpTimers, broadcastLobbySync, enterLocalDraftRound, pickNextPlayerColor, leaveMultiplayer]
   );
 
   // ============================================================================
@@ -1022,6 +1279,9 @@ export function App() {
       const totalSlots = cur.members.length + cur.bots.length;
       if (totalSlots < 2) return;
 
+      const activeSeries = cur.draftSeries;
+      const isDraftSeries = Boolean(activeSeries && cur.roomConfig.mode === "DRAFT_GAUNTLET");
+
       const matchSeq = cur.nextMatchSeq++;
       const matchId = `m_${Date.now().toString(36)}_${matchSeq}`;
       const seed = Math.floor(1000 + Math.random() * 899_000);
@@ -1031,13 +1291,22 @@ export function App() {
 
       for (let i = 0; i < cur.members.length; i++) {
         const m = cur.members[i];
+        let allowedBudget = cur.roomConfig.biomassBudget;
+        if (isDraftSeries && activeSeries) {
+          const standing = activeSeries.standings.find((s) => s.slotId === m.peerId);
+          allowedBudget = getGauntletBiomassBudget(
+            activeSeries.roundIndex,
+            m.blueprint.coreBodyPlan ?? "DRIFTER",
+            standing?.bonusBiomass ?? 0
+          );
+        }
         const bp = sanitizeBlueprintForBudget(
           {
             ...cloneBlueprint(m.blueprint),
             id: `mp-${m.peerId}`,
             color: m.color,
           },
-          cur.roomConfig.biomassBudget,
+          allowedBudget,
           m.color
         );
         spawns.push({
@@ -1052,13 +1321,23 @@ export function App() {
 
       for (let i = 0; i < cur.bots.length; i++) {
         const b = cur.bots[i];
+        const arch = BOT_ARCHETYPES[b.archetypeIndex % BOT_ARCHETYPES.length];
+        const sourceBp = isDraftSeries ? arch.blueprint : b.blueprint;
+        const allowedBudget =
+          isDraftSeries && activeSeries
+            ? getGauntletBiomassBudget(
+                activeSeries.roundIndex,
+                sourceBp.coreBodyPlan ?? "DRIFTER",
+                0
+              )
+            : cur.roomConfig.biomassBudget;
         const bp = sanitizeBlueprintForBudget(
           {
-            ...cloneBlueprint(b.blueprint),
+            ...cloneBlueprint(sourceBp),
             id: `mp-bot-${b.botId}`,
           },
-          cur.roomConfig.biomassBudget,
-          b.blueprint.color
+          allowedBudget,
+          sourceBp.color
         );
         spawns.push({
           slotId: b.botId,
@@ -1079,6 +1358,7 @@ export function App() {
       remoteInputsRef.current = {};
       cur.phase = "MATCH";
       cur.activeMatch = nextMatch;
+      setMpDraftCountdownSec(null);
       setMpActiveMatch(nextMatch);
 
       netManagerRef.current?.sendControl({
@@ -1087,6 +1367,7 @@ export function App() {
         seed,
         roomConfig: cur.roomConfig,
         spawns,
+        draftSeries: isDraftSeries && activeSeries ? activeSeries : undefined,
       });
       broadcastLobbySync();
       setScreen("MP_ARENA");
@@ -1094,17 +1375,499 @@ export function App() {
     [broadcastLobbySync]
   );
 
+  const startHostDraftSeries = useCallback(() => {
+    const cur = mpStateRef.current;
+    if (!cur.isHost) return;
+    if (cur.members.length + cur.bots.length < 2) return;
+
+    const totalRounds = cur.roomConfig.totalRounds ?? 5;
+    const seriesId = `ds_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
+    const seriesSeed = Math.floor(1000 + Math.random() * 899_000);
+
+    // Reset all human members to starter blueprints for Round 1 Draft
+    const resetMembers = cur.members.map((m) => ({
+      ...m,
+      blueprint: {
+        ...cloneBlueprint(PLAYER_STARTER_BLUEPRINT),
+        id: `mp-${m.peerId}`,
+        name: `${m.name}'s Hunter`,
+        color: m.color,
+      },
+    }));
+    cur.members = resetMembers;
+    setMpMembers(resetMembers);
+
+    const standings: DraftPlayerStanding[] = [
+      ...resetMembers.map((m) => ({
+        slotId: m.peerId,
+        isHuman: true,
+        name: m.name,
+        color: m.color,
+        wins: 0,
+        roundReady: false,
+        bonusBiomass: 0,
+        coreBodyPlan: "DRIFTER" as CoreBodyPlanId,
+      })),
+      ...cur.bots.map((b) => {
+        const arch = BOT_ARCHETYPES[b.archetypeIndex % BOT_ARCHETYPES.length];
+        return {
+          slotId: b.botId,
+          isHuman: false,
+          name: arch.blueprint.name,
+          color: arch.blueprint.color,
+          wins: 0,
+          roundReady: true,
+          bonusBiomass: 0,
+          coreBodyPlan: arch.blueprint.coreBodyPlan ?? "DRIFTER",
+        };
+      }),
+    ];
+
+    const series: DraftSeriesState = {
+      seriesId,
+      roundIndex: 0,
+      totalRounds,
+      seriesSeed,
+      standings,
+      lastRoundWinnerSlotId: null,
+      lastRoundWinnerName: null,
+      lastRoundMatchId: null,
+      seriesFinished: false,
+      championSlotId: null,
+      championName: null,
+    };
+
+    cur.phase = "DRAFT";
+    cur.draftSeries = series;
+    cur.activeMatch = null;
+    netManagerRef.current?.sendControl({
+      type: "startDraftRound",
+      series,
+      roomConfig: cur.roomConfig,
+    });
+    broadcastLobbySync();
+    enterLocalDraftRound(series);
+  }, [broadcastLobbySync, enterLocalDraftRound]);
+
+  const handleHostStartFromLobby = useCallback(() => {
+    const cur = mpStateRef.current;
+    if (!cur.isHost) return;
+    if (cur.roomConfig.mode === "DRAFT_GAUNTLET") {
+      startHostDraftSeries();
+    } else {
+      cur.draftSeries = null;
+      setMpDraftSeries(null);
+      launchHostMatch(false);
+    }
+  }, [startHostDraftSeries, launchHostMatch]);
+
+  const handleHostAdvanceDraftRound = useCallback(() => {
+    const cur = mpStateRef.current;
+    if (!cur.isHost || !cur.draftSeries || cur.draftSeries.seriesFinished) return;
+
+    const nextRoundIndex = cur.draftSeries.roundIndex + 1;
+    const nextSeries: DraftSeriesState = {
+      ...cur.draftSeries,
+      roundIndex: nextRoundIndex,
+      standings: cur.draftSeries.standings.map((s) => ({
+        ...s,
+        roundReady: s.isHuman ? false : true,
+      })),
+    };
+
+    cur.phase = "DRAFT";
+    cur.draftSeries = nextSeries;
+    cur.activeMatch = null;
+    netManagerRef.current?.sendControl({
+      type: "startDraftRound",
+      series: nextSeries,
+      roomConfig: cur.roomConfig,
+    });
+    broadcastLobbySync();
+    enterLocalDraftRound(nextSeries);
+  }, [broadcastLobbySync, enterLocalDraftRound]);
+
+  const handleMpMatchEnd = useCallback(
+    (result: {
+      matchId: string;
+      winnerBlueprintId: string | null;
+      nemesisOrganId: OrganId | null;
+      nemesisDamage: number;
+    }) => {
+      if (result.nemesisOrganId && result.nemesisDamage > 0) {
+        mpLastNemesisRef.current = {
+          organId: result.nemesisOrganId,
+          damage: Math.round(result.nemesisDamage),
+        };
+      } else {
+        mpLastNemesisRef.current = null;
+      }
+
+      const cur = mpStateRef.current;
+      if (!cur.isHost || !cur.draftSeries || !cur.activeMatch) return;
+      // Idempotent guard so each finished round is scored exactly once
+      if (cur.draftSeries.lastRoundMatchId === result.matchId) return;
+
+      const winnerSpawn =
+        result.winnerBlueprintId && result.winnerBlueprintId !== "DRAW"
+          ? cur.activeMatch.spawns.find((s) => s.blueprint.id === result.winnerBlueprintId)
+          : undefined;
+      const winnerSlotId = winnerSpawn?.slotId ?? null;
+      const winnerName = winnerSpawn?.name ?? null;
+
+      const updatedStandings = cur.draftSeries.standings.map((s) =>
+        winnerSlotId && s.slotId === winnerSlotId ? { ...s, wins: s.wins + 1 } : s
+      );
+
+      const isFinalRound = cur.draftSeries.roundIndex + 1 >= cur.draftSeries.totalRounds;
+      let championSlotId: string | null = null;
+      let championName: string | null = null;
+      if (isFinalRound && updatedStandings.length > 0) {
+        const sorted = updatedStandings.slice().sort((a, b) => {
+          if (b.wins !== a.wins) return b.wins - a.wins;
+          if (a.slotId === winnerSlotId) return -1;
+          if (b.slotId === winnerSlotId) return 1;
+          return 0;
+        });
+        if (sorted[0].wins > 0) {
+          championSlotId = sorted[0].slotId;
+          championName = sorted[0].name;
+        }
+      }
+
+      const nextSeries: DraftSeriesState = {
+        ...cur.draftSeries,
+        standings: updatedStandings,
+        lastRoundWinnerSlotId: winnerSlotId,
+        lastRoundWinnerName: winnerName,
+        lastRoundMatchId: result.matchId,
+        seriesFinished: isFinalRound,
+        championSlotId,
+        championName,
+      };
+
+      cur.draftSeries = nextSeries;
+      setMpDraftSeries(nextSeries);
+      netManagerRef.current?.sendControl({
+        type: "roundComplete",
+        matchId: result.matchId,
+        series: nextSeries,
+      });
+      broadcastLobbySync();
+    },
+    [broadcastLobbySync]
+  );
+
+  const syncLocalDraftState = useCallback(
+    (bp: CreatureBlueprint, bonusBio: number, ready: boolean) => {
+      const cur = mpStateRef.current;
+      const series = cur.draftSeries;
+      if (!series) return;
+      const selfMember = cur.members.find((m) => m.peerId === cur.localPeerId);
+      const assignedColor = selfMember?.color ?? bp.color;
+      const corePlan = bp.coreBodyPlan ?? "DRIFTER";
+      const clampedBonus = Math.max(
+        0,
+        Math.min(SIM_CONFIG.gauntletMaxBonusBiomass, bonusBio)
+      );
+      const allowedBudget = getGauntletBiomassBudget(
+        series.roundIndex,
+        corePlan,
+        clampedBonus
+      );
+      const sanitized = sanitizeBlueprintForBudget(
+        {
+          ...bp,
+          id: `mp-${cur.localPeerId}`,
+          color: assignedColor,
+        },
+        allowedBudget,
+        assignedColor
+      );
+
+      cur.localBlueprint = sanitized;
+      setMpLocalBlueprint(sanitized);
+      setMpDraftLockedIn(ready);
+
+      if (cur.isHost) {
+        const nextMembers = cur.members.map((m) =>
+          m.peerId === cur.localPeerId ? { ...m, blueprint: sanitized } : m
+        );
+        cur.members = nextMembers;
+        setMpMembers(nextMembers);
+
+        const nextSeries: DraftSeriesState = {
+          ...series,
+          standings: series.standings.map((s) =>
+            s.slotId === cur.localPeerId
+              ? {
+                  ...s,
+                  roundReady: ready,
+                  bonusBiomass: clampedBonus,
+                  coreBodyPlan: corePlan,
+                }
+              : s
+          ),
+        };
+        cur.draftSeries = nextSeries;
+        setMpDraftSeries(nextSeries);
+        broadcastLobbySync();
+      } else {
+        netManagerRef.current?.sendControl(
+          {
+            type: "draftLockIn",
+            peerId: cur.localPeerId,
+            blueprint: sanitized,
+            bonusBiomass: clampedBonus,
+            ready,
+          },
+          cur.hostPeerId || undefined
+        );
+      }
+    },
+    [broadcastLobbySync]
+  );
+
+  // Auto-launch countdown on Host when all connected human players have locked in their draft
+  useEffect(() => {
+    if (screen !== "MP_DRAFT" || !mpIsHost || !mpDraftSeries) {
+      setMpDraftCountdownSec(null);
+      return;
+    }
+    const humanStandings = mpDraftSeries.standings.filter((s) => s.isHuman);
+    const allLocked =
+      humanStandings.length > 0 && humanStandings.every((s) => s.roundReady);
+    if (!allLocked) {
+      setMpDraftCountdownSec(null);
+      return;
+    }
+
+    let remaining = 3;
+    setMpDraftCountdownSec(remaining);
+    const timer = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(timer);
+        setMpDraftCountdownSec(null);
+        launchHostMatch(false);
+      } else {
+        setMpDraftCountdownSec(remaining);
+      }
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [screen, mpIsHost, mpDraftSeries, launchHostMatch]);
+
+  const mpDraftCorePlan: CoreBodyPlanId = mpDraftBlueprint.coreBodyPlan ?? "DRIFTER";
+  const mpDraftBiomassBudget = mpDraftSeries
+    ? getGauntletBiomassBudget(
+        mpDraftSeries.roundIndex,
+        mpDraftCorePlan,
+        mpDraftBonusBiomass
+      )
+    : mpRoomConfig.biomassBudget;
+
+  const handleMpDraftSelectCorePlan = useCallback(
+    (plan: CoreBodyPlanId) => {
+      soundEngine.unlock();
+      const cur = mpStateRef.current;
+      const selfMember = cur.members.find((m) => m.peerId === cur.localPeerId);
+      const assignedColor = selfMember?.color ?? cur.localBlueprint.color;
+      const starter: CreatureBlueprint = {
+        ...cloneBlueprint(createStarterBlueprint(plan)),
+        id: `mp-${cur.localPeerId}`,
+        name: `${cur.localName}'s Hunter`,
+        color: assignedColor,
+      };
+      cur.localBlueprint = starter;
+      setMpLocalBlueprint(starter);
+      setMpDraftBlueprint(starter);
+      setMpDraftBench([]);
+      setMpDraftCoreChosen(true);
+      setMpDraftNemesisHint(null);
+      setMpDraftLockedIn(false);
+
+      const baseSeed =
+        (cur.draftSeries?.seriesSeed ?? 4201) +
+        hashPeerSeed(cur.localPeerId || cur.localName) +
+        plan.length * 13;
+      setMpDraftQueue([generateMixedDraftBatch(baseSeed, [], "Starter Evolution")]);
+      syncLocalDraftState(starter, mpDraftBonusBiomass, false);
+    },
+    [mpDraftBonusBiomass, syncLocalDraftState]
+  );
+
+  const handleMpDraftUpdateBlueprint = useCallback(
+    (nextBp: CreatureBlueprint) => {
+      setMpDraftBlueprint(nextBp);
+      if (mpDraftLockedIn) {
+        syncLocalDraftState(nextBp, mpDraftBonusBiomass, false);
+      }
+    },
+    [mpDraftLockedIn, mpDraftBonusBiomass, syncLocalDraftState]
+  );
+
+  const handleMpDraftUpdateBench = useCallback(
+    (nextBench: OrganId[]) => {
+      setMpDraftBench(nextBench);
+      if (mpDraftLockedIn) {
+        syncLocalDraftState(mpDraftBlueprint, mpDraftBonusBiomass, false);
+      }
+    },
+    [mpDraftLockedIn, mpDraftBlueprint, mpDraftBonusBiomass, syncLocalDraftState]
+  );
+
+  const handleMpDraftClaimOffer = useCallback(
+    (offer: DraftOffer) => {
+      soundEngine.unlock();
+      if (offer.kind === "ORGAN") {
+        const autoNode = findAutoSnapNode(
+          mpDraftBlueprint.organs,
+          offer.organId,
+          mpDraftBiomassBudget,
+          mpDraftCorePlan
+        );
+        if (autoNode) {
+          const next: CreatureBlueprint = {
+            ...mpDraftBlueprint,
+            organs: [...mpDraftBlueprint.organs, autoNode],
+          };
+          setMpDraftBlueprint(next);
+          syncLocalDraftState(next, mpDraftBonusBiomass, false);
+        } else {
+          setMpDraftBench((prev) => [...prev, offer.organId]);
+        }
+      } else {
+        const curMuts = mpDraftBlueprint.mutations ?? [];
+        if (!curMuts.includes(offer.mutationId)) {
+          const nextMuts =
+            curMuts.length < 2
+              ? [...curMuts, offer.mutationId]
+              : [curMuts[1], offer.mutationId];
+          const next: CreatureBlueprint = {
+            ...mpDraftBlueprint,
+            mutations: nextMuts,
+          };
+          setMpDraftBlueprint(next);
+          syncLocalDraftState(next, mpDraftBonusBiomass, false);
+        }
+      }
+      setMpDraftQueue((prev) => prev.slice(1));
+    },
+    [
+      mpDraftBlueprint,
+      mpDraftBiomassBudget,
+      mpDraftCorePlan,
+      mpDraftBonusBiomass,
+      syncLocalDraftState,
+    ]
+  );
+
+  const handleMpDraftReroll = useCallback(() => {
+    if (mpDraftFreeRerolls <= 0) return;
+    soundEngine.unlock();
+    const nextNonce = mpDraftRerollNonce + 1;
+    setMpDraftRerollNonce(nextNonce);
+    setMpDraftFreeRerolls((r) => Math.max(0, r - 1));
+    const cur = mpStateRef.current;
+    const roundIdx = cur.draftSeries?.roundIndex ?? 0;
+    const seed =
+      (cur.draftSeries?.seriesSeed ?? 4201) +
+      nextNonce * 173 +
+      roundIdx * 31 +
+      hashPeerSeed(cur.localPeerId || cur.localName);
+    const equippedMuts = mpDraftBlueprint.mutations ?? [];
+
+    setMpDraftQueue((prev) => {
+      if (prev.length === 0) {
+        return [
+          generateMixedDraftBatch(
+            seed,
+            equippedMuts,
+            `Counter-Draft · Round ${roundIdx + 1}`
+          ),
+        ];
+      }
+      const head = prev[0];
+      const isMutationOnly = head.offers.every((o) => o.kind === "MUTATION");
+      if (isMutationOnly) {
+        const prng = new SeededPRNG(seed);
+        const available = ALL_MUTATION_IDS.filter((m) => !equippedMuts.includes(m));
+        const pool = available.length >= 3 ? available : ALL_MUTATION_IDS;
+        const picked = prng.shuffle(pool).slice(0, 3);
+        const rerolled: DraftBatch = {
+          ...head,
+          offers: picked.map((mutationId) => ({ kind: "MUTATION", mutationId })),
+        };
+        return [rerolled, ...prev.slice(1)];
+      }
+      const rerolled = generateMixedDraftBatch(seed, equippedMuts, head.title);
+      return [rerolled, ...prev.slice(1)];
+    });
+  }, [mpDraftFreeRerolls, mpDraftRerollNonce, mpDraftBlueprint.mutations]);
+
+  const handleMpDraftDigestBench = useCallback(
+    (benchIndex: number, reward: "BIOMASS" | "REROLL") => {
+      if (benchIndex < 0 || benchIndex >= mpDraftBench.length) return;
+      if (
+        reward === "BIOMASS" &&
+        mpDraftBonusBiomass >= SIM_CONFIG.gauntletMaxBonusBiomass
+      ) {
+        return;
+      }
+      soundEngine.unlock();
+      setMpDraftBench((prev) => prev.filter((_, i) => i !== benchIndex));
+      if (reward === "BIOMASS") {
+        const nextBonus = Math.min(
+          SIM_CONFIG.gauntletMaxBonusBiomass,
+          mpDraftBonusBiomass + 1
+        );
+        setMpDraftBonusBiomass(nextBonus);
+        if (mpDraftLockedIn) {
+          syncLocalDraftState(mpDraftBlueprint, nextBonus, false);
+        }
+      } else {
+        setMpDraftFreeRerolls((r) => r + 1);
+      }
+    },
+    [
+      mpDraftBench.length,
+      mpDraftBonusBiomass,
+      mpDraftLockedIn,
+      mpDraftBlueprint,
+      syncLocalDraftState,
+    ]
+  );
+
+  const handleMpDraftToggleLockIn = useCallback(() => {
+    soundEngine.unlock();
+    syncLocalDraftState(mpDraftBlueprint, mpDraftBonusBiomass, !mpDraftLockedIn);
+  }, [mpDraftBlueprint, mpDraftBonusBiomass, mpDraftLockedIn, syncLocalDraftState]);
+
+  const handleHostLaunchDraftRound = useCallback(() => {
+    const cur = mpStateRef.current;
+    if (!cur.isHost) return;
+    // Ensure host's latest edited blueprint is synced before spawning
+    syncLocalDraftState(mpDraftBlueprint, mpDraftBonusBiomass, true);
+    launchHostMatch(false);
+  }, [mpDraftBlueprint, mpDraftBonusBiomass, syncLocalDraftState, launchHostMatch]);
+
   const handleHostReturnToLobby = useCallback(() => {
     const cur = mpStateRef.current;
     if (!cur.isHost) return;
     cur.phase = "LOBBY";
+    cur.draftSeries = null;
     cur.activeMatch = null;
+    mpDraftInitKeyRef.current = "";
     const nextMembers = cur.members.map((m) => ({
       ...m,
       ready: m.isHost ? true : false,
     }));
     cur.members = nextMembers;
     setMpMembers(nextMembers);
+    setMpDraftSeries(null);
+    setMpDraftLockedIn(false);
+    setMpDraftCountdownSec(null);
     setMpActiveMatch(null);
     netManagerRef.current?.sendControl({ type: "returnToLobby" });
     broadcastLobbySync();
@@ -1480,7 +2243,7 @@ export function App() {
           onKickMember={handleMpKickMember}
           onToggleReady={handleMpToggleReady}
           onOpenLab={handleMpOpenLab}
-          onStartMatch={() => launchHostMatch(false)}
+          onStartMatch={handleHostStartFromLobby}
           onOpenSettings={() => setSettingsOpen(true)}
           onLeaveRoom={() => leaveMultiplayer()}
         />
@@ -1519,17 +2282,70 @@ export function App() {
             onBackToLobby: () => setScreen("MP_LOBBY"),
           }}
         />
+      ) : screen === "MP_DRAFT" && mpDraftSeries ? (
+        <CreatureLab
+          mode="GAUNTLET"
+          controlScheme={controlScheme}
+          muted={muted}
+          roundIndex={mpDraftSeries.roundIndex}
+          hearts={SIM_CONFIG.gauntletMaxHearts}
+          bonusBiomass={mpDraftBonusBiomass}
+          freeRerolls={mpDraftFreeRerolls}
+          coreChosenForRun={mpDraftCoreChosen}
+          nemesisHint={mpDraftNemesisHint}
+          onDismissNemesisHint={() => setMpDraftNemesisHint(null)}
+          biomassBudget={mpDraftBiomassBudget}
+          blueprint={mpDraftBlueprint}
+          ownedBench={mpDraftBench}
+          draftBatch={mpDraftQueue[0] ?? null}
+          opponentIndex={0}
+          onChangeOpponentIndex={() => {}}
+          onChangeMode={() => {}}
+          onSelectCorePlan={handleMpDraftSelectCorePlan}
+          onUpdateBlueprint={handleMpDraftUpdateBlueprint}
+          onUpdateBench={handleMpDraftUpdateBench}
+          onClaimDraft={handleMpDraftClaimOffer}
+          onRerollDraft={handleMpDraftReroll}
+          onDigestBenchOrgan={handleMpDraftDigestBench}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onBackToTitle={() =>
+            mpIsHost ? handleHostReturnToLobby() : leaveMultiplayer()
+          }
+          onEnterArena={handleMpDraftToggleLockIn}
+          multiplayerContext={{
+            roomName: mpRoomSlug,
+            playerColor: mpSelfColor,
+            onSaveToLobby: handleMpDraftToggleLockIn,
+            onBackToLobby: () =>
+              mpIsHost ? handleHostReturnToLobby() : leaveMultiplayer(),
+            draft: {
+              isHost: mpIsHost,
+              localPeerId: mpLocalPeerId,
+              series: mpDraftSeries,
+              localLockedIn: mpDraftLockedIn,
+              autoLaunchCountdownSec: mpDraftCountdownSec,
+              onToggleLockIn: handleMpDraftToggleLockIn,
+              onHostLaunchRound: handleHostLaunchDraftRound,
+            },
+          }}
+        />
       ) : mpActiveMatch ? (
         <ArenaView
           key={mpActiveMatch.matchId}
-          mode={mpRoomConfig.mode === "CHAOS_PIT" ? "CHAOS_PIT" : "SANDBOX"}
+          mode={
+            mpRoomConfig.mode === "DRAFT_GAUNTLET"
+              ? "GAUNTLET"
+              : mpRoomConfig.mode === "CHAOS_PIT"
+              ? "CHAOS_PIT"
+              : "SANDBOX"
+          }
           controlScheme={controlScheme}
           muted={muted}
           volume={volume}
           onToggleMute={handleToggleMute}
           onChangeVolume={handleVolumeChange}
           onChangeControlScheme={handleChangeControlScheme}
-          roundIndex={0}
+          roundIndex={mpDraftSeries?.roundIndex ?? 0}
           seed={mpActiveMatch.seed}
           playerBlueprint={mpLocalBlueprint}
           opponentBlueprints={EMPTY_BLUEPRINTS}
@@ -1552,6 +2368,10 @@ export function App() {
           onReturnToLobby={handleHostReturnToLobby}
           onHostRematch={() => launchHostMatch(true)}
           onLeaveMultiplayer={() => leaveMultiplayer()}
+          draftSeries={mpDraftSeries}
+          onMpMatchEnd={handleMpMatchEnd}
+          onHostNextDraftRound={handleHostAdvanceDraftRound}
+          onHostNewDraftSeries={startHostDraftSeries}
         />
       ) : null}
 

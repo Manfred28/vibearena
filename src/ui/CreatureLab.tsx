@@ -24,6 +24,8 @@ import {
   VolumeX,
   Check,
   ArrowLeft,
+  Trophy,
+  Lock,
 } from "lucide-react";
 import {
   ALL_CORE_BODY_PLAN_IDS,
@@ -36,6 +38,7 @@ import {
   SYNERGY_SPECS,
 } from "../config.ts";
 import { soundEngine } from "../audio/soundEngine.ts";
+import type { DraftSeriesState } from "../net/network.ts";
 import {
   renderArenaSnapshot,
   renderBlueprintPreviewCanvas,
@@ -118,6 +121,15 @@ interface CreatureLabProps {
     playerColor: string;
     onSaveToLobby: () => void;
     onBackToLobby: () => void;
+    draft?: {
+      isHost: boolean;
+      localPeerId: string;
+      series: DraftSeriesState;
+      localLockedIn: boolean;
+      autoLaunchCountdownSec: number | null;
+      onToggleLockIn: () => void;
+      onHostLaunchRound: () => void;
+    };
   };
 }
 
@@ -1323,20 +1335,48 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
             <>
               <button
                 onClick={multiplayerContext.onBackToLobby}
-                title="Return to Multiplayer Lobby"
+                title={
+                  multiplayerContext.draft
+                    ? multiplayerContext.draft.isHost
+                      ? "End Draft Series & Return to Lobby"
+                      : "Leave Room"
+                    : "Return to Multiplayer Lobby"
+                }
                 className="h-8 px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
                 <ArrowLeft className="w-3.5 h-3.5 text-cyan-300" />
-                Lobby
+                {multiplayerContext.draft && !multiplayerContext.draft.isHost
+                  ? "Leave"
+                  : "Lobby"}
               </button>
               <div className="flex items-center gap-2 text-xs min-w-0">
                 <span
                   className="w-2.5 h-2.5 rounded-full shrink-0"
                   style={{ backgroundColor: multiplayerContext.playerColor }}
                 />
-                <span className="font-display font-bold text-slate-100 truncate">
-                  Room · {multiplayerContext.roomName}
-                </span>
+                {multiplayerContext.draft ? (
+                  <>
+                    <span className="font-display font-bold text-slate-100 whitespace-nowrap">
+                      Draft · Round {multiplayerContext.draft.series.roundIndex + 1}/
+                      {multiplayerContext.draft.series.totalRounds}
+                    </span>
+                    <span className="hidden md:inline text-slate-600" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="hidden md:inline text-cyan-200 font-medium whitespace-nowrap">
+                      {coreSpec.name}
+                    </span>
+                    {bonusBiomass > 0 && (
+                      <span className="hidden lg:inline text-[11px] font-mono text-emerald-300 whitespace-nowrap">
+                        +{bonusBiomass}/{SIM_CONFIG.gauntletMaxBonusBiomass} Bio
+                      </span>
+                    )}
+                  </>
+                ) : (
+                  <span className="font-display font-bold text-slate-100 truncate">
+                    Room · {multiplayerContext.roomName}
+                  </span>
+                )}
               </div>
             </>
           ) : (
@@ -2576,52 +2616,132 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
           {/* Upcoming Rival Dossier (or Multiplayer Loadout Summary) */}
           <div className="flex-1 min-h-0 flex flex-col justify-between gap-3 overflow-y-auto">
             {multiplayerContext ? (
-              <div className="rounded-xl bg-[#0a1826]/85 border border-slate-800 p-3.5 flex flex-col gap-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-mono text-slate-400">
-                    Multiplayer Loadout
-                  </span>
-                  <span className="text-[11px] font-mono tabular-nums text-cyan-300">
-                    {physicsStats.biomassUsed}/{biomassBudget} Bio
-                  </span>
-                </div>
+              multiplayerContext.draft ? (() => {
+                const draftCtx = multiplayerContext.draft;
+                const standings = draftCtx.series.standings
+                  .slice()
+                  .sort((a, b) => b.wins - a.wins);
+                const humanStandings = draftCtx.series.standings.filter((s) => s.isHuman);
+                const lockedHumanCount = humanStandings.filter((s) => s.roundReady).length;
+                return (
+                  <div className="rounded-xl bg-[#0a1826]/85 border border-slate-800 p-3.5 flex flex-col gap-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-mono text-amber-300 flex items-center gap-1.5 font-semibold">
+                        <Trophy className="w-3.5 h-3.5" />
+                        Round {draftCtx.series.roundIndex + 1}/{draftCtx.series.totalRounds}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-cyan-300">
+                        {lockedHumanCount}/{humanStandings.length} Locked In
+                      </span>
+                    </div>
 
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="mp-creature-name"
-                    className="text-[10px] font-mono text-slate-400"
-                  >
-                    Predator Name
-                  </label>
-                  <input
-                    id="mp-creature-name"
-                    type="text"
-                    maxLength={28}
-                    value={blueprint.name}
-                    onChange={(e) =>
-                      onUpdateBlueprint({ ...blueprint, name: e.target.value })
-                    }
-                    className="h-8 px-2.5 rounded-lg bg-[#050d15] border border-slate-700/80 focus:border-cyan-400 focus:outline-none text-xs text-slate-100"
-                  />
-                </div>
+                    <div className="flex flex-col gap-1.5">
+                      {standings.map((entry) => {
+                        const isSelf = entry.slotId === draftCtx.localPeerId;
+                        return (
+                          <div
+                            key={entry.slotId}
+                            className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 text-[11px] ${
+                              isSelf
+                                ? "bg-cyan-950/35 border-cyan-500/40"
+                                : "bg-[#06101a]/80 border-slate-800/90"
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="w-2 h-2 rounded-full shrink-0"
+                                style={{ backgroundColor: entry.color }}
+                              />
+                              <span className="font-medium text-slate-100 truncate">
+                                {entry.name}
+                              </span>
+                              {!entry.isHuman && (
+                                <span className="text-[9px] font-mono text-slate-500">AI</span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+                              <span className="text-amber-300/95">{entry.wins}W</span>
+                              <span
+                                className={
+                                  entry.roundReady ? "text-emerald-300" : "text-slate-400"
+                                }
+                              >
+                                {entry.roundReady ? "Ready" : "Drafting"}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
 
-                <div className="text-[11px] text-slate-300 flex flex-col gap-1.5 font-mono">
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400 font-sans">Core Hull</span>
-                    <span className="text-cyan-200">{coreSpec.name}</span>
+                    <div className="flex flex-col gap-1 pt-1 border-t border-slate-800/80">
+                      <label
+                        htmlFor="mp-creature-name"
+                        className="text-[10px] font-mono text-slate-400"
+                      >
+                        Predator Name
+                      </label>
+                      <input
+                        id="mp-creature-name"
+                        type="text"
+                        maxLength={28}
+                        value={blueprint.name}
+                        onChange={(e) =>
+                          onUpdateBlueprint({ ...blueprint, name: e.target.value })
+                        }
+                        className="h-8 px-2.5 rounded-lg bg-[#050d15] border border-slate-700/80 focus:border-cyan-400 focus:outline-none text-xs text-slate-100"
+                      />
+                    </div>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400 font-sans">Mutations</span>
-                    <span className="text-violet-200">
-                      {(blueprint.mutations ?? []).length}/2
+                );
+              })() : (
+                <div className="rounded-xl bg-[#0a1826]/85 border border-slate-800 p-3.5 flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono text-slate-400">
+                      Multiplayer Loadout
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-cyan-300">
+                      {physicsStats.biomassUsed}/{biomassBudget} Bio
                     </span>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span className="text-slate-400 font-sans">Active Combos</span>
-                    <span className="text-amber-300">{activeSynergies.length}</span>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="mp-creature-name"
+                      className="text-[10px] font-mono text-slate-400"
+                    >
+                      Predator Name
+                    </label>
+                    <input
+                      id="mp-creature-name"
+                      type="text"
+                      maxLength={28}
+                      value={blueprint.name}
+                      onChange={(e) =>
+                        onUpdateBlueprint({ ...blueprint, name: e.target.value })
+                      }
+                      className="h-8 px-2.5 rounded-lg bg-[#050d15] border border-slate-700/80 focus:border-cyan-400 focus:outline-none text-xs text-slate-100"
+                    />
+                  </div>
+
+                  <div className="text-[11px] text-slate-300 flex flex-col gap-1.5 font-mono">
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400 font-sans">Core Hull</span>
+                      <span className="text-cyan-200">{coreSpec.name}</span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400 font-sans">Mutations</span>
+                      <span className="text-violet-200">
+                        {(blueprint.mutations ?? []).length}/2
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span className="text-slate-400 font-sans">Active Combos</span>
+                      <span className="text-amber-300">{activeSynergies.length}</span>
+                    </div>
                   </div>
                 </div>
-              </div>
+              )
             ) : (
               <div className="rounded-xl bg-[#0a1826]/85 border border-slate-800 p-3 flex flex-col gap-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -2700,13 +2820,78 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
 
             {/* Single Dominant Primary CTA */}
             {multiplayerContext ? (
-              <button
-                onClick={multiplayerContext.onSaveToLobby}
-                className="w-full h-12 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.985] text-slate-950 font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(34,211,238,0.24)] transition-all cursor-pointer shrink-0"
-              >
-                <Check className="w-4 h-4" />
-                Save & Return to Lobby
-              </button>
+              multiplayerContext.draft ? (() => {
+                const draftCtx = multiplayerContext.draft;
+                const humanStandings = draftCtx.series.standings.filter((s) => s.isHuman);
+                const allLocked =
+                  humanStandings.length > 0 && humanStandings.every((s) => s.roundReady);
+                const hasPendingPick = draftBatch !== null || !coreChosenForRun;
+                return (
+                  <div className="flex flex-col gap-2 shrink-0">
+                    {hasPendingPick ? (
+                      <button
+                        onClick={() => setPeekingBuild(false)}
+                        className="w-full h-12 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.985] text-slate-950 font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 transition-all cursor-pointer"
+                      >
+                        <Sparkles className="w-4 h-4" />
+                        Claim Draft Upgrade First
+                      </button>
+                    ) : (
+                      <button
+                        onClick={draftCtx.onToggleLockIn}
+                        className={`w-full h-12 px-4 rounded-xl font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 transition-all cursor-pointer active:scale-[0.985] ${
+                          draftCtx.localLockedIn
+                            ? "bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/65 text-emerald-200"
+                            : "bg-cyan-400 hover:bg-cyan-300 text-slate-950 shadow-[0_8px_24px_rgba(34,211,238,0.24)]"
+                        }`}
+                      >
+                        {draftCtx.localLockedIn ? (
+                          <>
+                            <Lock className="w-4 h-4" />
+                            Locked In (Click to Edit)
+                          </>
+                        ) : (
+                          <>
+                            <Check className="w-4 h-4" />
+                            Lock In &amp; Ready
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {draftCtx.autoLaunchCountdownSec !== null && (
+                      <div className="text-center text-xs font-mono text-emerald-300 font-semibold">
+                        All locked in — launching Round {draftCtx.series.roundIndex + 1} in{" "}
+                        {draftCtx.autoLaunchCountdownSec}s...
+                      </div>
+                    )}
+
+                    {draftCtx.isHost && !hasPendingPick && (
+                      <button
+                        onClick={draftCtx.onHostLaunchRound}
+                        className={`w-full h-10 px-4 rounded-xl font-display font-bold text-xs tracking-wide flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                          allLocked
+                            ? "bg-emerald-400 hover:bg-emerald-300 text-slate-950"
+                            : "bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                        }`}
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        {allLocked
+                          ? `Launch Round ${draftCtx.series.roundIndex + 1} Now`
+                          : `Force Start Round ${draftCtx.series.roundIndex + 1}`}
+                      </button>
+                    )}
+                  </div>
+                );
+              })() : (
+                <button
+                  onClick={multiplayerContext.onSaveToLobby}
+                  className="w-full h-12 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.985] text-slate-950 font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(34,211,238,0.24)] transition-all cursor-pointer shrink-0"
+                >
+                  <Check className="w-4 h-4" />
+                  Save & Return to Lobby
+                </button>
+              )
             ) : (
               <button
                 onClick={onEnterArena}

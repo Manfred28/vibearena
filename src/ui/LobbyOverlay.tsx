@@ -195,11 +195,17 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   const handleSelectMode = (nextMode: MultiplayerMode) => {
     if (!isHost) return;
     const nextMaxSlots =
-      nextMode === "DUEL" ? 2 : Math.max(4, Math.min(6, roomConfig.maxSlots < 4 ? 4 : roomConfig.maxSlots));
+      nextMode === "DUEL"
+        ? 2
+        : nextMode === "DRAFT_GAUNTLET"
+        ? Math.max(2, Math.min(6, roomConfig.maxSlots))
+        : Math.max(4, Math.min(6, roomConfig.maxSlots < 4 ? 4 : roomConfig.maxSlots));
     onUpdateRoomConfig({
       ...roomConfig,
       mode: nextMode,
       maxSlots: nextMaxSlots,
+      totalRounds:
+        nextMode === "DRAFT_GAUNTLET" ? (roomConfig.totalRounds ?? 5) : roomConfig.totalRounds,
     });
   };
 
@@ -301,9 +307,10 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
               </h1>
               <p className="mt-0.5 text-xs text-slate-400">
                 {roomConfig.mode === "DUEL"
-                  ? "1v1 Abyssal Duel"
-                  : `Chaos Pit Free-for-All (up to ${roomConfig.maxSlots} predators)`}{" "}
-                · Shared {roomConfig.biomassBudget} Biomass Cap
+                  ? `1v1 Abyssal Duel · Shared ${roomConfig.biomassBudget} Biomass Cap`
+                  : roomConfig.mode === "DRAFT_GAUNTLET"
+                  ? `Draft Gauntlet (${roomConfig.totalRounds ?? 5} Rounds) · Pick Core & evolve each round`
+                  : `Chaos Pit Free-for-All (up to ${roomConfig.maxSlots} predators) · Shared ${roomConfig.biomassBudget} Biomass Cap`}
               </p>
             </div>
 
@@ -406,17 +413,25 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-400">
-                      <span className="text-cyan-300/90">{coreName}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{member.blueprint.organs.length} organs</span>
-                      <span aria-hidden="true">·</span>
-                      <span>
-                        {bioUsed}/{roomConfig.biomassBudget} Bio
-                      </span>
-                      {synCount > 0 && (
+                      {roomConfig.mode === "DRAFT_GAUNTLET" ? (
+                        <span className="text-amber-300/90">
+                          Drafts Core &amp; organs in Round 1
+                        </span>
+                      ) : (
                         <>
+                          <span className="text-cyan-300/90">{coreName}</span>
                           <span aria-hidden="true">·</span>
-                          <span className="text-amber-300">{synCount} syn</span>
+                          <span>{member.blueprint.organs.length} organs</span>
+                          <span aria-hidden="true">·</span>
+                          <span>
+                            {bioUsed}/{roomConfig.biomassBudget} Bio
+                          </span>
+                          {synCount > 0 && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-amber-300">{synCount} syn</span>
+                            </>
+                          )}
                         </>
                       )}
                     </div>
@@ -519,51 +534,74 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
             <section className="rounded-xl bg-[#0a1826] border border-slate-800 p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <h2 className="font-display font-bold text-sm text-slate-100">
-                  Your Predator
+                  {roomConfig.mode === "DRAFT_GAUNTLET" ? "Draft Gauntlet Run" : "Your Predator"}
                 </h2>
                 <span className="text-[11px] font-mono tabular-nums text-cyan-300">
-                  {localBiomass}/{roomConfig.biomassBudget} Bio
+                  {roomConfig.mode === "DRAFT_GAUNTLET"
+                    ? `${roomConfig.totalRounds ?? 5} Rounds`
+                    : `${localBiomass}/${roomConfig.biomassBudget} Bio`}
                 </span>
               </div>
 
-              <div className="flex items-center gap-3">
-                <BlueprintThumbCanvas blueprint={localBlueprint} size={64} />
-                <div className="min-w-0 flex-1">
-                  <div className="font-display font-semibold text-sm text-slate-50 truncate">
-                    {localBlueprint.name}
-                  </div>
-                  <div className="mt-0.5 text-[11px] font-mono text-slate-400">
-                    {localCoreName} · {localBlueprint.organs.length} organs
-                  </div>
-                  {localSynergies.length > 0 && (
-                    <div className="mt-1 text-[11px] text-amber-300 flex items-center gap-1">
-                      <Sparkles className="w-3 h-3 shrink-0" />
-                      {localSynergies.length} active combo{localSynergies.length === 1 ? "" : "s"}
+              {roomConfig.mode === "DRAFT_GAUNTLET" ? (
+                <>
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    Everyone begins fresh in Round 1: pick your <strong className="text-cyan-200">Core Hull</strong>, draft 1-of-3 organs &amp; mutations between every battle, and climb from 12–17 to 34+ Biomass.
+                  </p>
+                  <button
+                    onClick={onToggleReady}
+                    className={`w-full h-9 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                      localReady
+                        ? "bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/60 text-emerald-200"
+                        : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
+                    }`}
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {localReady ? "Ready for Draft" : "Mark Ready"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-3">
+                    <BlueprintThumbCanvas blueprint={localBlueprint} size={64} />
+                    <div className="min-w-0 flex-1">
+                      <div className="font-display font-semibold text-sm text-slate-50 truncate">
+                        {localBlueprint.name}
+                      </div>
+                      <div className="mt-0.5 text-[11px] font-mono text-slate-400">
+                        {localCoreName} · {localBlueprint.organs.length} organs
+                      </div>
+                      {localSynergies.length > 0 && (
+                        <div className="mt-1 text-[11px] text-amber-300 flex items-center gap-1">
+                          <Sparkles className="w-3 h-3 shrink-0" />
+                          {localSynergies.length} active combo{localSynergies.length === 1 ? "" : "s"}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              </div>
+                  </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={onOpenLab}
-                  className="h-9 px-3 rounded-lg bg-[#0d2436] hover:bg-[#13324a] border border-cyan-500/45 text-xs font-semibold text-cyan-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <Wrench className="w-3.5 h-3.5" />
-                  Edit Creature
-                </button>
-                <button
-                  onClick={onToggleReady}
-                  className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                    localReady
-                      ? "bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/60 text-emerald-200"
-                      : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
-                  }`}
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  {localReady ? "Ready" : "Mark Ready"}
-                </button>
-              </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={onOpenLab}
+                      className="h-9 px-3 rounded-lg bg-[#0d2436] hover:bg-[#13324a] border border-cyan-500/45 text-xs font-semibold text-cyan-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Wrench className="w-3.5 h-3.5" />
+                      Edit Creature
+                    </button>
+                    <button
+                      onClick={onToggleReady}
+                      className={`h-9 px-3 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        localReady
+                          ? "bg-emerald-500/20 hover:bg-emerald-500/30 border-emerald-400/60 text-emerald-200"
+                          : "bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200"
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      {localReady ? "Ready" : "Mark Ready"}
+                    </button>
+                  </div>
+                </>
+              )}
             </section>
 
             {/* Match Rules (Host Controls / Guest Read-Only) */}
@@ -580,11 +618,12 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
               {/* Mode Selector */}
               <div className="flex flex-col gap-1.5">
                 <label className="text-[11px] text-slate-400">Mode</label>
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-3 gap-1.5">
                   {(
                     [
+                      { id: "DRAFT_GAUNTLET", label: "Draft Gauntlet" },
                       { id: "DUEL", label: "1v1 Duel" },
-                      { id: "CHAOS_PIT", label: "Chaos Pit FFA" },
+                      { id: "CHAOS_PIT", label: "Chaos Pit" },
                     ] as const
                   ).map((item) => {
                     const active = roomConfig.mode === item.id;
@@ -593,9 +632,11 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                         key={item.id}
                         disabled={!isHost}
                         onClick={() => handleSelectMode(item.id)}
-                        className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+                        className={`h-8 px-2 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
                           active
-                            ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
+                            ? item.id === "DRAFT_GAUNTLET"
+                              ? "bg-amber-500/20 border-amber-400/65 text-amber-200"
+                              : "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
                             : "bg-[#06101a] border-slate-800 text-slate-400 hover:text-slate-200"
                         } ${isHost ? "cursor-pointer" : "cursor-default"}`}
                       >
@@ -606,59 +647,95 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                 </div>
               </div>
 
-              {/* Max Slots (for Chaos Pit FFA) */}
-              {roomConfig.mode === "CHAOS_PIT" && (
+              {/* Max Slots (Chaos Pit or Draft Gauntlet) */}
+              {roomConfig.mode !== "DUEL" && (
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[11px] text-slate-400">Arena Capacity</label>
+                  <div
+                    className={`grid gap-1.5 ${
+                      roomConfig.mode === "DRAFT_GAUNTLET" ? "grid-cols-4" : "grid-cols-3"
+                    }`}
+                  >
+                    {(roomConfig.mode === "DRAFT_GAUNTLET" ? [2, 3, 4, 6] : [4, 5, 6]).map(
+                      (slots) => {
+                        const active = roomConfig.maxSlots === slots;
+                        return (
+                          <button
+                            key={slots}
+                            disabled={!isHost}
+                            onClick={() =>
+                              onUpdateRoomConfig({ ...roomConfig, maxSlots: slots })
+                            }
+                            className={`h-8 rounded-lg border text-xs font-mono font-semibold transition-colors ${
+                              active
+                                ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
+                                : "bg-[#06101a] border-slate-800 text-slate-400 hover:text-slate-200"
+                            } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                          >
+                            {slots} Slots
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Series Rounds (Draft Gauntlet) OR Shared Biomass Cap (Duel / Chaos Pit) */}
+              {roomConfig.mode === "DRAFT_GAUNTLET" ? (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11px] text-slate-400">Draft Series Length</label>
                   <div className="grid grid-cols-3 gap-1.5">
-                    {[4, 5, 6].map((slots) => {
-                      const active = roomConfig.maxSlots === slots;
+                    {([3, 5, 7] as const).map((rounds) => {
+                      const active = (roomConfig.totalRounds ?? 5) === rounds;
                       return (
                         <button
-                          key={slots}
+                          key={rounds}
                           disabled={!isHost}
                           onClick={() =>
-                            onUpdateRoomConfig({ ...roomConfig, maxSlots: slots })
+                            onUpdateRoomConfig({ ...roomConfig, totalRounds: rounds })
                           }
-                          className={`h-8 rounded-lg border text-xs font-mono font-semibold transition-colors ${
+                          className={`h-8 rounded-lg border text-xs font-mono font-semibold tabular-nums transition-colors ${
+                            active
+                              ? "bg-amber-500/20 border-amber-400/65 text-amber-200"
+                              : "bg-[#06101a] border-slate-800 text-slate-400 hover:text-slate-200"
+                          } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                        >
+                          {rounds} Rounds
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-500">
+                    Biomass scales +5/round · Dual Milestones after R1 &amp; R3 · +1 Reroll on loss
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11px] text-slate-400">Shared Biomass Cap</label>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {BUDGET_PRESETS.map((cap) => {
+                      const active = roomConfig.biomassBudget === cap;
+                      return (
+                        <button
+                          key={cap}
+                          disabled={!isHost}
+                          onClick={() =>
+                            onUpdateRoomConfig({ ...roomConfig, biomassBudget: cap })
+                          }
+                          className={`h-8 rounded-lg border text-xs font-mono font-semibold tabular-nums transition-colors ${
                             active
                               ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
                               : "bg-[#06101a] border-slate-800 text-slate-400 hover:text-slate-200"
                           } ${isHost ? "cursor-pointer" : "cursor-default"}`}
                         >
-                          {slots} Slots
+                          {cap}
                         </button>
                       );
                     })}
                   </div>
                 </div>
               )}
-
-              {/* Shared Biomass Budget */}
-              <div className="flex flex-col gap-1.5">
-                <label className="text-[11px] text-slate-400">Shared Biomass Cap</label>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {BUDGET_PRESETS.map((cap) => {
-                    const active = roomConfig.biomassBudget === cap;
-                    return (
-                      <button
-                        key={cap}
-                        disabled={!isHost}
-                        onClick={() =>
-                          onUpdateRoomConfig({ ...roomConfig, biomassBudget: cap })
-                        }
-                        className={`h-8 rounded-lg border text-xs font-mono font-semibold tabular-nums transition-colors ${
-                          active
-                            ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
-                            : "bg-[#06101a] border-slate-800 text-slate-400 hover:text-slate-200"
-                        } ${isHost ? "cursor-pointer" : "cursor-default"}`}
-                      >
-                        {cap}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
 
               {/* Arena Toggles */}
               <div className="flex flex-col gap-2 pt-1">
@@ -717,7 +794,9 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                   className="w-full h-12 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 disabled:bg-slate-800 disabled:text-slate-500 active:scale-[0.985] text-slate-950 font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(34,211,238,0.24)] disabled:shadow-none transition-all cursor-pointer disabled:cursor-not-allowed"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  Start Match
+                  {roomConfig.mode === "DRAFT_GAUNTLET"
+                    ? "Start Draft Gauntlet"
+                    : "Start Match"}
                 </button>
                 <div className="text-center text-[11px] text-slate-400">
                   {totalFilled < 2
@@ -730,7 +809,9 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
             ) : (
               <div className="rounded-xl bg-[#0a1826] border border-slate-800 px-4 py-3.5 text-center text-xs text-slate-300">
                 {hostConnected
-                  ? "Connected to host. Customize your predator and mark Ready."
+                  ? roomConfig.mode === "DRAFT_GAUNTLET"
+                    ? "Connected to host. Mark Ready — Round 1 Draft starts when host launches."
+                    : "Connected to host. Customize your predator and mark Ready."
                   : "Joining room via P2P / encrypted relay..."}
               </div>
             )}

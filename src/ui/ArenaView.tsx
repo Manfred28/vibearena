@@ -19,6 +19,7 @@ import {
   Settings,
   LogOut,
   Eye,
+  Crown,
 } from "lucide-react";
 import {
   CORE_BODY_PLANS,
@@ -29,7 +30,11 @@ import {
 } from "../config.ts";
 import { soundEngine } from "../audio/soundEngine.ts";
 import type { NetworkDiagnosticsSummary } from "../net/diagnostics.ts";
-import type { MatchSpawnEntry, P2PNetworkManager } from "../net/network.ts";
+import type {
+  DraftSeriesState,
+  MatchSpawnEntry,
+  P2PNetworkManager,
+} from "../net/network.ts";
 import {
   SnapshotPacker,
   SnapshotUnpacker,
@@ -98,6 +103,15 @@ interface ArenaViewProps {
   onReturnToLobby?: () => void;
   onHostRematch?: () => void;
   onLeaveMultiplayer?: () => void;
+  draftSeries?: DraftSeriesState | null;
+  onMpMatchEnd?: (result: {
+    matchId: string;
+    winnerBlueprintId: string | null;
+    nemesisOrganId: OrganId | null;
+    nemesisDamage: number;
+  }) => void;
+  onHostNextDraftRound?: () => void;
+  onHostNewDraftSeries?: () => void;
 }
 
 interface HudState {
@@ -209,6 +223,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   onReturnToLobby,
   onHostRematch,
   onLeaveMultiplayer,
+  draftSeries = null,
+  onMpMatchEnd,
+  onHostNextDraftRound,
+  onHostNewDraftSeries,
 }) => {
   const isMultiplayer = Boolean(netManager && multiplayerSpawns && multiplayerSpawns.length > 0);
   const localCreatureId = useMemo(() => {
@@ -247,12 +265,14 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     opponentBlueprints,
     multiplayerSpawns,
     activeLocalBlueprint,
+    onMpMatchEnd,
   });
   simPropsRef.current = {
     playerBlueprint,
     opponentBlueprints,
     multiplayerSpawns,
     activeLocalBlueprint,
+    onMpMatchEnd,
   };
 
   const pointerScreenRef = useRef<{ x: number; y: number } | null>(null);
@@ -368,9 +388,19 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         }
       } else if (e.code === "Enter" && hud.winnerId !== null) {
         if (isMultiplayer) {
-          if (isHost && onHostRematch) {
-            e.preventDefault();
-            onHostRematch();
+          if (isHost) {
+            if (draftSeries) {
+              if (!draftSeries.seriesFinished && onHostNextDraftRound) {
+                e.preventDefault();
+                onHostNextDraftRound();
+              } else if (draftSeries.seriesFinished && onHostNewDraftSeries) {
+                e.preventDefault();
+                onHostNewDraftSeries();
+              }
+            } else if (onHostRematch) {
+              e.preventDefault();
+              onHostRematch();
+            }
           }
           return;
         }
@@ -394,6 +424,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     mode,
     isMultiplayer,
     isHost,
+    draftSeries,
+    onHostNextDraftRound,
+    onHostNewDraftSeries,
     onHostRematch,
     onMatchComplete,
     onRematch,
@@ -564,6 +597,14 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           if (unpacked.winnerId !== null && !koCause) {
             koCause = resolveKoCause(unpacked);
             syncHud(unpacked);
+            if (matchId) {
+              simPropsRef.current.onMpMatchEnd?.({
+                matchId,
+                winnerBlueprintId: unpacked.winnerId,
+                nemesisOrganId: unpacked.playerNemesisOrganId ?? null,
+                nemesisDamage: unpacked.playerNemesisDamage ?? 0,
+              });
+            }
           }
         };
       }
@@ -848,6 +889,14 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             if (latestSnap.winnerId !== null && !koCause) {
               koCause = resolveKoCause(latestSnap);
               syncHud(latestSnap);
+              if (isMultiplayer && matchId) {
+                simPropsRef.current.onMpMatchEnd?.({
+                  matchId,
+                  winnerBlueprintId: latestSnap.winnerId,
+                  nemesisOrganId: latestSnap.playerNemesisOrganId ?? null,
+                  nemesisDamage: latestSnap.playerNemesisDamage ?? 0,
+                });
+              }
             }
           } else if (
             winnerBroadcastsRemaining > 0 &&
@@ -1035,7 +1084,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           <div className="animate-hunt-banner text-center">
             <div className="text-xs font-mono tracking-[0.26em] text-cyan-300/90 uppercase">
               {isMultiplayer
-                ? (multiplayerSpawns?.length ?? 2) <= 2
+                ? draftSeries
+                  ? `Draft Round ${draftSeries.roundIndex + 1} of ${draftSeries.totalRounds}`
+                  : (multiplayerSpawns?.length ?? 2) <= 2
                   ? "Multiplayer 1v1 Duel"
                   : `Multiplayer ${multiplayerSpawns?.length}-Way FFA`
                 : mode === "GAUNTLET"
@@ -1177,6 +1228,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
         {/* Center Minimal Clock & Objective Line */}
         <div className="flex flex-col items-center text-center pt-0.5">
+          {isMultiplayer && draftSeries && (
+            <div className="text-[10px] font-mono font-bold tracking-wider uppercase text-amber-300/95 drop-shadow">
+              Draft Round {draftSeries.roundIndex + 1}/{draftSeries.totalRounds}
+            </div>
+          )}
           <div className="font-mono text-base font-bold tabular-nums text-slate-100 drop-shadow">
             {elapsedSec.toFixed(1)}s
           </div>
@@ -1586,24 +1642,42 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         <div className="absolute inset-0 z-30 bg-[#030910]/80 backdrop-blur-xs flex items-center justify-center p-4 animate-overlay-in">
           <div className="bg-[#091622] border border-slate-700/90 rounded-2xl p-6 w-[400px] text-center flex flex-col gap-4 shadow-2xl animate-game-in">
             <div className="flex flex-col items-center gap-2">
-              <div
-                className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
-                  playerWon
-                    ? "bg-cyan-500/18 text-cyan-300 border border-cyan-400/45"
-                    : "bg-rose-500/18 text-rose-300 border border-rose-400/45"
-                }`}
-              >
-                {playerWon ? <Trophy className="w-7 h-7" /> : <Skull className="w-7 h-7" />}
-              </div>
-              <h2 className="text-3xl font-display font-extrabold text-slate-50">
-                {isDraw
-                  ? "Draw"
-                  : isGauntletFinalWin
-                  ? "Apex Hunter"
-                  : playerWon
-                  ? "Victory"
-                  : "Eliminated"}
-              </h2>
+              {(() => {
+                const isMpSeriesChamp =
+                  isMultiplayer &&
+                  !!draftSeries?.seriesFinished &&
+                  draftSeries.championSlotId === localPeerId;
+                return (
+                  <>
+                    <div
+                      className={`w-14 h-14 rounded-2xl flex items-center justify-center ${
+                        isMpSeriesChamp
+                          ? "bg-amber-500/20 text-amber-300 border border-amber-400/50"
+                          : playerWon
+                          ? "bg-cyan-500/18 text-cyan-300 border border-cyan-400/45"
+                          : "bg-rose-500/18 text-rose-300 border border-rose-400/45"
+                      }`}
+                    >
+                      {isMpSeriesChamp || playerWon ? (
+                        <Trophy className="w-7 h-7" />
+                      ) : (
+                        <Skull className="w-7 h-7" />
+                      )}
+                    </div>
+                    <h2 className="text-3xl font-display font-extrabold text-slate-50">
+                      {isMpSeriesChamp
+                        ? "Series Champion"
+                        : isDraw
+                        ? "Draw"
+                        : isGauntletFinalWin
+                        ? "Apex Hunter"
+                        : playerWon
+                        ? "Victory"
+                        : "Eliminated"}
+                    </h2>
+                  </>
+                );
+              })()}
               <p className="text-sm text-slate-300">{hud.koCause}</p>
             </div>
 
@@ -1661,9 +1735,135 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               );
             })()}
 
+            {/* Multiplayer Draft Gauntlet Standings */}
+            {isMultiplayer && draftSeries && (() => {
+              const sorted = draftSeries.standings.slice().sort((a, b) => b.wins - a.wins);
+              const leaderWins = sorted[0]?.wins ?? 0;
+              return (
+                <div className="rounded-xl bg-[#06101a]/90 border border-slate-800 px-3.5 py-3 text-left flex flex-col gap-2">
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="text-amber-300 font-semibold flex items-center gap-1.5">
+                      <Crown className="w-3.5 h-3.5" />
+                      {draftSeries.seriesFinished
+                        ? draftSeries.championName
+                          ? `Champion: ${draftSeries.championName}`
+                          : "Series Complete"
+                        : `Series Standings · Round ${draftSeries.roundIndex + 1}/${draftSeries.totalRounds}`}
+                    </span>
+                    {!draftSeries.seriesFinished && !playerWon && (
+                      <span className="text-cyan-300">+1 Reroll next draft</span>
+                    )}
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    {sorted.map((s) => {
+                      const isSelf = s.slotId === localPeerId;
+                      const isChamp =
+                        draftSeries.seriesFinished && draftSeries.championSlotId === s.slotId;
+                      return (
+                        <div
+                          key={s.slotId}
+                          className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between text-xs ${
+                            isChamp
+                              ? "bg-amber-500/15 border-amber-400/50"
+                              : isSelf
+                              ? "bg-cyan-950/35 border-cyan-500/40"
+                              : "bg-slate-900/50 border-slate-800/80"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: s.color }}
+                            />
+                            <span className="font-medium text-slate-100 truncate">
+                              {s.name}
+                              {isSelf ? " (You)" : ""}
+                            </span>
+                            {!s.isHuman && (
+                              <span className="text-[10px] font-mono text-slate-500">AI</span>
+                            )}
+                          </div>
+                          <span
+                            className={`font-mono font-bold tabular-nums shrink-0 ${
+                              s.wins > 0 && s.wins === leaderWins
+                                ? "text-amber-300"
+                                : "text-slate-300"
+                            }`}
+                          >
+                            {s.wins} {s.wins === 1 ? "Win" : "Wins"}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="flex flex-col gap-2 pt-1">
               {isMultiplayer ? (
-                isHost ? (
+                draftSeries ? (
+                  isHost ? (
+                    draftSeries.seriesFinished ? (
+                      <>
+                        <button
+                          onClick={onHostNewDraftSeries}
+                          className="w-full py-3 px-4 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          Start New Draft Series
+                        </button>
+                        <button
+                          onClick={onReturnToLobby}
+                          className="w-full py-2.5 px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                          Back to Lobby
+                        </button>
+                        <span className="text-[11px] font-mono text-slate-500">
+                          Press Enter for a fresh draft series
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          onClick={onHostNextDraftRound}
+                          className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                        >
+                          <Sparkles className="w-4 h-4" />
+                          {draftSeries.roundIndex === 0 || draftSeries.roundIndex === 2
+                            ? `Milestone Draft · Round ${draftSeries.roundIndex + 2}/${draftSeries.totalRounds}`
+                            : `Next Round Draft · Round ${draftSeries.roundIndex + 2}/${draftSeries.totalRounds}`}
+                        </button>
+                        <button
+                          onClick={onReturnToLobby}
+                          className="w-full py-2.5 px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                        >
+                          <ArrowLeft className="w-4 h-4" />
+                          End Series &amp; Return to Lobby
+                        </button>
+                        <span className="text-[11px] font-mono text-slate-500">
+                          Press Enter to open Round {draftSeries.roundIndex + 2} Draft
+                        </span>
+                      </>
+                    )
+                  ) : (
+                    <>
+                      <div className="py-2.5 px-4 rounded-xl bg-slate-900/90 border border-slate-800 text-xs font-mono text-cyan-200">
+                        {draftSeries.seriesFinished
+                          ? "Series complete — waiting for host to start a new series or return to Lobby..."
+                          : `Waiting for host to open Round ${draftSeries.roundIndex + 2} Draft...`}
+                      </div>
+                      <button
+                        onClick={onLeaveMultiplayer ?? onBackToTitle}
+                        className="w-full py-2.5 px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="w-4 h-4" />
+                        Leave Room
+                      </button>
+                    </>
+                  )
+                ) : isHost ? (
                   <>
                     <button
                       onClick={onHostRematch}

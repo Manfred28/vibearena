@@ -41,14 +41,40 @@ export const PLAYER_COLORS = [
   "#2dd4bf", // Seafoam Teal
 ] as const;
 
-export type MultiplayerMode = "DUEL" | "CHAOS_PIT";
+export type MultiplayerMode = "DUEL" | "CHAOS_PIT" | "DRAFT_GAUNTLET";
 
 export interface RoomConfig {
   mode: MultiplayerMode;
   maxSlots: number;
   biomassBudget: number;
+  totalRounds?: number;
   enableArenaToys: boolean;
   enableBlooms: boolean;
+}
+
+export interface DraftPlayerStanding {
+  slotId: string;        // peerId for humans, botId for bots
+  isHuman: boolean;
+  name: string;
+  color: string;
+  wins: number;
+  roundReady: boolean;
+  bonusBiomass: number;
+  coreBodyPlan?: CoreBodyPlanId;
+}
+
+export interface DraftSeriesState {
+  seriesId: string;
+  roundIndex: number;    // 0-based (0..totalRounds - 1)
+  totalRounds: number;
+  seriesSeed: number;
+  standings: DraftPlayerStanding[];
+  lastRoundWinnerSlotId?: string | null;
+  lastRoundWinnerName?: string | null;
+  lastRoundMatchId?: string | null;
+  seriesFinished: boolean;
+  championSlotId?: string | null;
+  championName?: string | null;
 }
 
 export interface LobbyMember {
@@ -141,7 +167,8 @@ export type NetMessage =
       roomConfig: RoomConfig;
       members: LobbyMember[];
       bots: LobbyBotSlot[];
-      phase: "LOBBY" | "MATCH";
+      phase: "LOBBY" | "DRAFT" | "MATCH";
+      draftSeries?: DraftSeriesState;
       activeMatch?: {
         matchId: string;
         seed: number;
@@ -159,11 +186,29 @@ export type NetMessage =
       ready: boolean;
     }
   | {
+      type: "startDraftRound";
+      series: DraftSeriesState;
+      roomConfig: RoomConfig;
+    }
+  | {
+      type: "draftLockIn";
+      peerId: string;
+      blueprint: CreatureBlueprint;
+      bonusBiomass: number;
+      ready: boolean;
+    }
+  | {
+      type: "roundComplete";
+      matchId: string;
+      series: DraftSeriesState;
+    }
+  | {
       type: "startMatch";
       matchId: string;
       seed: number;
       roomConfig: RoomConfig;
       spawns: MatchSpawnEntry[];
+      draftSeries?: DraftSeriesState;
     }
   | {
       type: "rematch";
@@ -171,6 +216,7 @@ export type NetMessage =
       seed: number;
       roomConfig: RoomConfig;
       spawns: MatchSpawnEntry[];
+      draftSeries?: DraftSeriesState;
     }
   | {
       type: "returnToLobby";
