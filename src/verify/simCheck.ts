@@ -1,8 +1,17 @@
-import { CORE_BODY_PLANS, SIM_CONFIG } from "../config.ts";
-import { BOT_ARCHETYPES, computeBotInput } from "../sim/botAI.ts";
+import {
+  ALL_MUTATION_IDS,
+  ALL_ORGAN_IDS,
+  ALL_SYNERGY_IDS,
+  CORE_BODY_PLANS,
+  MUTATION_SPECS,
+  ORGAN_SPECS,
+  SIM_CONFIG,
+  SYNERGY_SPECS,
+} from "../config.ts";
+import { BOT_ARCHETYPES, PLAYER_STARTER_BLUEPRINT, computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation, EMPTY_INPUT } from "../sim/engine.ts";
 import { LAB_PRESETS } from "../sim/labPresets.ts";
-import { buildAttachedNode, validateOrganPlacement } from "../sim/organs.ts";
+import { buildAttachedNode, ORGAN_PLUGINS, validateOrganPlacement } from "../sim/organs.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type { ControlInput, CoreBodyPlanId, CreatureBlueprint, SimSnapshot } from "../sim/types.ts";
 
@@ -1553,8 +1562,222 @@ function checkInvariant18BombLobberMeleeCounterplay(): InvariantResult {
   };
 }
 
+function checkInvariant19ModuleRegistryAndSmoke(): InvariantResult {
+  const issues: string[] = [];
+  const expectedDepthBySize = { LARGE: 1, MEDIUM: 2, SMALL: 3 } as const;
+
+  for (const organId of ALL_ORGAN_IDS) {
+    const spec = ORGAN_SPECS[organId];
+    if (!spec) {
+      issues.push(`missing ORGAN_SPECS[${organId}]`);
+      continue;
+    }
+    if (
+      !Number.isFinite(spec.biomassCost) ||
+      spec.biomassCost <= 0 ||
+      !Number.isFinite(spec.limbMaxHp) ||
+      spec.limbMaxHp <= 0 ||
+      !Number.isFinite(spec.mass) ||
+      spec.mass <= 0 ||
+      !Number.isFinite(spec.radius) ||
+      spec.radius <= 0 ||
+      !Number.isFinite(spec.restitution) ||
+      spec.restitution < 0 ||
+      !Number.isFinite(spec.cooldownTicks) ||
+      spec.cooldownTicks < 0
+    ) {
+      issues.push(`invalid numeric spec on ${organId}`);
+    }
+    if (spec.maxDepth !== expectedDepthBySize[spec.sizeClass]) {
+      issues.push(`${organId}:sizeClass=${spec.sizeClass}/maxDepth=${spec.maxDepth}`);
+    }
+    if (!ORGAN_PLUGINS[organId]) {
+      issues.push(`missing ORGAN_PLUGINS[${organId}]`);
+    }
+
+    // Combat smoke test: mount organ on Drifter core + 2 rear Jets and run 180 ticks (3s) with active fire & boost
+    const core: CoreBodyPlanId = "DRIFTER";
+    const lead = buildAttachedNode({
+      nodeId: "n1",
+      parent: "CORE",
+      organId,
+      attachAngleRad: 0,
+      coreBodyPlan: core,
+    });
+    const j1 = buildAttachedNode({
+      nodeId: "n2",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: 145 * DEG,
+      coreBodyPlan: core,
+    });
+    const j2 = buildAttachedNode({
+      nodeId: "n3",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: -145 * DEG,
+      coreBodyPlan: core,
+    });
+    const nodes = [lead, j1, j2];
+    const mounted: typeof nodes = [];
+    for (const node of nodes) {
+      const check = validateOrganPlacement(mounted, node, SIM_CONFIG.sandboxBiomassCap, undefined, core);
+      if (!check.valid) {
+        issues.push(`smokePlacement(${organId}/${node.nodeId}):${check.reason}`);
+      }
+      mounted.push(node);
+    }
+
+    const smokeBp: CreatureBlueprint = {
+      id: `smoke-${organId}`,
+      name: `Smoke ${organId}`,
+      color: "#22d3ee",
+      coreBodyPlan: core,
+      organs: nodes,
+      mutations: [],
+    };
+    const sim = new ArenaSimulation(
+      [
+        { blueprint: smokeBp, isPlayer: false },
+        { blueprint: PLAYER_STARTER_BLUEPRINT, isPlayer: false },
+      ],
+      { seed: 700 + ALL_ORGAN_IDS.indexOf(organId), enableArenaToys: true, enableBlooms: false }
+    );
+    const maxBound = SIM_CONFIG.arenaRadius + 320;
+    let snap = sim.getSnapshot();
+    for (let t = 0; t < 180 && snap.winnerId === null; t++) {
+      const inputs: Record<number, ControlInput> = {};
+      for (const c of sim.creatures) {
+        if (c.isClone) continue;
+        const base = computeBotInput(c, snap);
+        inputs[c.id] =
+          c.blueprintId === smokeBp.id
+            ? { ...base, firePrimary: true, boost: t % 30 < 8 }
+            : base;
+      }
+      snap = sim.step(inputs);
+      if (hasAnyNonFinite(snap)) {
+        issues.push(`nonFinite(${organId})`);
+        break;
+      }
+      if (snap.creatures.some((c) => Math.hypot(c.x, c.y) > maxBound)) {
+        issues.push(`oob(${organId})`);
+        break;
+      }
+    }
+  }
+
+  for (const synId of ALL_SYNERGY_IDS) {
+    const syn = SYNERGY_SPECS[synId];
+    if (!syn || !ORGAN_SPECS[syn.organA] || !ORGAN_SPECS[syn.organB] || syn.organA === syn.organB) {
+      issues.push(`invalid SYNERGY_SPECS[${synId}]`);
+    }
+  }
+
+  for (const mutId of ALL_MUTATION_IDS) {
+    if (!MUTATION_SPECS[mutId]) {
+      issues.push(`missing MUTATION_SPECS[${mutId}]`);
+    }
+  }
+
+  return {
+    name: "19. Module, Synergy & Mutation Registry + Combat Smoke Proof",
+    passed: issues.length === 0,
+    detail:
+      issues.length === 0
+        ? `organs=${ALL_ORGAN_IDS.length}, synergies=${ALL_SYNERGY_IDS.length}, mutations=${ALL_MUTATION_IDS.length}, all valid & smoke-clean`
+        : issues.slice(0, 6).join("; "),
+  };
+}
+
+function checkInvariant20ArchetypeCounterplayCoverage(): InvariantResult {
+  // Diverse counter roster: fast melee pursuer, harpoon grappler, braced artillery, heavy grinder
+  const core: CoreBodyPlanId = "DART";
+  const pursuitDart: CreatureBlueprint = {
+    id: "counter-pursuit-dart",
+    name: "Pursuit Dart",
+    color: "#38bdf8",
+    coreBodyPlan: core,
+    organs: (() => {
+      const n1 = buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "CALCIFIED_SPINE", attachAngleRad: 0, coreBodyPlan: core });
+      const n2 = buildAttachedNode({ nodeId: "n2", parent: n1, organId: "BONE_SPIKE", attachAngleRad: 0, coreBodyPlan: core });
+      const n3 = buildAttachedNode({ nodeId: "n3", parent: "CORE", organId: "BONE_SPIKE", attachAngleRad: 55 * DEG, coreBodyPlan: core });
+      const n4 = buildAttachedNode({ nodeId: "n4", parent: "CORE", organId: "BONE_SPIKE", attachAngleRad: -55 * DEG, coreBodyPlan: core });
+      const n5 = buildAttachedNode({ nodeId: "n5", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: 120 * DEG, coreBodyPlan: core });
+      const n6 = buildAttachedNode({ nodeId: "n6", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: -120 * DEG, coreBodyPlan: core });
+      const n7 = buildAttachedNode({ nodeId: "n7", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: 180 * DEG, coreBodyPlan: core });
+      return [n1, n2, n3, n4, n5, n6, n7];
+    })(),
+    mutations: ["RIM_WALKER"],
+  };
+
+  const siegeMortar = LAB_PRESETS.find((p) => p.label === "Siege Mortar")?.bp;
+  const abyssalMaw = LAB_PRESETS.find((p) => p.label === "Abyssal Maw")?.bp;
+  const counters: Array<{ name: string; bp: CreatureBlueprint }> = [
+    { name: "PursuitDart", bp: pursuitDart },
+    { name: "Angler", bp: BOT_ARCHETYPES[2].blueprint },
+    ...(abyssalMaw ? [{ name: "AbyssalMaw", bp: abyssalMaw }] : []),
+    ...(siegeMortar ? [{ name: "SiegeMortar", bp: siegeMortar }] : []),
+  ];
+
+  const targets: Array<{ name: string; bp: CreatureBlueprint }> = [
+    ...BOT_ARCHETYPES.map((b) => ({ name: `BOT:${b.title}`, bp: b.blueprint })),
+    ...LAB_PRESETS.map((p) => ({ name: `LAB:${p.label}`, bp: p.bp })),
+  ];
+
+  const seeds = [2001, 2017, 2033, 2049, 2065, 2081];
+  const minCounterWins = Math.floor(seeds.length / 2) + 1; // >50% (4/6)
+  const uncountered: string[] = [];
+  let anyNonFinite = false;
+  let anyOob = false;
+
+  for (const target of targets) {
+    let foundCounter = false;
+    for (const counter of counters) {
+      if (counter.bp.id === target.bp.id) continue;
+      let wins = 0;
+      for (let i = 0; i < seeds.length; i++) {
+        const res = runHeadlessDuel(counter.bp, target.bp, seeds[i], true, true);
+        if (res.nonFinite) anyNonFinite = true;
+        if (res.outOfBounds) anyOob = true;
+        const cA = res.snapshot.creatures.find((c) => c.blueprintId === counter.bp.id);
+        const cB = res.snapshot.creatures.find((c) => c.blueprintId === target.bp.id);
+        if (cA && cB) {
+          if (cA.alive && !cB.alive) {
+            wins++;
+          } else if (cA.alive && cB.alive && cA.hp / cA.maxHp > cB.hp / cB.maxHp) {
+            wins++;
+          }
+        }
+        // Early-exit when mathematically impossible to reach >50% or already proven >50%
+        const remaining = seeds.length - 1 - i;
+        if (wins >= minCounterWins) {
+          foundCounter = true;
+          break;
+        }
+        if (wins + remaining < minCounterWins) {
+          break;
+        }
+      }
+      if (foundCounter) break;
+    }
+    if (!foundCounter) {
+      uncountered.push(target.name);
+    }
+  }
+
+  const passed = uncountered.length === 0 && !anyNonFinite && !anyOob;
+  return {
+    name: "20. Pre-Built Archetype Counterplay Coverage Proof",
+    passed,
+    detail: passed
+      ? `all ${targets.length} pre-built archetypes (${BOT_ARCHETYPES.length} bots + ${LAB_PRESETS.length} lab presets) have >50% counterplay`
+      : `uncountered=[${uncountered.join(", ")}], nonFinite=${anyNonFinite}, oob=${anyOob}`,
+  };
+}
+
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (18 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (20 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -1573,12 +1796,23 @@ function main(): void {
   const r16 = checkInvariant16AnatomicalSizeDepthAndSpineConduit();
   const r17 = checkInvariant17CoreBodyPlanAndBotParity(r9Wrap);
   const r18 = checkInvariant18BombLobberMeleeCounterplay();
+  const r19 = checkInvariant19ModuleRegistryAndSmoke();
+  const r20 = checkInvariant20ArchetypeCounterplayCoverage();
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
-    passed: !r9Wrap.anyNonFinite && r1.passed && r3.passed && r8.passed && r11.passed && r12.passed && r18.passed,
+    passed:
+      !r9Wrap.anyNonFinite &&
+      r1.passed &&
+      r3.passed &&
+      r8.passed &&
+      r11.passed &&
+      r12.passed &&
+      r18.passed &&
+      r19.passed &&
+      r20.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 18 unit proofs and 100+ open-water matches"
+      ? "0 NaN/Infinity values across all 20 unit proofs and 100+ open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -1601,6 +1835,8 @@ function main(): void {
     r16,
     r17,
     r18,
+    r19,
+    r20,
   ];
 
   let allPassed = true;
@@ -1613,7 +1849,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 18 PHYSICS, SEVERING, WHIP, CORE-PLAN, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 20 PHYSICS, MODULE, ARCHETYPE, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");
