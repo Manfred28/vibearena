@@ -235,30 +235,42 @@ function drawParallaxAbyssalMotes(
   camera: CameraState,
   timeSec: number
 ): void {
+  // 3 depth parallax layers: distant soft bokeh plankton, mid marine snow, near glowing spores
   const layers = [
-    { parallax: 0.22, count: 32, size: 1.5, alpha: 0.22, color: "#7dd3fc" },
-    { parallax: 0.48, count: 24, size: 2.2, alpha: 0.3, color: "#38bdf8" },
+    { parallax: 0.14, count: 22, size: 4.2, alpha: 0.08, color: "#0ea5e9", soft: true },
+    { parallax: 0.3, count: 36, size: 1.5, alpha: 0.24, color: "#7dd3fc", soft: false },
+    { parallax: 0.56, count: 24, size: 2.3, alpha: 0.32, color: "#38bdf8", soft: false },
   ];
-  const pad = 40;
+  const pad = 48;
   const spanX = width + pad * 2;
   const spanY = height + pad * 2;
 
   for (let l = 0; l < layers.length; l++) {
     const layer = layers[l];
-    ctx.fillStyle = layer.color;
     for (let i = 0; i < layer.count; i++) {
       const seedX = ((i * 317 + l * 997) % 1000) / 1000;
       const seedY = ((i * 613 + l * 431) % 1000) / 1000;
-      const driftX = Math.sin(timeSec * 0.4 + i) * 14;
-      const driftY = Math.cos(timeSec * 0.35 + i * 1.3) * 14;
+      const driftX = Math.sin(timeSec * (0.35 + l * 0.12) + i) * (12 + l * 4);
+      const driftY = Math.cos(timeSec * (0.3 + l * 0.1) + i * 1.3) * (12 + l * 4);
       const rawX = seedX * spanX - camera.x * layer.parallax + driftX;
       const rawY = seedY * spanY - camera.y * layer.parallax + driftY;
       const sx = (((rawX % spanX) + spanX) % spanX) - pad;
       const sy = (((rawY % spanY) + spanY) % spanY) - pad;
-      ctx.globalAlpha = layer.alpha * (0.65 + 0.35 * Math.sin(timeSec * 2 + i));
+      const shimmer = 0.62 + 0.38 * Math.sin(timeSec * (1.6 + l * 0.5) + i * 1.7);
+      const r = layer.size * (0.82 + ((i * 19) % 10) * 0.045);
+
+      ctx.globalAlpha = layer.alpha * shimmer;
+      ctx.fillStyle = layer.color;
       ctx.beginPath();
-      ctx.arc(sx, sy, layer.size, 0, Math.PI * 2);
+      ctx.arc(sx, sy, r, 0, Math.PI * 2);
       ctx.fill();
+
+      if (layer.soft) {
+        ctx.globalAlpha = layer.alpha * shimmer * 0.45;
+        ctx.beginPath();
+        ctx.arc(sx, sy, r * 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
   ctx.globalAlpha = 1;
@@ -273,26 +285,49 @@ function drawAbyssalStage(
   const arenaR = snapshot.arenaRadius;
   const currentR = snapshot.currentStartRadius;
 
-  // Deep pelagic water basin
-  const basinGrad = ctx.createRadialGradient(0, 0, 30, 0, 0, arenaR + 120);
-  basinGrad.addColorStop(0, "#0e2536");
-  basinGrad.addColorStop(0.55, "#091926");
-  basinGrad.addColorStop(0.88, "#07131e");
-  basinGrad.addColorStop(1, "#040a11");
+  // Deep pelagic water basin with layered bathymetric depth gradient
+  const basinGrad = ctx.createRadialGradient(-arenaR * 0.12, -arenaR * 0.14, 28, 0, 0, arenaR + 140);
+  basinGrad.addColorStop(0, "#102c40");
+  basinGrad.addColorStop(0.38, "#0b2030");
+  basinGrad.addColorStop(0.74, "#081622");
+  basinGrad.addColorStop(0.92, "#06101a");
+  basinGrad.addColorStop(1, "#03080e");
   ctx.fillStyle = basinGrad;
   ctx.beginPath();
-  ctx.arc(0, 0, arenaR + 120, 0, Math.PI * 2);
+  ctx.arc(0, 0, arenaR + 140, 0, Math.PI * 2);
   ctx.fill();
 
-  // Subtle pelagic coordinate grid so movement & chasing read crisply
+  // Clipped interior pelagic floor details
   ctx.save();
   ctx.beginPath();
   ctx.arc(0, 0, arenaR, 0, Math.PI * 2);
   ctx.clip();
 
+  // Gently drifting abyssal caustic light bands (deep-sea sunlight refraction)
+  if (!isTestDrive) {
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    for (let c = 0; c < 4; c++) {
+      const ang = c * 1.57 + timeSec * (0.04 + c * 0.012);
+      const cx = Math.cos(ang) * arenaR * 0.36;
+      const cy = Math.sin(ang * 0.85) * arenaR * 0.34;
+      const rad = 340 + c * 65 + Math.sin(timeSec * 0.7 + c) * 35;
+      const causticGrad = ctx.createRadialGradient(cx, cy, 10, cx, cy, rad);
+      causticGrad.addColorStop(0, "rgba(56, 189, 248, 0.042)");
+      causticGrad.addColorStop(0.55, "rgba(20, 184, 166, 0.018)");
+      causticGrad.addColorStop(1, "rgba(6, 14, 22, 0)");
+      ctx.fillStyle = causticGrad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Subtle pelagic coordinate grid + crosshair intersections so velocity reads crisply
   const gridStep = isTestDrive ? 100 : 180;
-  ctx.strokeStyle = "rgba(56, 189, 248, 0.055)";
-  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.045)";
+  ctx.lineWidth = 1.1;
   ctx.beginPath();
   for (let g = -arenaR; g <= arenaR; g += gridStep) {
     ctx.moveTo(g, -arenaR);
@@ -302,33 +337,60 @@ function drawAbyssalStage(
   }
   ctx.stroke();
 
+  // Subtle glowing depth nodes at major grid intersections
+  if (!isTestDrive) {
+    ctx.fillStyle = "rgba(125, 211, 252, 0.11)";
+    for (let gx = -arenaR + gridStep; gx < arenaR; gx += gridStep * 2) {
+      for (let gy = -arenaR + gridStep; gy < arenaR; gy += gridStep * 2) {
+        if (gx * gx + gy * gy > currentR * currentR) continue;
+        ctx.fillRect(gx - 1.5, gy - 1.5, 3, 3);
+      }
+    }
+  }
+
   // Concentric depth sonar rings
   const ringCount = isTestDrive ? 3 : 5;
   for (let i = 1; i <= ringCount; i++) {
     const ringR = (currentR * i) / (ringCount + 0.3);
-    ctx.strokeStyle = `rgba(56, 189, 248, ${(0.075 - i * 0.008).toFixed(3)})`;
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([16, 22]);
-    ctx.lineDashOffset = (i % 2 === 0 ? 1 : -1) * timeSec * 14;
+    ctx.strokeStyle = `rgba(56, 189, 248, ${(0.072 - i * 0.008).toFixed(3)})`;
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([16, 24]);
+    ctx.lineDashOffset = (i % 2 === 0 ? 1 : -1) * timeSec * 12;
     ctx.beginPath();
     ctx.arc(0, 0, Math.max(16, ringR), 0, Math.PI * 2);
     ctx.stroke();
   }
   ctx.setLineDash([]);
 
-  // Center Apex Bloom landmark medallion at (0, 0)
+  // Center Apex Bloom sanctuary medallion at (0, 0)
   if (!isTestDrive) {
-    ctx.strokeStyle = "rgba(251, 191, 36, 0.14)";
-    ctx.lineWidth = 1.8;
+    const medPulse = 1 + Math.sin(timeSec * 2.2) * 0.04;
+    const medGlow = ctx.createRadialGradient(0, 0, 6, 0, 0, 74 * medPulse);
+    medGlow.addColorStop(0, "rgba(251, 191, 36, 0.08)");
+    medGlow.addColorStop(1, "rgba(251, 191, 36, 0)");
+    ctx.fillStyle = medGlow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 74 * medPulse, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.16)";
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.arc(0, 0, 52, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.strokeStyle = "rgba(251, 191, 36, 0.09)";
+
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.1)";
+    ctx.setLineDash([6, 8]);
     ctx.beginPath();
-    ctx.moveTo(-22, 0);
-    ctx.lineTo(22, 0);
-    ctx.moveTo(0, -22);
-    ctx.lineTo(0, 22);
+    ctx.arc(0, 0, 34, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    ctx.beginPath();
+    ctx.moveTo(-18, 0);
+    ctx.lineTo(18, 0);
+    ctx.moveTo(0, -18);
+    ctx.lineTo(0, 18);
     ctx.stroke();
   }
   ctx.restore();
@@ -344,17 +406,18 @@ function drawAbyssalStage(
     return;
   }
 
-  // Soft Inward Abyssal Current band (between currentR = 1040 and arenaR = 1150) — NO lethal lava!
-  const currentBand = ctx.createRadialGradient(0, 0, currentR - 15, 0, 0, arenaR + 40);
+  // Soft Inward Abyssal Current band (between currentR = 1040 and arenaR = 1150)
+  const currentBand = ctx.createRadialGradient(0, 0, currentR - 18, 0, 0, arenaR + 48);
   currentBand.addColorStop(0, "rgba(20, 184, 166, 0)");
-  currentBand.addColorStop(0.55, "rgba(20, 184, 166, 0.12)");
-  currentBand.addColorStop(1, "rgba(13, 148, 136, 0.28)");
+  currentBand.addColorStop(0.5, "rgba(20, 184, 166, 0.12)");
+  currentBand.addColorStop(0.85, "rgba(13, 148, 136, 0.25)");
+  currentBand.addColorStop(1, "rgba(6, 78, 92, 0.38)");
   ctx.fillStyle = currentBand;
   ctx.beginPath();
-  ctx.arc(0, 0, arenaR + 40, 0, Math.PI * 2);
+  ctx.arc(0, 0, arenaR + 48, 0, Math.PI * 2);
   ctx.fill();
 
-  // Flowing teal current stream arcs sweeping gently around the outer basin
+  // Flowing teal current stream arcs sweeping smoothly around the outer basin
   ctx.save();
   ctx.lineCap = "round";
   for (let band = 0; band < 3; band++) {
@@ -372,9 +435,9 @@ function drawAbyssalStage(
 
   // Subtle inward-pointing current chevron markers around the perimeter
   const markerCount = 24;
-  ctx.strokeStyle = "rgba(94, 234, 212, 0.34)";
-  ctx.lineWidth = 2.2;
-  const waveShift = ((timeSec * 18) % 24);
+  ctx.strokeStyle = "rgba(94, 234, 212, 0.36)";
+  ctx.lineWidth = 2.1;
+  const waveShift = (timeSec * 18) % 24;
   for (let m = 0; m < markerCount; m++) {
     const ang = (m / markerCount) * Math.PI * 2;
     const mr = currentR + 54 - waveShift;
@@ -382,11 +445,11 @@ function drawAbyssalStage(
     const cy = Math.sin(ang) * mr;
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(ang + Math.PI); // Point inward
+    ctx.rotate(ang + Math.PI);
     ctx.beginPath();
-    ctx.moveTo(-7, -7);
+    ctx.moveTo(-7, -6.5);
     ctx.lineTo(4, 0);
-    ctx.lineTo(-7, 7);
+    ctx.lineTo(-7, 6.5);
     ctx.stroke();
     ctx.restore();
   }
@@ -400,65 +463,104 @@ function drawBiomassBlooms(
 ): void {
   for (let i = 0; i < blooms.length; i++) {
     const b = blooms[i];
-    const pulse = 1 + Math.sin(timeSec * 5.2 + b.pulsePhase) * 0.1;
+    const pulse = 1 + Math.sin(timeSec * 4.8 + b.pulsePhase) * 0.09;
     const r = b.radius * pulse;
     const primary = b.isApex ? "#fbbf24" : "#34d399";
+    const secondary = b.isApex ? "#f59e0b" : "#0d9488";
     const coreCol = b.isApex ? "#fef9c3" : "#d1fae5";
 
     ctx.save();
     ctx.translate(b.x, b.y);
 
-    // Radiant water glow
-    const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, r * 2.4);
-    halo.addColorStop(0, hexToRgba(primary, b.isApex ? 0.55 : 0.4));
+    // Expanding bioluminescent water ripple ring
+    const rippleT = (timeSec * 0.65 + b.pulsePhase) % 1;
+    ctx.strokeStyle = hexToRgba(primary, (1 - rippleT) * 0.38);
+    ctx.lineWidth = 2 * (1 - rippleT * 0.5);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * (1.05 + rippleT * 1.45), 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Radiant water halo
+    const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, r * 2.6);
+    halo.addColorStop(0, hexToRgba(primary, b.isApex ? 0.56 : 0.42));
+    halo.addColorStop(0.5, hexToRgba(secondary, b.isApex ? 0.22 : 0.16));
     halo.addColorStop(1, hexToRgba(primary, 0));
     ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(0, 0, r * 2.4, 0, Math.PI * 2);
+    ctx.arc(0, 0, r * 2.6, 0, Math.PI * 2);
     ctx.fill();
 
-    // Rotating outer pollen ring
-    ctx.save();
-    ctx.rotate(timeSec * (b.isApex ? 1.2 : 0.7) + b.pulsePhase);
-    ctx.strokeStyle = hexToRgba(primary, 0.65);
-    ctx.lineWidth = 2;
-    ctx.setLineDash([8, 8]);
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 1.32, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Blooming organic petals
-    const petals = b.isApex ? 8 : 6;
-    ctx.fillStyle = hexToRgba(primary, 0.78);
-    ctx.strokeStyle = coreCol;
-    ctx.lineWidth = 1.8;
-    ctx.beginPath();
-    for (let p = 0; p <= petals * 4; p++) {
-      const th = (p / (petals * 4)) * Math.PI * 2;
-      const rad = r * (0.72 + Math.abs(Math.sin(th * (petals / 2))) * 0.36);
-      const px = Math.cos(th) * rad;
-      const py = Math.sin(th) * rad;
-      if (p === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
+    // Orbiting luminous pollen spores
+    const sporeCount = b.isApex ? 7 : 5;
+    for (let s = 0; s < sporeCount; s++) {
+      const sa = timeSec * (b.isApex ? 1.5 : 1.05) + (s / sporeCount) * Math.PI * 2 + b.pulsePhase;
+      const sr = r * (1.36 + Math.sin(timeSec * 3.5 + s * 2) * 0.14);
+      ctx.fillStyle = s % 2 === 0 ? coreCol : primary;
+      ctx.globalAlpha = 0.78;
+      ctx.beginPath();
+      ctx.arc(Math.cos(sa) * sr, Math.sin(sa) * sr, b.isApex ? 2.6 : 2.1, 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Outer translucent lotus corolla
+    const petals = b.isApex ? 8 : 6;
+    ctx.save();
+    ctx.rotate(timeSec * (b.isApex ? 0.95 : 0.58) + b.pulsePhase);
+    for (let p = 0; p < petals; p++) {
+      ctx.save();
+      ctx.rotate((p / petals) * Math.PI * 2);
+      const petalGrad = ctx.createLinearGradient(0, 0, r * 1.18, 0);
+      petalGrad.addColorStop(0, hexToRgba(coreCol, 0.9));
+      petalGrad.addColorStop(0.55, hexToRgba(primary, 0.72));
+      petalGrad.addColorStop(1, hexToRgba(secondary, 0.28));
+      ctx.fillStyle = petalGrad;
+      ctx.strokeStyle = hexToRgba(coreCol, 0.75);
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(r * 0.62, -r * 0.36, r * 1.12, 0);
+      ctx.quadraticCurveTo(r * 0.62, r * 0.36, 0, 0);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
     ctx.restore();
 
-    // Luminous nutrient nucleus
-    ctx.fillStyle = coreCol;
+    // Counter-rotating inner lotus petals
+    ctx.save();
+    ctx.rotate(-timeSec * (b.isApex ? 0.75 : 0.48) + b.pulsePhase);
+    for (let p = 0; p < petals; p++) {
+      ctx.save();
+      ctx.rotate(((p + 0.5) / petals) * Math.PI * 2);
+      ctx.fillStyle = hexToRgba(coreCol, 0.55);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(r * 0.36, -r * 0.2, r * 0.68, 0);
+      ctx.quadraticCurveTo(r * 0.36, r * 0.2, 0, 0);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+
+    // Luminous nutrient crystal heart
+    const heartGrad = ctx.createRadialGradient(-2, -2, 1, 0, 0, r * 0.42);
+    heartGrad.addColorStop(0, "#ffffff");
+    heartGrad.addColorStop(0.55, coreCol);
+    heartGrad.addColorStop(1, primary);
+    ctx.fillStyle = heartGrad;
     ctx.beginPath();
-    ctx.arc(0, 0, r * 0.36, 0, Math.PI * 2);
+    ctx.arc(0, 0, r * 0.38, 0, Math.PI * 2);
     ctx.fill();
 
-    // Compact label for Apex Bloom
     if (b.isApex) {
       ctx.font = '800 11px "Outfit", system-ui, sans-serif';
       ctx.textAlign = "center";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(4, 10, 16, 0.85)";
+      ctx.strokeText("APEX BLOOM", 0, -r - 15);
       ctx.fillStyle = "#fef08a";
-      ctx.fillText("APEX BLOOM", 0, -r - 14);
+      ctx.fillText("APEX BLOOM", 0, -r - 15);
     }
 
     ctx.restore();
@@ -473,45 +575,62 @@ function drawEdibleScrap(
   for (let i = 0; i < scraps.length; i++) {
     const s = scraps[i];
     const fade = Math.min(1, s.ticksRemaining / 90);
-    const pulse = 1 + Math.sin(timeSec * 8 + s.id) * 0.1;
+    const pulse = 1 + Math.sin(timeSec * 7.5 + s.id) * 0.1;
 
     ctx.save();
     ctx.globalAlpha = fade;
     ctx.translate(s.x, s.y);
 
-    // Emerald edible beacon halo
-    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, s.radius * 2.1 * pulse);
-    glow.addColorStop(0, "rgba(52, 211, 153, 0.45)");
+    // Soft emerald edible halo
+    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, s.radius * 2.2 * pulse);
+    glow.addColorStop(0, "rgba(52, 211, 153, 0.48)");
+    glow.addColorStop(0.6, "rgba(16, 185, 129, 0.14)");
     glow.addColorStop(1, "rgba(52, 211, 153, 0)");
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(0, 0, s.radius * 2.1 * pulse, 0, Math.PI * 2);
+    ctx.arc(0, 0, s.radius * 2.2 * pulse, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.rotate(s.angle);
-    // Tumbling severed bio-chunk polygon
-    ctx.fillStyle = s.color;
-    ctx.strokeStyle = "#d1fae5";
-    ctx.lineWidth = 1.6;
+
+    // Trailing severed tissue wisps
+    ctx.strokeStyle = hexToRgba(s.color, 0.55);
+    ctx.lineWidth = 1.4;
+    ctx.lineCap = "round";
+    for (const wy of [-3, 3]) {
+      ctx.beginPath();
+      ctx.moveTo(-s.radius * 0.65, wy);
+      ctx.quadraticCurveTo(
+        -s.radius * 1.15,
+        wy + Math.sin(timeSec * 10 + s.id + wy) * 3,
+        -s.radius * 1.5,
+        wy * 0.7
+      );
+      ctx.stroke();
+    }
+
+    // Organic translucent bio-chunk with specular sheen
+    const chunkGrad = ctx.createRadialGradient(-2, -2, 1, 0, 0, s.radius * 1.05);
+    chunkGrad.addColorStop(0, "#ecfdf5");
+    chunkGrad.addColorStop(0.45, s.color);
+    chunkGrad.addColorStop(1, "#064e3b");
+    ctx.fillStyle = chunkGrad;
+    ctx.strokeStyle = "#a7f3d0";
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(s.radius * 0.95, 0);
-    ctx.lineTo(s.radius * 0.25, -s.radius * 0.78);
-    ctx.lineTo(-s.radius * 0.8, -s.radius * 0.42);
-    ctx.lineTo(-s.radius * 0.65, s.radius * 0.62);
-    ctx.lineTo(s.radius * 0.35, s.radius * 0.72);
+    ctx.moveTo(s.radius * 0.96, 0);
+    ctx.quadraticCurveTo(s.radius * 0.58, -s.radius * 0.85, -s.radius * 0.1, -s.radius * 0.74);
+    ctx.quadraticCurveTo(-s.radius * 0.9, -s.radius * 0.5, -s.radius * 0.72, s.radius * 0.45);
+    ctx.quadraticCurveTo(-s.radius * 0.15, s.radius * 0.88, s.radius * 0.55, s.radius * 0.62);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Small "+" heal cross glint
-    ctx.strokeStyle = "#ecfdf5";
-    ctx.lineWidth = 1.5;
+    // Inner bright bio-nucleus glint
+    ctx.fillStyle = "#ecfdf5";
     ctx.beginPath();
-    ctx.moveTo(-3, 0);
-    ctx.lineTo(3, 0);
-    ctx.moveTo(0, -3);
-    ctx.lineTo(0, 3);
-    ctx.stroke();
+    ctx.arc(s.radius * 0.15, -s.radius * 0.15, s.radius * 0.24, 0, Math.PI * 2);
+    ctx.fill();
 
     ctx.restore();
   }
@@ -528,25 +647,55 @@ function drawArenaToys(
     ctx.translate(toy.x, toy.y);
 
     if (toy.kind === "REEF_ROCK") {
-      // Static Abyssal Reef Rock (craggy layered solid cover, gentle bounce e = 0.7)
+      // Layered Abyssal Volcanic Reef Rock + swaying bioluminescent coral fronds
       const flash = toy.flashTicks > 0;
       const r = toy.radius;
 
-      // Deep seabed shadow
-      const shadow = ctx.createRadialGradient(0, 0, r * 0.65, 0, 0, r * 1.45);
-      shadow.addColorStop(0, "rgba(2, 6, 12, 0.65)");
+      // Deep bathymetric drop shadow
+      const shadow = ctx.createRadialGradient(5, 7, r * 0.55, 5, 7, r * 1.52);
+      shadow.addColorStop(0, "rgba(2, 6, 12, 0.72)");
+      shadow.addColorStop(0.7, "rgba(2, 6, 12, 0.24)");
       shadow.addColorStop(1, "rgba(2, 6, 12, 0)");
       ctx.fillStyle = shadow;
       ctx.beginPath();
-      ctx.arc(0, 0, r * 1.45, 0, Math.PI * 2);
+      ctx.arc(5, 7, r * 1.52, 0, Math.PI * 2);
       ctx.fill();
 
-      // Craggy basalt silhouette
+      // Gently swaying bioluminescent sea-fronds peeking from under reef edge
+      ctx.lineCap = "round";
+      for (let f = 0; f < 5; f++) {
+        const fa = (f / 5) * Math.PI * 2 + toy.id * 1.1;
+        const sway = Math.sin(timeSec * 2.4 + f * 1.7 + toy.id) * 0.24;
+        const bx = Math.cos(fa) * r * 0.88;
+        const by = Math.sin(fa) * r * 0.88;
+        const tx = Math.cos(fa + sway) * r * 1.19;
+        const ty = Math.sin(fa + sway) * r * 1.19;
+        ctx.strokeStyle = f % 2 === 0 ? "rgba(45, 212, 191, 0.42)" : "rgba(56, 189, 248, 0.34)";
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(bx, by);
+        ctx.quadraticCurveTo(
+          (bx + tx) * 0.5 - Math.sin(fa) * 5,
+          (by + ty) * 0.5 + Math.cos(fa) * 5,
+          tx,
+          ty
+        );
+        ctx.stroke();
+        ctx.fillStyle = f % 2 === 0 ? "rgba(153, 246, 228, 0.65)" : "rgba(125, 211, 252, 0.55)";
+        ctx.beginPath();
+        ctx.arc(tx, ty, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Outer craggy basalt silhouette
       ctx.beginPath();
-      const verts = 14;
+      const verts = 16;
       for (let v = 0; v <= verts; v++) {
         const theta = (v / verts) * Math.PI * 2;
-        const crag = 0.91 + Math.sin(theta * 5 + toy.id) * 0.06 + Math.cos(theta * 3 - toy.id) * 0.04;
+        const crag =
+          0.92 +
+          Math.sin(theta * 5 + toy.id) * 0.055 +
+          Math.cos(theta * 3 - toy.id) * 0.04;
         const px = Math.cos(theta) * r * crag;
         const py = Math.sin(theta) * r * crag;
         if (v === 0) ctx.moveTo(px, py);
@@ -554,61 +703,110 @@ function drawArenaToys(
       }
       ctx.closePath();
 
-      const rockGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, 6, 0, 0, r);
-      rockGrad.addColorStop(0, flash ? "#94a3b8" : "#334155");
-      rockGrad.addColorStop(0.6, "#1e293b");
-      rockGrad.addColorStop(1, "#0f172a");
+      const rockGrad = ctx.createRadialGradient(-r * 0.28, -r * 0.28, 5, 0, 0, r * 1.05);
+      rockGrad.addColorStop(0, flash ? "#cbd5e1" : "#3b4c63");
+      rockGrad.addColorStop(0.55, "#1e293b");
+      rockGrad.addColorStop(1, "#0b1322");
       ctx.fillStyle = rockGrad;
       ctx.fill();
-      ctx.strokeStyle = flash ? "#e2e8f0" : "#475569";
-      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = flash ? "#f8fafc" : "#475569";
+      ctx.lineWidth = 2.4;
       ctx.stroke();
 
-      // Inner rocky ridge & subtle bioluminescent algae veins
-      ctx.strokeStyle = "rgba(45, 212, 191, 0.26)";
+      // Raised inner basalt plateau shelf with top-left light catch
+      ctx.beginPath();
+      for (let v = 0; v <= 10; v++) {
+        const theta = (v / 10) * Math.PI * 2;
+        const pr = r * (0.56 + Math.sin(theta * 4 + toy.id * 2) * 0.07);
+        const px = -r * 0.08 + Math.cos(theta) * pr;
+        const py = -r * 0.08 + Math.sin(theta) * pr;
+        if (v === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = flash ? "rgba(226, 232, 240, 0.35)" : "rgba(51, 65, 85, 0.62)";
+      ctx.fill();
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+
+      // Bioluminescent hydrothermal lichen veins & barnacle pores
+      ctx.strokeStyle = "rgba(45, 212, 191, 0.38)";
       ctx.lineWidth = 1.6;
       ctx.beginPath();
-      ctx.arc(-4, -4, r * 0.56, 0.4, 2.5);
+      ctx.arc(-4, -4, r * 0.44, 0.3, 2.3);
       ctx.stroke();
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.3)";
       ctx.beginPath();
-      ctx.arc(6, 5, r * 0.36, 3.2, 5.4);
+      ctx.arc(6, 5, r * 0.3, 3.1, 5.2);
       ctx.stroke();
+
+      // Subtle glowing coral barnacle dots
+      for (let b = 0; b < 3; b++) {
+        const ba = toy.id * 2.1 + b * 2.2;
+        const br = r * 0.34;
+        ctx.fillStyle = "rgba(94, 234, 212, 0.42)";
+        ctx.beginPath();
+        ctx.arc(Math.cos(ba) * br, Math.sin(ba) * br, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
     } else {
-      // Drifting Explosive Spore Mine
+      // Drifting Explosive Spore Mine — barbed abyssal sea-urchin pod
       if (toy.disabledTicks > 0) {
         const progress = 1 - toy.disabledTicks / SIM_CONFIG.sporeMineRespawnTicks;
-        ctx.strokeStyle = "rgba(251, 146, 60, 0.35)";
-        ctx.lineWidth = 2;
+        ctx.fillStyle = "rgba(251, 146, 60, 0.08)";
         ctx.beginPath();
-        ctx.arc(0, 0, toy.radius * 0.7, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
+        ctx.arc(0, 0, toy.radius * (0.4 + progress * 0.35), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(251, 146, 60, 0.48)";
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, toy.radius * 0.72, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
         ctx.stroke();
       } else {
-        ctx.rotate(toy.angle + timeSec * 0.5);
-        const pulse = 1 + Math.sin(timeSec * 8 + toy.pulsePhase) * 0.08;
+        ctx.rotate(toy.angle + timeSec * 0.45);
+        const pulse = 1 + Math.sin(timeSec * 8 + toy.pulsePhase) * 0.075;
         const r = toy.radius * pulse;
 
-        const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, r * 1.75);
-        glow.addColorStop(0, "rgba(251, 146, 60, 0.35)");
+        // Warm danger aura
+        const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, r * 1.9);
+        glow.addColorStop(0, "rgba(251, 146, 60, 0.44)");
+        glow.addColorStop(0.55, "rgba(234, 88, 12, 0.14)");
         glow.addColorStop(1, "rgba(251, 146, 60, 0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(0, 0, r * 1.75, 0, Math.PI * 2);
+        ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.strokeStyle = "#fdba74";
-        ctx.lineWidth = 2.6;
+        // 8 tapered barbed trigger spines with glowing amber sensor tips
         for (let s = 0; s < 8; s++) {
           const a = (s / 8) * Math.PI * 2;
+          ctx.save();
+          ctx.rotate(a);
+          ctx.fillStyle = "#9a3412";
+          ctx.strokeStyle = "#fdba74";
+          ctx.lineWidth = 1.1;
           ctx.beginPath();
-          ctx.moveTo(Math.cos(a) * (r * 0.7), Math.sin(a) * (r * 0.7));
-          ctx.lineTo(Math.cos(a) * (r * 1.24), Math.sin(a) * (r * 1.24));
+          ctx.moveTo(r * 0.72, -3.1);
+          ctx.lineTo(r * 1.28, 0);
+          ctx.lineTo(r * 0.72, 3.1);
+          ctx.closePath();
+          ctx.fill();
           ctx.stroke();
+
+          ctx.fillStyle = "#fef08a";
+          ctx.beginPath();
+          ctx.arc(r * 1.26, 0, 1.7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
         }
 
-        const mineGrad = ctx.createRadialGradient(-2, -2, 2, 0, 0, r);
-        mineGrad.addColorStop(0, "#fef08a");
-        mineGrad.addColorStop(0.5, "#f97316");
-        mineGrad.addColorStop(1, "#7c2d12");
+        // Translucent pressurized amber-crimson body
+        const mineGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, 2, 0, 0, r);
+        mineGrad.addColorStop(0, "#fef9c3");
+        mineGrad.addColorStop(0.38, "#f97316");
+        mineGrad.addColorStop(0.8, "#9a3412");
+        mineGrad.addColorStop(1, "#431407");
         ctx.fillStyle = mineGrad;
         ctx.beginPath();
         ctx.arc(0, 0, r, 0, Math.PI * 2);
@@ -616,6 +814,15 @@ function drawArenaToys(
         ctx.strokeStyle = "#fed7aa";
         ctx.lineWidth = 1.8;
         ctx.stroke();
+
+        // Internal pressurized spore vacuoles
+        for (let v = 0; v < 3; v++) {
+          const va = (v / 3) * Math.PI * 2 + timeSec * 1.2;
+          ctx.fillStyle = "rgba(254, 240, 138, 0.45)";
+          ctx.beginPath();
+          ctx.arc(Math.cos(va) * r * 0.34, Math.sin(va) * r * 0.34, r * 0.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
 
@@ -656,26 +863,28 @@ function drawTethers(
     const strokeColor = tension > 0.55 ? "#fbbf24" : "#2dd4bf";
 
     ctx.save();
+    // Outer bioluminescent tendon glow
     ctx.strokeStyle = strokeColor;
-    ctx.globalAlpha = 0.28;
-    ctx.lineWidth = 10;
+    ctx.globalAlpha = 0.24 + tension * 0.14;
+    ctx.lineWidth = 10 + tension * 3;
     ctx.lineCap = "round";
     ctx.beginPath();
     ctx.moveTo(ax, ay);
     ctx.lineTo(bx, by);
     ctx.stroke();
 
+    // Vibrating organic sinew cable
     ctx.globalAlpha = 0.96;
-    ctx.lineWidth = 2.8 + tension * 1.6;
+    ctx.lineWidth = 2.6 + tension * 1.6;
     ctx.beginPath();
-    const segments = 14;
+    const segments = 16;
     const perpX = dist > 1 ? -(by - ay) / dist : 0;
     const perpY = dist > 1 ? (bx - ax) / dist : 1;
-    const amp = (1 - tension * 0.65) * 5.5;
+    const amp = (1 - tension * 0.65) * 5.2;
     for (let s = 0; s <= segments; s++) {
       const frac = s / segments;
       const wave =
-        Math.sin(frac * Math.PI) * Math.sin(frac * 18 - timeSec * 24) * amp;
+        Math.sin(frac * Math.PI) * Math.sin(frac * 18 - timeSec * 26) * amp;
       const px = ax + (bx - ax) * frac + perpX * wave;
       const py = ay + (by - ay) * frac + perpY * wave;
       if (s === 0) ctx.moveTo(px, py);
@@ -683,10 +892,27 @@ function drawTethers(
     }
     ctx.stroke();
 
+    // Traveling tension pulses gliding from target back to winch
+    ctx.fillStyle = "#ffffff";
+    for (let p = 0; p < 3; p++) {
+      const frac = 1 - ((timeSec * (1.8 + tension * 1.4) + p / 3) % 1);
+      const px = ax + (bx - ax) * frac;
+      const py = ay + (by - ay) * frac;
+      ctx.globalAlpha = 0.85 * Math.sin(frac * Math.PI);
+      ctx.beginPath();
+      ctx.arc(px, py, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Latched barb anchor ring at target
+    ctx.globalAlpha = 1;
     ctx.fillStyle = strokeColor;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(bx, by, 5.5, 0, Math.PI * 2);
+    ctx.arc(bx, by, 5.2, 0, Math.PI * 2);
     ctx.fill();
+    ctx.stroke();
     ctx.restore();
   }
 }
@@ -819,28 +1045,62 @@ function drawCreature(
     );
   }
 
-  // 3. Soft-body wobbling cell membrane around Core
+  // 3. Living Organism Core Body-Plan (distinct Dart / Drifter / Leviathan silhouette + internal organelles)
   const r = creature.coreRadius;
-  const lobes = 28;
+  const speed = Math.hypot(creature.vx, creature.vy);
   ctx.save();
   ctx.translate(creature.x, creature.y);
   ctx.rotate(creature.angle);
 
-  const auraRadius = creature.isPlayer ? r * 1.9 : r * 1.55;
-  const auraGrad = ctx.createRadialGradient(0, 0, r * 0.4, 0, 0, auraRadius);
-  auraGrad.addColorStop(0, hexToRgba(creature.color, creature.isPlayer ? 0.34 : 0.22));
+  // Soft bioluminescent outer halo
+  const auraRadius = creature.isPlayer ? r * 1.98 : r * 1.62;
+  const auraGrad = ctx.createRadialGradient(0, 0, r * 0.35, 0, 0, auraRadius);
+  auraGrad.addColorStop(0, hexToRgba(creature.color, creature.isPlayer ? 0.36 : 0.24));
+  auraGrad.addColorStop(0.6, hexToRgba(creature.color, creature.isPlayer ? 0.1 : 0.06));
   auraGrad.addColorStop(1, hexToRgba(creature.color, 0));
   ctx.fillStyle = auraGrad;
   ctx.beginPath();
   ctx.arc(0, 0, auraRadius, 0, Math.PI * 2);
   ctx.fill();
 
+  // DART swept translucent lateral hydro-fins (drawn behind main membrane)
+  if (creature.coreBodyPlan === "DART") {
+    const finWave = Math.sin(timeSec * (7 + Math.min(8, speed * 0.02)) + creature.id) * 0.14;
+    for (const sign of [-1, 1]) {
+      ctx.save();
+      ctx.rotate(sign * finWave);
+      const finGrad = ctx.createLinearGradient(r * 0.4, 0, -r * 1.1, sign * r * 1.15);
+      finGrad.addColorStop(0, hexToRgba(creature.color, 0.55));
+      finGrad.addColorStop(1, hexToRgba(creature.color, 0.08));
+      ctx.fillStyle = finGrad;
+      ctx.strokeStyle = hexToRgba(creature.color, 0.72);
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.52, sign * r * 0.32);
+      ctx.quadraticCurveTo(r * 0.02, sign * r * 1.18, -r * 0.92, sign * r * 1.05);
+      ctx.quadraticCurveTo(-r * 0.58, sign * r * 0.62, -r * 0.68, sign * r * 0.24);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  // Distinct Core membrane contour per Body-Plan
+  const lobes = 32;
   ctx.beginPath();
   for (let i = 0; i <= lobes; i++) {
     const theta = (i / lobes) * Math.PI * 2;
     const w1 = Math.sin(theta * 3 + creature.wobblePhase) * creature.wobbleAmp;
-    const w2 = Math.cos(theta * 5 - creature.wobblePhase * 1.3) * creature.wobbleAmp * 0.5;
-    const rad = r * (1 + w1 + w2);
+    const w2 = Math.cos(theta * 5 - creature.wobblePhase * 1.3) * creature.wobbleAmp * 0.45;
+    let rad = r * (1 + w1 + w2);
+    if (creature.coreBodyPlan === "DART") {
+      // Streamlined predatory teardrop silhouette (+X forward)
+      rad *= 1 + Math.cos(theta) * 0.14 - Math.sin(theta) * Math.sin(theta) * 0.08;
+    } else if (creature.coreBodyPlan === "LEVIATHAN") {
+      // Broad sculpted hex-organic dreadnought hull
+      rad *= 1 + Math.cos(theta * 6) * 0.038;
+    }
     const px = Math.cos(theta) * rad;
     const py = Math.sin(theta) * rad;
     if (i === 0) ctx.moveTo(px, py);
@@ -848,19 +1108,105 @@ function drawCreature(
   }
   ctx.closePath();
 
-  const bodyGrad = ctx.createRadialGradient(-r * 0.25, -r * 0.25, 4, 0, 0, r * 1.15);
+  const bodyGrad = ctx.createRadialGradient(-r * 0.28, -r * 0.26, 3, 0, 0, r * 1.18);
   if (creature.hitFlashTicks > 0) {
     bodyGrad.addColorStop(0, "#ffffff");
-    bodyGrad.addColorStop(0.65, creature.color);
+    bodyGrad.addColorStop(0.55, creature.color);
     bodyGrad.addColorStop(1, "#0f172a");
   } else {
-    bodyGrad.addColorStop(0, hexToRgba(creature.color, 0.68));
-    bodyGrad.addColorStop(0.55, hexToRgba(creature.color, 0.28));
-    bodyGrad.addColorStop(1, "#0c1b29");
+    bodyGrad.addColorStop(0, hexToRgba(creature.color, 0.72));
+    bodyGrad.addColorStop(0.45, hexToRgba(creature.color, 0.34));
+    bodyGrad.addColorStop(0.84, "#0d2234");
+    bodyGrad.addColorStop(1, "#081420");
   }
   ctx.fillStyle = bodyGrad;
   ctx.fill();
 
+  // Clipped internal living-cell anatomy (vacuoles, mitochondria, carapace plates, dorsal ridges)
+  ctx.save();
+  ctx.clip();
+
+  // Internal drifting cytoplasm vacuoles & organic granules
+  for (let v = 0; v < 4; v++) {
+    const va = v * 1.6 + timeSec * 0.45 + creature.id;
+    const vr = r * (0.34 + (v % 2) * 0.2);
+    const vx = Math.cos(va) * vr - r * 0.12;
+    const vy = Math.sin(va) * vr;
+    ctx.fillStyle = hexToRgba(creature.color, 0.18);
+    ctx.strokeStyle = hexToRgba("#ffffff", 0.18);
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.arc(vx, vy, r * (0.11 + (v % 2) * 0.05), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  // Body-plan specific internal / dorsal structures
+  if (creature.coreBodyPlan === "DART") {
+    // Sleek central bioluminescent dorsal nerve spine
+    ctx.strokeStyle = hexToRgba("#e0f2fe", 0.58);
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.65, 0);
+    ctx.lineTo(-r * 0.72, 0);
+    ctx.stroke();
+
+    ctx.strokeStyle = hexToRgba(creature.color, 0.65);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(r * 0.45, 0);
+    ctx.lineTo(-r * 0.52, -r * 0.52);
+    ctx.moveTo(r * 0.45, 0);
+    ctx.lineTo(-r * 0.52, r * 0.52);
+    ctx.stroke();
+  } else if (creature.coreBodyPlan === "LEVIATHAN") {
+    // Overlapping sculpted armored dorsal plates & glowing gill vents
+    for (const segX of [-r * 0.36, -r * 0.04, r * 0.26]) {
+      ctx.strokeStyle = "rgba(203, 213, 225, 0.32)";
+      ctx.fillStyle = "rgba(15, 23, 42, 0.32)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(segX - r * 0.2, 0, r * 0.62, -0.95, 0.95);
+      ctx.stroke();
+    }
+    // Bioluminescent flank vents
+    ctx.strokeStyle = hexToRgba(creature.color, 0.68);
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    for (const sign of [-1, 1]) {
+      for (let g = 0; g < 3; g++) {
+        const gx = -r * 0.34 + g * (r * 0.22);
+        ctx.beginPath();
+        ctx.moveTo(gx, sign * r * 0.58);
+        ctx.lineTo(gx - 5, sign * r * 0.78);
+        ctx.stroke();
+      }
+    }
+  } else {
+    // DRIFTER: Coiled bioluminescent organelle ribbons inside translucent cytoplasm
+    ctx.strokeStyle = hexToRgba(creature.color, 0.38);
+    ctx.lineWidth = 1.8;
+    ctx.lineCap = "round";
+    for (const sign of [-1, 1]) {
+      ctx.beginPath();
+      ctx.arc(-r * 0.14, sign * r * 0.32, r * 0.24, sign > 0 ? 0.2 : -2.6, sign > 0 ? 2.6 : -0.2);
+      ctx.stroke();
+    }
+  }
+
+  // Translucent wet specular meniscus highlight (gives 3D gelatinous depth)
+  const specGrad = ctx.createRadialGradient(-r * 0.32, -r * 0.36, 1, -r * 0.24, -r * 0.28, r * 0.68);
+  specGrad.addColorStop(0, "rgba(255, 255, 255, 0.34)");
+  specGrad.addColorStop(0.55, "rgba(255, 255, 255, 0.08)");
+  specGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+  ctx.fillStyle = specGrad;
+  ctx.beginPath();
+  ctx.ellipse(-r * 0.22, -r * 0.3, r * 0.55, r * 0.3, -0.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore(); // End Core clip
+
+  // Outer living membrane outline
   if (creature.isClone) {
     ctx.setLineDash([5, 4]);
   }
@@ -870,69 +1216,66 @@ function drawCreature(
       : creature.apexSurgeTicks > 0
       ? "#fbbf24"
       : creature.color;
-  ctx.lineWidth = creature.isPlayer ? 3.4 : 2.3;
+  ctx.lineWidth = creature.isPlayer ? 3.3 : 2.3;
   ctx.stroke();
   ctx.setLineDash([]);
 
+  // Crisp player identification inner membrane ring
   if (creature.isPlayer) {
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.78)";
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+    ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.arc(0, 0, r * 0.78, 0, Math.PI * 2);
+    ctx.arc(0, 0, r * 0.8, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  // Core Body-Plan anatomical markings (Dart fins, Drifter rings, Leviathan dorsal plates)
-  if (creature.coreBodyPlan === "DART") {
-    ctx.strokeStyle = hexToRgba(creature.color, 0.55);
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(r * 0.55, 0);
-    ctx.lineTo(-r * 0.48, -r * 0.52);
-    ctx.moveTo(r * 0.55, 0);
-    ctx.lineTo(-r * 0.48, r * 0.52);
-    ctx.stroke();
-  } else if (creature.coreBodyPlan === "LEVIATHAN") {
-    ctx.strokeStyle = "rgba(226, 232, 240, 0.34)";
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.64, -2.4, -0.75);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.64, 0.75, 2.4);
-    ctx.stroke();
-  }
-
-  // Inner pulsing nucleus
-  const nucPulse = 1 + Math.sin(timeSec * 4.5 + creature.id) * 0.08;
-  ctx.fillStyle = hexToRgba(creature.color, 0.45);
+  // Inner pulsing dual-ring nucleus
+  const nucPulse = 1 + Math.sin(timeSec * 4.5 + creature.id) * 0.09;
+  const nucGrad = ctx.createRadialGradient(-5, -1, 1, -4, 0, r * 0.36 * nucPulse);
+  nucGrad.addColorStop(0, "rgba(255, 255, 255, 0.75)");
+  nucGrad.addColorStop(0.45, hexToRgba(creature.color, 0.55));
+  nucGrad.addColorStop(1, hexToRgba(creature.color, 0.08));
+  ctx.fillStyle = nucGrad;
   ctx.beginPath();
-  ctx.arc(-4, 0, r * 0.34 * nucPulse, 0, Math.PI * 2);
+  ctx.arc(-4, 0, r * 0.36 * nucPulse, 0, Math.PI * 2);
   ctx.fill();
 
-  // Directional twin eyes (+X forward)
-  const eyeX = r * 0.42;
-  const eyeY = r * 0.28;
+  // Expressive directional twin eyes (+X forward) with glowing iris + specular catchlight
+  const eyeX = r * (creature.coreBodyPlan === "DART" ? 0.46 : 0.42);
+  const eyeY = r * (creature.coreBodyPlan === "LEVIATHAN" ? 0.31 : 0.28);
+  const eyeR = creature.isClone ? 3.5 : creature.coreBodyPlan === "LEVIATHAN" ? 6.0 : 5.2;
   for (const sign of [-1, 1]) {
-    ctx.fillStyle = "#040a10";
+    // Socket shadow
+    ctx.fillStyle = "#030712";
     ctx.beginPath();
-    ctx.arc(eyeX, sign * eyeY, creature.isClone ? 3.4 : 5.2, 0, Math.PI * 2);
+    ctx.arc(eyeX, sign * eyeY, eyeR + 0.8, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = "#f8fafc";
+    // Luminous iris ring
+    ctx.fillStyle = creature.isPlayer ? "#bae6fd" : hexToRgba(creature.color, 0.92);
     ctx.beginPath();
-    ctx.arc(eyeX + 1.3, sign * eyeY, creature.isClone ? 1.5 : 2.3, 0, Math.PI * 2);
+    ctx.arc(eyeX + 0.6, sign * eyeY, eyeR * 0.76, 0, Math.PI * 2);
+    ctx.fill();
+    // Dark predator pupil
+    ctx.fillStyle = "#020617";
+    ctx.beginPath();
+    ctx.arc(eyeX + 1.4, sign * eyeY, eyeR * 0.44, 0, Math.PI * 2);
+    ctx.fill();
+    // Wet highlight catchlight
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(eyeX + 0.5, sign * eyeY - eyeR * 0.24, eyeR * 0.24, 0, Math.PI * 2);
     ctx.fill();
   }
 
   // Bright forward heading chevron for Player
   if (creature.isPlayer) {
     ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.1;
     ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(r * 0.7, -5);
-    ctx.lineTo(r * 0.92, 0);
-    ctx.lineTo(r * 0.7, 5);
+    ctx.moveTo(r * 0.72, -5);
+    ctx.lineTo(r * 0.95, 0);
+    ctx.lineTo(r * 0.72, 5);
     ctx.stroke();
   }
 
@@ -946,8 +1289,10 @@ function drawCreature(
     const bx = creature.x - barW * 0.5;
     const by = creature.y - creature.coreRadius - 28;
 
-    ctx.fillStyle = "rgba(4, 10, 16, 0.85)";
-    ctx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+    ctx.fillStyle = "rgba(4, 10, 16, 0.86)";
+    ctx.beginPath();
+    ctx.roundRect(bx - 1.5, by - 1.5, barW + 3, barH + 3, 3);
+    ctx.fill();
 
     ctx.fillStyle =
       creature.apexSurgeTicks > 0
@@ -955,16 +1300,20 @@ function drawCreature(
         : creature.superchargeTicks > 0
         ? "#34d399"
         : creature.color;
-    ctx.fillRect(bx, by, barW * hpFrac, barH);
+    if (hpFrac > 0) {
+      ctx.beginPath();
+      ctx.roundRect(bx, by, Math.max(2, barW * hpFrac), barH, 2);
+      ctx.fill();
+    }
   }
 
   ctx.restore();
 }
 
 /**
- * Draws a smooth tapered organic root-collar / tendon membrane seamlessly bridging
+ * Draws a lush tapered organic root-collar / striated muscle-tendon seam bridging
  * a mounted organ to its parent (Core or parent OrganNode), blending parent tissue
- * color into the organ's accent color.
+ * color into the organ's accent color with wet edge speculars & nerve filaments.
  */
 function drawOrganicRootCollar(
   ctx: CanvasRenderingContext2D,
@@ -989,8 +1338,8 @@ function drawOrganicRootCollar(
   const ny = ux;
 
   // Anchor slightly inside parent & child surfaces so seams never show gaps
-  const startDist = Math.max(2, parentRadius * 0.56);
-  const endDist = Math.max(startDist + 2, dist - childRadius * 0.36);
+  const startDist = Math.max(2, parentRadius * 0.54);
+  const endDist = Math.max(startDist + 2, dist - childRadius * 0.34);
   const sx = px + ux * startDist;
   const sy = py + uy * startDist;
   const ex = px + ux * endDist;
@@ -998,14 +1347,14 @@ function drawOrganicRootCollar(
   const mx = (sx + ex) * 0.5;
   const my = (sy + ey) * 0.5;
 
-  const baseHalfW = Math.min(parentRadius * 0.54, Math.max(5.5, childRadius * 0.72));
-  const childHalfW = Math.max(4.5, childRadius * 0.56);
-  const waistHalfW = Math.max(3.2, (baseHalfW + childHalfW) * 0.34);
+  const baseHalfW = Math.min(parentRadius * 0.56, Math.max(5.8, childRadius * 0.76));
+  const childHalfW = Math.max(4.6, childRadius * 0.58);
+  const waistHalfW = Math.max(3.4, (baseHalfW + childHalfW) * 0.35);
 
   const grad = ctx.createLinearGradient(sx, sy, ex, ey);
-  grad.addColorStop(0, hexToRgba(parentColor, 0.78));
-  grad.addColorStop(0.55, "#0d2233");
-  grad.addColorStop(1, hexToRgba(childColor, 0.72));
+  grad.addColorStop(0, hexToRgba(parentColor, 0.82));
+  grad.addColorStop(0.5, "#0d2436");
+  grad.addColorStop(1, hexToRgba(childColor, 0.78));
 
   ctx.save();
   ctx.fillStyle = grad;
@@ -1027,14 +1376,28 @@ function drawOrganicRootCollar(
   ctx.closePath();
   ctx.fill();
 
-  // Subtle dark tissue contour along the tapered membrane walls
-  ctx.strokeStyle = "rgba(4, 12, 20, 0.65)";
+  // Dark contoured membrane edges
+  ctx.strokeStyle = "rgba(4, 12, 20, 0.72)";
   ctx.lineWidth = depth === 1 ? 1.5 : 1.1;
   ctx.stroke();
 
-  // Thin bioluminescent tendon/nerve filament bridging parent into organ
-  ctx.strokeStyle = hexToRgba(childColor, 0.42);
-  ctx.lineWidth = depth === 1 ? 1.7 : 1.25;
+  // Subtle wet translucent rim highlight along upper tendon wall
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+  ctx.lineWidth = 1.0;
+  ctx.beginPath();
+  ctx.moveTo(sx + nx * baseHalfW * 0.65, sy + ny * baseHalfW * 0.65);
+  ctx.quadraticCurveTo(
+    mx + nx * waistHalfW * 0.6,
+    my + ny * waistHalfW * 0.6,
+    ex + nx * childHalfW * 0.6,
+    ey + ny * childHalfW * 0.6
+  );
+  ctx.stroke();
+
+  // Bioluminescent central nerve filament bridging parent into organ
+  ctx.strokeStyle = hexToRgba(childColor, 0.52);
+  ctx.lineWidth = depth === 1 ? 1.8 : 1.3;
+  ctx.lineCap = "round";
   ctx.beginPath();
   ctx.moveTo(sx, sy);
   ctx.lineTo(ex, ey);
@@ -1051,14 +1414,14 @@ function drawMountedOrgan(
   index: number,
   timeSec: number
 ): void {
-  // STATE 4: SEVERED — pulsing scar stub anchored on the parent surface until regrown by Scrap/Bloom
+  // STATE 4: SEVERED — pulsing cauterized scar stub anchored on the parent surface until regrown
   if (organ.severed) {
     let parentX = creature.x;
     let parentY = creature.y;
     let parentR = creature.coreRadius;
     if (organ.node.parentId !== "CORE") {
       const parent = organByNodeId.get(organ.node.parentId);
-      if (!parent || parent.severed) return; // Don't draw floating scars on severed branches
+      if (!parent || parent.severed) return;
       parentX = parent.worldX;
       parentY = parent.worldY;
       parentR = parent.radius;
@@ -1075,24 +1438,22 @@ function drawMountedOrgan(
     ctx.save();
     ctx.translate(stubX, stubY);
     ctx.rotate(dirAng);
-    // Pulsing dark-crimson cauterized scar socket
-    ctx.fillStyle = `rgba(190, 18, 60, ${(0.55 * pulse).toFixed(2)})`;
-    ctx.strokeStyle = `rgba(251, 113, 133, ${(0.82 * pulse).toFixed(2)})`;
+    ctx.fillStyle = `rgba(190, 18, 60, ${(0.58 * pulse).toFixed(2)})`;
+    ctx.strokeStyle = `rgba(251, 113, 133, ${(0.86 * pulse).toFixed(2)})`;
     ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(-3, -4.5);
-    ctx.lineTo(3.5, -2.5);
-    ctx.lineTo(5.5, 0);
-    ctx.lineTo(3.5, 2.5);
-    ctx.lineTo(-3, 4.5);
+    ctx.moveTo(-3.2, -5);
+    ctx.lineTo(3.8, -2.6);
+    ctx.lineTo(6.2, 0);
+    ctx.lineTo(3.8, 2.6);
+    ctx.lineTo(-3.2, 5);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Inner amber regrow spark point
-    ctx.fillStyle = `rgba(253, 224, 71, ${(0.55 * pulse).toFixed(2)})`;
+    ctx.fillStyle = `rgba(253, 224, 71, ${(0.65 * pulse).toFixed(2)})`;
     ctx.beginPath();
-    ctx.arc(1, 0, 1.8, 0, Math.PI * 2);
+    ctx.arc(1.2, 0, 1.9, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
     return;
@@ -1114,299 +1475,512 @@ function drawMountedOrgan(
   if (isDisabled) {
     const regrowTotal = spec.blisterRegrowTicks ?? 360;
     const progress = 1 - organ.disabledTicks / regrowTotal;
-    ctx.fillStyle = "rgba(239, 68, 68, 0.16)";
+    const budR = r * (0.42 + progress * 0.48);
+    const budGrad = ctx.createRadialGradient(0, 0, 1, 0, 0, budR);
+    budGrad.addColorStop(0, "rgba(254, 202, 202, 0.35)");
+    budGrad.addColorStop(1, "rgba(239, 68, 68, 0.14)");
+    ctx.fillStyle = budGrad;
     ctx.beginPath();
-    ctx.arc(0, 0, r * (0.45 + progress * 0.45), 0, Math.PI * 2);
+    ctx.arc(0, 0, budR, 0, Math.PI * 2);
     ctx.fill();
 
-    ctx.strokeStyle = "rgba(248, 113, 113, 0.75)";
+    ctx.strokeStyle = "rgba(248, 113, 113, 0.8)";
     ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.arc(0, 0, r * 0.8, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
+    ctx.arc(0, 0, r * 0.82, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
     ctx.stroke();
     ctx.restore();
     return;
   }
 
-  // STATE 2 (Cooling): Dim organ body fill slightly while on active cooldown for zero-HUD readability
+  // STATE 2 (Cooling): Dim organ body fill while on active cooldown for zero-HUD readability
   if (isCoolingDown) {
     ctx.globalAlpha = 0.68;
   }
 
   switch (organ.node.organId) {
     case "CALCIFIED_SPINE": {
-      // Articulated calcified vertebra bone segment + 1-hop Neural Conduit core
+      // Sculpted ivory vertebra bone segment + glowing 1-hop Neural Conduit relay
       const breath = 1 + Math.sin(timeSec * 4.5 + index) * 0.03;
       ctx.scale(breath, breath);
 
-      // Lateral bone processes
-      ctx.fillStyle = "#64748b";
+      // Lateral ossified wing spurs
+      const spurGrad = ctx.createLinearGradient(0, -r, 0, r);
+      spurGrad.addColorStop(0, "#94a3b8");
+      spurGrad.addColorStop(0.5, "#475569");
+      spurGrad.addColorStop(1, "#94a3b8");
+      ctx.fillStyle = spurGrad;
       ctx.strokeStyle = "#cbd5e1";
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.moveTo(-4, -r * 0.95);
-      ctx.lineTo(3, -r * 0.62);
-      ctx.lineTo(r * 0.85, -r * 0.36);
-      ctx.lineTo(r * 0.85, r * 0.36);
-      ctx.lineTo(3, r * 0.62);
-      ctx.lineTo(-4, r * 0.95);
-      ctx.lineTo(-r * 0.85, r * 0.45);
-      ctx.lineTo(-r * 0.85, -r * 0.45);
+      ctx.moveTo(-4.5, -r * 0.98);
+      ctx.quadraticCurveTo(1, -r * 0.64, r * 0.88, -r * 0.38);
+      ctx.lineTo(r * 0.92, r * 0.38);
+      ctx.quadraticCurveTo(1, r * 0.64, -4.5, r * 0.98);
+      ctx.lineTo(-r * 0.88, r * 0.46);
+      ctx.lineTo(-r * 0.88, -r * 0.46);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      // Ivory vertebral plate
-      const boneGrad = ctx.createRadialGradient(-2, -2, 1, 0, 0, r * 0.9);
+      // Enamel vertebral core plate with top-left wet specular
+      const boneGrad = ctx.createRadialGradient(-2.5, -2.5, 1, 0, 0, r * 0.95);
       boneGrad.addColorStop(0, isFlashing ? "#ffffff" : "#f8fafc");
-      boneGrad.addColorStop(0.65, "#cbd5e1");
+      boneGrad.addColorStop(0.58, "#cbd5e1");
       boneGrad.addColorStop(1, "#475569");
       ctx.fillStyle = boneGrad;
+      ctx.strokeStyle = "#64748b";
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
-      ctx.ellipse(0, 0, r * 0.72, r * 0.56, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, r * 0.74, r * 0.58, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Neural conduit synapse node (blazes bright cyan with pulse ring when bridging synergy)
+      const pulse = 0.7 + Math.sin(timeSec * (isActiveConduit ? 11 : 4) + index) * 0.3;
+      if (isActiveConduit) {
+        const synGlow = ctx.createRadialGradient(0, 0, 1, 0, 0, r * 0.85);
+        synGlow.addColorStop(0, "rgba(125, 211, 252, 0.85)");
+        synGlow.addColorStop(1, "rgba(56, 189, 248, 0)");
+        ctx.fillStyle = synGlow;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.85, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = isActiveConduit
+        ? `rgba(125, 211, 252, ${pulse.toFixed(2)})`
+        : "rgba(100, 116, 139, 0.85)";
+      ctx.beginPath();
+      ctx.arc(0, 0, isActiveConduit ? 3.9 : 2.3, 0, Math.PI * 2);
       ctx.fill();
 
-      // Neural conduit core (pulses bright teal when channeling a 1-hop synergy!)
-      const pulse = 0.7 + Math.sin(timeSec * (isActiveConduit ? 11 : 4) + index) * 0.3;
-      ctx.fillStyle = isActiveConduit
-        ? `rgba(56, 189, 248, ${pulse.toFixed(2)})`
-        : "rgba(148, 163, 184, 0.75)";
-      ctx.beginPath();
-      ctx.arc(0, 0, isActiveConduit ? 3.8 : 2.3, 0, Math.PI * 2);
-      ctx.fill();
       if (isActiveConduit) {
-        ctx.strokeStyle = "rgba(186, 230, 253, 0.85)";
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = "rgba(186, 230, 253, 0.88)";
         ctx.lineWidth = 1.3;
         ctx.beginPath();
-        ctx.arc(0, 0, 5.4 + pulse * 1.4, 0, Math.PI * 2);
+        ctx.arc(0, 0, 5.2 + pulse * 1.5, 0, Math.PI * 2);
         ctx.stroke();
       }
       break;
     }
 
     case "JET_FLAGELLA": {
+      // Translucent siphon bell + 3 layered animated undulating cilia strands
       const thrustActive =
         Math.abs(creature.lastThrottle) > 0.08 || creature.lastBoost || isFlashing;
-      const freq = thrustActive ? 24 : 9;
-      const amp = thrustActive ? 7.2 : 3.2;
+      const freq = thrustActive ? 25 : 9;
+      const amp = thrustActive ? 7.4 : 3.2;
 
-      ctx.strokeStyle = isFlashing ? "#ffffff" : thrustActive ? "#7dd3fc" : "#38bdf8";
-      ctx.lineWidth = thrustActive ? 3.0 : 2.1;
+      // 3 tapered waving flagella ribbons (outer pair + delicate glowing central filament)
       ctx.lineCap = "round";
-      for (const offsetY of [-4.0, 4.0]) {
+      const strands = [
+        { y: -4.4, width: thrustActive ? 2.8 : 2.0, len: 4.4, col: isFlashing ? "#ffffff" : "#38bdf8", phase: 0 },
+        { y: 0, width: thrustActive ? 2.1 : 1.4, len: 5.0, col: isFlashing ? "#ffffff" : "#bae6fd", phase: 1.4 },
+        { y: 4.4, width: thrustActive ? 2.8 : 2.0, len: 4.4, col: isFlashing ? "#ffffff" : "#38bdf8", phase: 2.8 },
+      ];
+      for (const st of strands) {
+        ctx.strokeStyle = st.col;
+        ctx.lineWidth = st.width;
         ctx.beginPath();
-        ctx.moveTo(2, offsetY);
+        ctx.moveTo(3, st.y);
         for (let s = 1; s <= 6; s++) {
-          const sx = 2 + s * 4.3;
+          const sx = 3 + s * st.len;
           const sy =
-            offsetY + Math.sin(timeSec * freq - s * 0.9 + index) * amp * (s / 6);
+            st.y + Math.sin(timeSec * freq - s * 0.92 + index + st.phase) * amp * (s / 6);
           ctx.lineTo(sx, sy);
         }
         ctx.stroke();
       }
 
-      ctx.fillStyle = isFlashing ? "#e0f2fe" : "#0c4a6e";
-      ctx.strokeStyle = "#38bdf8";
-      ctx.lineWidth = 2;
+      // Peristaltic pressurized propulsion bell
+      const squeeze = thrustActive ? 1 + Math.sin(timeSec * 28 + index) * 0.08 : 1;
+      const bellGrad = ctx.createLinearGradient(-7, -9, 7, 9);
+      bellGrad.addColorStop(0, isFlashing ? "#f0f9ff" : "#075985");
+      bellGrad.addColorStop(0.55, isFlashing ? "#bae6fd" : "#0c4a6e");
+      bellGrad.addColorStop(1, "#082f49");
+      ctx.fillStyle = bellGrad;
+      ctx.strokeStyle = thrustActive ? "#7dd3fc" : "#38bdf8";
+      ctx.lineWidth = 1.9;
       ctx.beginPath();
-      ctx.moveTo(-6.5, -6.5);
-      ctx.lineTo(6.5, -9.2);
-      ctx.lineTo(6.5, 9.2);
-      ctx.lineTo(-6.5, 6.5);
+      ctx.moveTo(-7, -6.2 * squeeze);
+      ctx.quadraticCurveTo(0, -8.8 * squeeze, 7, -9.4);
+      ctx.quadraticCurveTo(9, 0, 7, 9.4);
+      ctx.quadraticCurveTo(0, 8.8 * squeeze, -7, 6.2 * squeeze);
       ctx.closePath();
       ctx.fill();
+      ctx.stroke();
+
+      // Glowing internal siphon intake band
+      ctx.strokeStyle = thrustActive ? "#e0f2fe" : "rgba(125, 211, 252, 0.55)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(1.5, -5.8);
+      ctx.quadraticCurveTo(3.2, 0, 1.5, 5.8);
       ctx.stroke();
       break;
     }
 
     case "BONE_SPIKE": {
+      // Fluted ivory predator lance with ossified root cuff & Superheated plasma arcs
       const idleBreath = 1 + Math.sin(timeSec * 5 + index) * 0.03;
       ctx.scale(idleBreath, 1);
 
       if (organ.superheated) {
-        const glow = ctx.createRadialGradient(10, 0, 2, 10, 0, 24);
-        glow.addColorStop(0, "rgba(125, 211, 252, 0.85)");
+        const glow = ctx.createRadialGradient(10, 0, 2, 10, 0, 26);
+        glow.addColorStop(0, "rgba(186, 230, 253, 0.92)");
+        glow.addColorStop(0.45, "rgba(56, 189, 248, 0.45)");
         glow.addColorStop(1, "rgba(56, 189, 248, 0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(10, 0, 24, 0, Math.PI * 2);
+        ctx.arc(10, 0, 26, 0, Math.PI * 2);
         ctx.fill();
       }
 
+      // Ossified cartilage socket cuff
       ctx.fillStyle = "#334155";
+      ctx.strokeStyle = "#64748b";
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.arc(-3, 0, r * 0.66, 0, Math.PI * 2);
+      ctx.arc(-4, 0, r * 0.72, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
 
-      ctx.fillStyle = organ.superheated
-        ? "#e0f2fe"
-        : isFlashing
-        ? "#fef08a"
-        : "#f1f5f9";
-      ctx.strokeStyle = organ.superheated ? "#38bdf8" : "#94a3b8";
-      ctx.lineWidth = organ.superheated ? 2.4 : 1.6;
+      // Enamel ivory serrated lance blade
+      const bladeGrad = ctx.createLinearGradient(-6, -8, 23, 8);
+      if (organ.superheated) {
+        bladeGrad.addColorStop(0, "#bae6fd");
+        bladeGrad.addColorStop(0.5, "#f0f9ff");
+        bladeGrad.addColorStop(1, "#38bdf8");
+      } else if (isFlashing) {
+        bladeGrad.addColorStop(0, "#fef9c3");
+        bladeGrad.addColorStop(1, "#ffffff");
+      } else {
+        bladeGrad.addColorStop(0, "#cbd5e1");
+        bladeGrad.addColorStop(0.45, "#f8fafc");
+        bladeGrad.addColorStop(1, "#e2e8f0");
+      }
+      ctx.fillStyle = bladeGrad;
+      ctx.strokeStyle = organ.superheated ? "#38bdf8" : "#64748b";
+      ctx.lineWidth = organ.superheated ? 2.2 : 1.5;
       ctx.beginPath();
-      ctx.moveTo(-6, -7.5);
-      ctx.lineTo(7, -5.2);
-      ctx.lineTo(22.5, 0);
-      ctx.lineTo(7, 5.2);
-      ctx.lineTo(-6, 7.5);
+      ctx.moveTo(-6, -7.8);
+      ctx.lineTo(3, -6.5);
+      ctx.lineTo(6, -4.6);
+      ctx.lineTo(10, -5.2);
+      ctx.lineTo(23.5, 0);
+      ctx.lineTo(10, 5.2);
+      ctx.lineTo(6, 4.6);
+      ctx.lineTo(3, 6.5);
+      ctx.lineTo(-6, 7.8);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
+      // Center specular fuller ridge
       ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.5;
+      ctx.lineCap = "round";
       ctx.beginPath();
       ctx.moveTo(-2, 0);
-      ctx.lineTo(18.5, 0);
+      ctx.lineTo(19.5, 0);
       ctx.stroke();
+
+      // Crackling electric arcs when Superheated Lance synergy is active
+      if (organ.superheated) {
+        ctx.strokeStyle = "#e0f2fe";
+        ctx.lineWidth = 1.2;
+        const j = Math.sin(timeSec * 38 + index) * 3.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -4);
+        ctx.lineTo(8, -2 + j);
+        ctx.lineTo(16, 1 - j * 0.6);
+        ctx.lineTo(22, 0);
+        ctx.stroke();
+      }
       break;
     }
 
     case "BUMPER_SAC": {
+      // Translucent amber hydrostatic bladder with inner suspended pressure nuclei & wet gloss
       const squash = isFlashing ? 1.2 : 1 + Math.sin(timeSec * 6 + index) * 0.055;
       const ready = organ.cooldownTicks === 0;
-      const grad = ctx.createRadialGradient(2, -2, 2, 0, 0, r * squash);
-      grad.addColorStop(0, isFlashing ? "#ffffff" : "#fde68a");
-      grad.addColorStop(0.65, "#f59e0b");
-      grad.addColorStop(1, "#92400e");
+      const sr = r * squash;
+
+      const grad = ctx.createRadialGradient(0, -3, 2, 2, 0, sr);
+      grad.addColorStop(0, isFlashing ? "#ffffff" : "#fef3c7");
+      grad.addColorStop(0.42, "#fbbf24");
+      grad.addColorStop(0.78, "#d97706");
+      grad.addColorStop(1, "#78350f");
 
       ctx.fillStyle = grad;
-      ctx.strokeStyle = ready ? "#fcd34d" : "#78350f";
-      ctx.lineWidth = 2.2;
+      ctx.strokeStyle = ready ? "#fde68a" : "#92400e";
+      ctx.lineWidth = 2.1;
       ctx.beginPath();
-      ctx.arc(2, 0, r * squash, 0, Math.PI * 2);
+      ctx.arc(2, 0, sr, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = "rgba(255,255,255,0.55)";
-      ctx.lineWidth = 1.4;
+      // Internal elastic pressure ring & buoyant bio-nodules
+      ctx.strokeStyle = "rgba(255, 251, 235, 0.42)";
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.arc(3, 0, r * 0.52, -1.1, 1.1);
+      ctx.arc(2, 0, sr * 0.62, 0, Math.PI * 2);
       ctx.stroke();
+
+      ctx.fillStyle = "rgba(254, 249, 195, 0.72)";
+      ctx.beginPath();
+      ctx.ellipse(-1.5, -sr * 0.34, sr * 0.36, sr * 0.16, -0.35, 0, Math.PI * 2);
+      ctx.fill();
       break;
     }
 
     case "HARPOON_TENDRIL": {
+      // Coiled muscular bio-winch pod with wound sinew rings + barbed teal spearhead
       const ready = organ.cooldownTicks === 0;
       const breath = 1 + Math.sin(timeSec * 5.2 + index) * 0.04;
-      ctx.fillStyle = "#134e4a";
+      const podGrad = ctx.createRadialGradient(-4, -3, 1, -2, 0, r * 0.85);
+      podGrad.addColorStop(0, "#115e59");
+      podGrad.addColorStop(0.7, "#134e4a");
+      podGrad.addColorStop(1, "#042f2e");
+      ctx.fillStyle = podGrad;
       ctx.strokeStyle = "#2dd4bf";
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.9;
       ctx.beginPath();
-      ctx.arc(-2, 0, r * 0.78 * breath, 0, Math.PI * 2);
+      ctx.arc(-2, 0, r * 0.8 * breath, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = isFlashing ? "#ffffff" : ready ? "#5eead4" : "#0f766e";
+      // Coiled tendon spool ring inside winch pod
+      ctx.strokeStyle = "rgba(94, 234, 212, 0.45)";
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.moveTo(2, -3);
-      ctx.lineTo(12, -3);
-      ctx.lineTo(10, -7);
-      ctx.lineTo(20.5, 0);
-      ctx.lineTo(10, 7);
-      ctx.lineTo(12, 3);
-      ctx.lineTo(2, 3);
+      ctx.arc(-2, 0, r * 0.45, 0.4, Math.PI * 1.75);
+      ctx.stroke();
+
+      // Barbed bioluminescent harpoon head
+      const headGrad = ctx.createLinearGradient(2, -7, 21, 7);
+      headGrad.addColorStop(0, isFlashing ? "#ffffff" : ready ? "#99f6e4" : "#115e59");
+      headGrad.addColorStop(1, isFlashing ? "#ffffff" : ready ? "#2dd4bf" : "#0f766e");
+      ctx.fillStyle = headGrad;
+      ctx.strokeStyle = ready ? "#ccfbf1" : "#14b8a6";
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(1, -2.8);
+      ctx.lineTo(11.5, -2.8);
+      ctx.lineTo(9.2, -7.4);
+      ctx.lineTo(21.5, 0);
+      ctx.lineTo(9.2, 7.4);
+      ctx.lineTo(11.5, 2.8);
+      ctx.lineTo(1, 2.8);
       ctx.closePath();
       ctx.fill();
+      ctx.stroke();
       break;
     }
 
     case "RECOIL_SPITTER": {
-      const recoilOffset = isFlashing ? -4.5 : Math.sin(timeSec * 5 + index) * 0.6;
+      // Translucent acid reservoir bulb showing glowing bubbles + ribbed organic mortar barrel
+      const recoilOffset = isFlashing ? -4.8 : Math.sin(timeSec * 5 + index) * 0.6;
       ctx.translate(recoilOffset, 0);
 
-      ctx.fillStyle = "#365314";
+      // Acid gland housing
+      const glandGrad = ctx.createRadialGradient(-3, -3, 2, 0, 0, r * 1.05);
+      glandGrad.addColorStop(0, "#4d7c0f");
+      glandGrad.addColorStop(0.65, "#365314");
+      glandGrad.addColorStop(1, "#1a2e05");
+      ctx.fillStyle = glandGrad;
       ctx.strokeStyle = "#a3e635";
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 1.9;
       ctx.beginPath();
-      ctx.roundRect(-8.5, -8.5, 20, 17, 6);
+      ctx.roundRect(-9, -8.8, 20.5, 17.6, 6.5);
       ctx.fill();
       ctx.stroke();
 
-      ctx.fillStyle = isFlashing ? "#ffffff" : "#bef264";
+      // Ribbed mortar collar segments
+      ctx.strokeStyle = "rgba(190, 242, 100, 0.42)";
+      ctx.lineWidth = 1.4;
+      for (const rx of [-3, 2.5]) {
+        ctx.beginPath();
+        ctx.moveTo(rx, -7.2);
+        ctx.lineTo(rx, 7.2);
+        ctx.stroke();
+      }
+
+      // Glowing internal acid bubble & muzzle lumen
+      const bubbleY = Math.sin(timeSec * 6 + index) * 2.5;
+      ctx.fillStyle = "rgba(217, 249, 157, 0.72)";
       ctx.beginPath();
-      ctx.arc(9.5, 0, 5.2, 0, Math.PI * 2);
+      ctx.arc(-4.5, bubbleY, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      const muzzleGrad = ctx.createRadialGradient(9.5, 0, 1, 9.5, 0, 6);
+      muzzleGrad.addColorStop(0, "#ffffff");
+      muzzleGrad.addColorStop(0.45, isFlashing ? "#ffffff" : "#d9f99d");
+      muzzleGrad.addColorStop(1, "#65a30d");
+      ctx.fillStyle = muzzleGrad;
+      ctx.beginPath();
+      ctx.arc(9.8, 0, 5.4, 0, Math.PI * 2);
       ctx.fill();
       break;
     }
 
     case "GRINDER_MAW": {
-      // LARGE Leviathan Maw (r: 19)
+      // LARGE Leviathan Maw (r: 19) — hinged crimson mandibles + gleaming ivory serrated teeth + throat glow
       const chomp =
         Math.abs(Math.sin(timeSec * (isFlashing ? 34 : 13) + index)) * 0.34;
-      ctx.fillStyle = "#881337";
+
+      // Muscular crimson jaw housing
+      const jawGrad = ctx.createRadialGradient(-4, -3, 2, -2, 0, r * 0.85);
+      jawGrad.addColorStop(0, "#be123c");
+      jawGrad.addColorStop(0.6, "#881337");
+      jawGrad.addColorStop(1, "#4c0519");
+      ctx.fillStyle = jawGrad;
       ctx.strokeStyle = "#fb7185";
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.1;
       ctx.beginPath();
-      ctx.arc(-2, 0, r * 0.76, 0, Math.PI * 2);
+      ctx.arc(-2, 0, r * 0.78, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
+      // Glowing gullet cavity between mandibles
+      const throatGlow = ctx.createRadialGradient(3, 0, 1, 3, 0, r * 0.45);
+      throatGlow.addColorStop(0, "#fef08a");
+      throatGlow.addColorStop(0.5, "rgba(251, 113, 133, 0.75)");
+      throatGlow.addColorStop(1, "rgba(136, 19, 55, 0)");
+      ctx.fillStyle = throatGlow;
+      ctx.beginPath();
+      ctx.arc(3, 0, r * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+
       for (const sign of [-1, 1]) {
         ctx.save();
-        ctx.rotate(sign * (0.16 + chomp));
-        ctx.fillStyle = isFlashing ? "#fecdd3" : "#fb7185";
+        ctx.rotate(sign * (0.15 + chomp));
+
+        // Outer armored crimson pincer jaw
+        ctx.fillStyle = isFlashing ? "#fecdd3" : "#e11d48";
+        ctx.strokeStyle = "#fda4af";
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.moveTo(0, sign * 2.5);
-        ctx.lineTo(r * 0.96, sign * (r * 0.56));
-        ctx.lineTo(r * 1.24, sign * 1.8);
-        ctx.lineTo(r * 0.72, sign * 2.8);
-        ctx.lineTo(r * 0.5, sign * 5.6);
-        ctx.lineTo(r * 0.26, sign * 2.0);
+        ctx.moveTo(-2, sign * 3.5);
+        ctx.quadraticCurveTo(r * 0.62, sign * (r * 0.78), r * 1.26, sign * 1.8);
+        ctx.lineTo(r * 0.18, sign * 2.2);
         ctx.closePath();
         ctx.fill();
+        ctx.stroke();
+
+        // Gleaming ivory serrated inner teeth
+        ctx.fillStyle = "#f8fafc";
+        for (let t = 0; t < 3; t++) {
+          const tx = r * (0.34 + t * 0.25);
+          ctx.beginPath();
+          ctx.moveTo(tx - 2.6, sign * 2.8);
+          ctx.lineTo(tx, sign * 0.2);
+          ctx.lineTo(tx + 2.6, sign * 2.8);
+          ctx.closePath();
+          ctx.fill();
+        }
         ctx.restore();
       }
       break;
     }
 
     case "VOLATILE_BLISTER": {
-      const pulse = 1 + Math.sin(timeSec * 9 + index) * 0.1;
-      const grad = ctx.createRadialGradient(2, 0, 2, 1, 0, r * pulse);
-      grad.addColorStop(0, "#fef08a");
-      grad.addColorStop(0.45, "#ef4444");
+      // Translucent ruby plasma sac with swirling magma core & pulsing branched capillary veins
+      const pulse = 1 + Math.sin(timeSec * 9.5 + index) * 0.1;
+      const br = r * pulse;
+
+      const grad = ctx.createRadialGradient(0, -2, 2, 1, 0, br);
+      grad.addColorStop(0, "#fef9c3");
+      grad.addColorStop(0.32, "#fb923c");
+      grad.addColorStop(0.65, "#dc2626");
       grad.addColorStop(1, "#7f1d1d");
 
       ctx.fillStyle = grad;
       ctx.strokeStyle = "#fca5a5";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(1, 0, r * pulse, 0, Math.PI * 2);
+      ctx.arc(1, 0, br, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = "rgba(254, 240, 138, 0.78)";
+      // Pulsing branched plasma veins
+      ctx.strokeStyle = "rgba(254, 240, 138, 0.82)";
       ctx.lineWidth = 1.3;
+      ctx.lineCap = "round";
       ctx.beginPath();
-      ctx.moveTo(-4, -4);
-      ctx.lineTo(2, 0);
-      ctx.lineTo(7, -3);
-      ctx.moveTo(2, 0);
-      ctx.lineTo(5, 6);
+      ctx.moveTo(-5, -5);
+      ctx.lineTo(1.5, 0);
+      ctx.lineTo(8, -3.5);
+      ctx.moveTo(1.5, 0);
+      ctx.lineTo(5.5, 6.5);
+      ctx.moveTo(1.5, 0);
+      ctx.lineTo(-4.5, 4.5);
       ctx.stroke();
+
+      // Glossy top-left wet reflection
+      ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
+      ctx.beginPath();
+      ctx.ellipse(-2.5, -br * 0.38, br * 0.3, br * 0.15, -0.4, 0, Math.PI * 2);
+      ctx.fill();
       break;
     }
 
     case "CHITIN_PLATE": {
-      // LARGE Chitin Bulwark (r: 20) — curved layered carapace shield
-      const sheen = Math.sin(timeSec * 3.5 + index) * 0.12;
-      ctx.fillStyle = isFlashing ? "#f8fafc" : "#475569";
+      // LARGE Chitin Bulwark (r: 20) — overlapping layered abyssal carapace plates + riveted ridge + sheen
+      const sheen = Math.sin(timeSec * 3.5 + index) * 0.15;
+
+      // Primary heavy crescent shield plate
+      const plateGrad = ctx.createLinearGradient(-4, -r, 14, r);
+      if (isFlashing) {
+        plateGrad.addColorStop(0, "#ffffff");
+        plateGrad.addColorStop(1, "#e2e8f0");
+      } else {
+        plateGrad.addColorStop(0, "#64748b");
+        plateGrad.addColorStop(0.45, "#475569");
+        plateGrad.addColorStop(1, "#1e293b");
+      }
+      ctx.fillStyle = plateGrad;
       ctx.strokeStyle = isFlashing ? "#ffffff" : "#cbd5e1";
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = 2.5;
       ctx.beginPath();
-      ctx.arc(-10, 0, r + 11, -0.82, 0.82);
-      ctx.arc(-13, 0, r + 1, 0.74, -0.74, true);
+      ctx.arc(-10, 0, r + 11.5, -0.85, 0.85);
+      ctx.arc(-13, 0, r + 0.5, 0.76, -0.76, true);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = `rgba(226, 232, 240, ${(0.52 + sheen).toFixed(2)})`;
-      ctx.lineWidth = 1.6;
+      // Layered armor bevel ridge + subtle iridescent sheen
+      ctx.strokeStyle = `rgba(226, 232, 240, ${(0.55 + sheen).toFixed(2)})`;
+      ctx.lineWidth = 1.7;
       ctx.beginPath();
-      ctx.arc(-10, 0, r + 6.5, -0.58, 0.58);
+      ctx.arc(-10, 0, r + 6.5, -0.62, 0.62);
       ctx.stroke();
+
+      // Structural armor seam ribs & mineral studs
+      ctx.strokeStyle = "rgba(15, 23, 42, 0.65)";
+      ctx.lineWidth = 1.6;
+      for (const ang of [-0.36, 0.36]) {
+        const ix = -12 + Math.cos(ang) * (r + 2);
+        const iy = Math.sin(ang) * (r + 2);
+        const ox = -10 + Math.cos(ang) * (r + 11);
+        const oy = Math.sin(ang) * (r + 11);
+        ctx.beginPath();
+        ctx.moveTo(ix, iy);
+        ctx.lineTo(ox, oy);
+        ctx.stroke();
+      }
+      ctx.fillStyle = isFlashing ? "#ffffff" : "#e2e8f0";
+      for (const ang of [-0.52, 0, 0.52]) {
+        const rx = -10 + Math.cos(ang) * (r + 6.5);
+        const ry = Math.sin(ang) * (r + 6.5);
+        ctx.beginPath();
+        ctx.arc(rx, ry, 1.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
       break;
     }
   }
@@ -1416,14 +1990,12 @@ function drawMountedOrgan(
   // STATE 3: DAMAGED (< 45% HP) — dark jagged fracture lines + red-orange flicker glow
   if (isDamaged) {
     const flicker = 0.55 + Math.sin(timeSec * 22 + index * 2.1) * 0.45;
-    // Red-orange warning flicker halo
     ctx.strokeStyle = `rgba(251, 146, 60, ${(0.72 * flicker).toFixed(2)})`;
     ctx.lineWidth = 2.2;
     ctx.beginPath();
     ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Jagged dark fracture cracks across the limb
     ctx.strokeStyle = "#090d14";
     ctx.lineWidth = 1.9;
     ctx.lineCap = "round";
@@ -1435,7 +2007,6 @@ function drawMountedOrgan(
     ctx.lineTo(r * 0.14, r * 0.44);
     ctx.stroke();
 
-    // Inner glowing fissure highlight
     ctx.strokeStyle = `rgba(239, 68, 68, ${(0.85 * flicker).toFixed(2)})`;
     ctx.lineWidth = 0.9;
     ctx.stroke();
@@ -1460,7 +2031,7 @@ function drawMountedOrgan(
     ctx.stroke();
   }
 
-  // STATE 2b: Crisp expanding ready-pulse ring the moment cooldown finishes!
+  // STATE 2b: Crisp expanding ready-pulse ring the moment cooldown finishes
   if (organ.readyPulseTicks > 0) {
     const t = 1 - organ.readyPulseTicks / 18;
     const pulseR = r + 2 + t * 11;
@@ -1501,8 +2072,15 @@ function drawProjectiles(
         const ox = org ? org.worldX : owner.x;
         const oy = org ? org.worldY : owner.y;
         ctx.save();
-        ctx.strokeStyle = "rgba(45, 212, 191, 0.7)";
-        ctx.lineWidth = 2.2;
+        ctx.strokeStyle = "rgba(45, 212, 191, 0.28)";
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(p.x, p.y);
+        ctx.stroke();
+
+        ctx.strokeStyle = "rgba(94, 234, 212, 0.85)";
+        ctx.lineWidth = 2.1;
         ctx.setLineDash([6, 4]);
         ctx.beginPath();
         ctx.moveTo(ox, oy);
@@ -1516,12 +2094,12 @@ function drawProjectiles(
       ctx.rotate(angle);
       ctx.fillStyle = "#5eead4";
       ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.3;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.moveTo(13, 0);
-      ctx.lineTo(-4, -6.5);
+      ctx.moveTo(14.5, 0);
+      ctx.lineTo(-4.5, -7);
       ctx.lineTo(-1, 0);
-      ctx.lineTo(-4, 6.5);
+      ctx.lineTo(-4.5, 7);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
@@ -1530,48 +2108,90 @@ function drawProjectiles(
       const pulse = 1 + Math.sin(timeSec * 26 + p.id) * 0.16;
       ctx.save();
       ctx.translate(p.x, p.y);
-      const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, p.radius * 2.1 * pulse);
-      halo.addColorStop(0, "#fef08a");
+      ctx.rotate(angle);
+
+      // Fiery wake tail
+      const tailGrad = ctx.createLinearGradient(0, 0, -p.radius * 3.4, 0);
+      tailGrad.addColorStop(0, "rgba(249, 115, 22, 0.65)");
+      tailGrad.addColorStop(1, "rgba(239, 68, 68, 0)");
+      ctx.fillStyle = tailGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, -p.radius * 0.9);
+      ctx.lineTo(-p.radius * 3.4, 0);
+      ctx.lineTo(0, p.radius * 0.9);
+      ctx.closePath();
+      ctx.fill();
+
+      const halo = ctx.createRadialGradient(0, 0, 2, 0, 0, p.radius * 2.2 * pulse);
+      halo.addColorStop(0, "#fef9c3");
       halo.addColorStop(0.45, "#f97316");
       halo.addColorStop(1, "rgba(239, 68, 68, 0)");
       ctx.fillStyle = halo;
       ctx.beginPath();
-      ctx.arc(0, 0, p.radius * 2.1 * pulse, 0, Math.PI * 2);
+      ctx.arc(0, 0, p.radius * 2.2 * pulse, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.fillStyle = "#fffbeb";
       ctx.beginPath();
-      ctx.arc(0, 0, p.radius * 0.65, 0, Math.PI * 2);
+      ctx.arc(1, 0, p.radius * 0.65, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     } else if (p.kind === "SIEGE_SLUG") {
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(angle);
-      ctx.fillStyle = "#d9f99d";
-      ctx.strokeStyle = "#84cc16";
+
+      // Hydrodynamic shock cone wake
+      ctx.strokeStyle = "rgba(190, 242, 100, 0.48)";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(16, 0);
-      ctx.lineTo(-8, -7);
+      ctx.moveTo(-12, -11);
+      ctx.lineTo(18, 0);
+      ctx.lineTo(-12, 11);
+      ctx.stroke();
+
+      const slugGrad = ctx.createLinearGradient(-12, 0, 17, 0);
+      slugGrad.addColorStop(0, "#4d7c0f");
+      slugGrad.addColorStop(0.55, "#bef264");
+      slugGrad.addColorStop(1, "#ffffff");
+      ctx.fillStyle = slugGrad;
+      ctx.strokeStyle = "#ecfccb";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(17, 0);
+      ctx.lineTo(-8, -7.2);
       ctx.lineTo(-12, 0);
-      ctx.lineTo(-8, 7);
+      ctx.lineTo(-8, 7.2);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.restore();
     } else {
+      // Dripping luminous ACID_GLOB
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(angle);
-      const grad = ctx.createRadialGradient(2, 0, 1, 0, 0, p.radius * 1.45);
-      grad.addColorStop(0, "#ecfccb");
-      grad.addColorStop(0.55, "#a3e635");
+
+      const trailGrad = ctx.createLinearGradient(0, 0, -p.radius * 3.0, 0);
+      trailGrad.addColorStop(0, "rgba(163, 230, 53, 0.55)");
+      trailGrad.addColorStop(1, "rgba(101, 163, 13, 0)");
+      ctx.fillStyle = trailGrad;
+      ctx.beginPath();
+      ctx.moveTo(0, -p.radius * 0.72);
+      ctx.lineTo(-p.radius * 3.0, 0);
+      ctx.lineTo(0, p.radius * 0.72);
+      ctx.closePath();
+      ctx.fill();
+
+      const grad = ctx.createRadialGradient(2.5, -1, 1, 0, 0, p.radius * 1.45);
+      grad.addColorStop(0, "#ffffff");
+      grad.addColorStop(0.35, "#d9f99d");
+      grad.addColorStop(0.7, "#84cc16");
       grad.addColorStop(1, "rgba(101, 163, 13, 0)");
 
       ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.ellipse(0, 0, p.radius * 1.5, p.radius * 0.95, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, p.radius * 1.55, p.radius * 0.96, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }

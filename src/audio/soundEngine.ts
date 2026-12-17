@@ -9,11 +9,13 @@ const STORAGE_VOL_KEY = "abyssal_hunter_volume";
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
+  private masterBus: AudioNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private muted = false;
   private volume = 0.65;
   private lastCueId = 0;
   private lastPlayTimeByKind = new Map<string, number>();
+  private jitterSeed = 0x51a7f3c9;
 
   constructor() {
     if (typeof window !== "undefined") {
@@ -39,10 +41,33 @@ export class SoundEngine {
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.noiseBuffer = this.createWhiteNoiseBuffer(this.ctx);
+
+      if (typeof this.ctx.createDynamicsCompressor === "function") {
+        const comp = this.ctx.createDynamicsCompressor();
+        comp.threshold.value = -14;
+        comp.knee.value = 18;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.005;
+        comp.release.value = 0.14;
+        comp.connect(this.ctx.destination);
+        this.masterBus = comp;
+      } else {
+        this.masterBus = this.ctx.destination;
+      }
     }
     if (this.ctx.state === "suspended") {
       void this.ctx.resume();
     }
+  }
+
+  private getOutput(): AudioNode {
+    return this.masterBus ?? this.ctx!.destination;
+  }
+
+  private jitter(baseFreq: number, spread = 0.05): number {
+    this.jitterSeed = (this.jitterSeed * 1664525 + 1013904223) >>> 0;
+    const unit = this.jitterSeed / 2147483648 - 1; // [-1, 1)
+    return baseFreq * (1 + unit * spread);
   }
 
   isMuted(): boolean {
@@ -194,7 +219,7 @@ export class SoundEngine {
         if (this.canTrigger(cue.kind, 0.06)) this.synthChitinKnock(gainScale);
         break;
       case "FLESH_HIT":
-        if (this.canTrigger(cue.kind, 0.08)) this.synthThud(gainScale * 0.52);
+        if (this.canTrigger(cue.kind, 0.07)) this.synthFleshHit(gainScale * 0.82);
         break;
       case "CREATURE_KO":
         if (this.canTrigger(cue.kind, 0.25)) this.synthCreatureKO(gainScale);
@@ -204,46 +229,49 @@ export class SoundEngine {
 
   private synthThud(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(130, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.13);
+    osc.frequency.setValueAtTime(this.jitter(130, 0.06), now);
+    osc.frequency.exponentialRampToValueAtTime(this.jitter(42, 0.05), now + 0.13);
     gain.gain.setValueAtTime(0.28 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.15);
   }
 
   private synthReefKnock(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(175, now);
-    osc.frequency.exponentialRampToValueAtTime(64, now + 0.11);
+    osc.frequency.setValueAtTime(this.jitter(175, 0.06), now);
+    osc.frequency.exponentialRampToValueAtTime(this.jitter(64, 0.05), now + 0.11);
     gain.gain.setValueAtTime(0.22 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.13);
   }
 
   private synthLimbSever(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     // Crisp bone-crack transient
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(520, now);
-    osc.frequency.exponentialRampToValueAtTime(95, now + 0.18);
+    osc.frequency.setValueAtTime(this.jitter(520, 0.06), now);
+    osc.frequency.exponentialRampToValueAtTime(this.jitter(95, 0.05), now + 0.18);
     gain.gain.setValueAtTime(0.26 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.2);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.21);
 
@@ -252,12 +280,12 @@ export class SoundEngine {
       src.buffer = this.noiseBuffer;
       const filter = ctx.createBiquadFilter();
       filter.type = "bandpass";
-      filter.frequency.setValueAtTime(1400, now);
+      filter.frequency.setValueAtTime(this.jitter(1400, 0.08), now);
       filter.frequency.exponentialRampToValueAtTime(320, now + 0.14);
       const nGain = ctx.createGain();
       nGain.gain.setValueAtTime(0.24 * vol, now);
       nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-      src.connect(filter).connect(nGain).connect(ctx.destination);
+      src.connect(filter).connect(nGain).connect(out);
       src.start(now);
       src.stop(now + 0.16);
     }
@@ -265,6 +293,7 @@ export class SoundEngine {
 
   private synthLimbRegrow(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     [392, 523.25, 659.25].forEach((freq, i) => {
       const osc = ctx.createOscillator();
@@ -274,7 +303,7 @@ export class SoundEngine {
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.14 * vol, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
-      osc.connect(gain).connect(ctx.destination);
+      osc.connect(gain).connect(out);
       osc.start(t);
       osc.stop(t + 0.19);
     });
@@ -282,21 +311,23 @@ export class SoundEngine {
 
   private synthScrapEat(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(280, now);
-    osc.frequency.exponentialRampToValueAtTime(590, now + 0.09);
+    osc.frequency.setValueAtTime(this.jitter(280, 0.05), now);
+    osc.frequency.exponentialRampToValueAtTime(this.jitter(590, 0.05), now + 0.09);
     gain.gain.setValueAtTime(0.2 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.13);
   }
 
   private synthBloomSpawn(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     [330, 495].forEach((freq, i) => {
       const osc = ctx.createOscillator();
@@ -306,7 +337,7 @@ export class SoundEngine {
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.13 * vol, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.35);
-      osc.connect(gain).connect(ctx.destination);
+      osc.connect(gain).connect(out);
       osc.start(t);
       osc.stop(t + 0.36);
     });
@@ -314,6 +345,7 @@ export class SoundEngine {
 
   private synthBloomConsume(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     [440, 554.37, 659.25, 880].forEach((freq, i) => {
       const osc = ctx.createOscillator();
@@ -323,7 +355,7 @@ export class SoundEngine {
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.14 * vol, t);
       gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
-      osc.connect(gain).connect(ctx.destination);
+      osc.connect(gain).connect(out);
       osc.start(t);
       osc.stop(t + 0.3);
     });
@@ -331,8 +363,10 @@ export class SoundEngine {
 
   private synthSpikeClang(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
-    for (const freq of [620, 945]) {
+    for (const baseFreq of [620, 945]) {
+      const freq = this.jitter(baseFreq, 0.055);
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = "triangle";
@@ -340,7 +374,7 @@ export class SoundEngine {
       osc.frequency.exponentialRampToValueAtTime(freq * 0.72, now + 0.12);
       gain.gain.setValueAtTime(0.14 * vol, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
-      osc.connect(gain).connect(ctx.destination);
+      osc.connect(gain).connect(out);
       osc.start(now);
       osc.stop(now + 0.14);
     }
@@ -348,16 +382,17 @@ export class SoundEngine {
 
   private synthBumperBoing(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(185, now);
-    osc.frequency.exponentialRampToValueAtTime(430, now + 0.08);
+    osc.frequency.setValueAtTime(this.jitter(185, 0.05), now);
+    osc.frequency.exponentialRampToValueAtTime(this.jitter(430, 0.05), now + 0.08);
     osc.frequency.exponentialRampToValueAtTime(240, now + 0.22);
     gain.gain.setValueAtTime(0.24 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.25);
   }
@@ -365,15 +400,16 @@ export class SoundEngine {
   private synthBumperBlast(vol: number): void {
     this.synthBumperBoing(vol);
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "triangle";
-    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.setValueAtTime(this.jitter(160, 0.05), now);
     osc.frequency.exponentialRampToValueAtTime(52, now + 0.24);
     gain.gain.setValueAtTime(0.32 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.25);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.26);
   }
@@ -381,13 +417,14 @@ export class SoundEngine {
   private synthJetWhoosh(vol: number): void {
     const ctx = this.ctx!;
     if (!this.noiseBuffer) return;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
 
     const filter = ctx.createBiquadFilter();
     filter.type = "bandpass";
-    filter.frequency.setValueAtTime(480, now);
+    filter.frequency.setValueAtTime(this.jitter(480, 0.06), now);
     filter.frequency.exponentialRampToValueAtTime(1350, now + 0.09);
     filter.frequency.exponentialRampToValueAtTime(360, now + 0.24);
     filter.Q.value = 1.6;
@@ -397,22 +434,23 @@ export class SoundEngine {
     gain.gain.linearRampToValueAtTime(0.24 * vol, now + 0.04);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
 
-    src.connect(filter).connect(gain).connect(ctx.destination);
+    src.connect(filter).connect(gain).connect(out);
     src.start(now);
     src.stop(now + 0.27);
   }
 
   private synthSpitterPop(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(340, now);
-    osc.frequency.exponentialRampToValueAtTime(125, now + 0.11);
+    osc.frequency.setValueAtTime(this.jitter(340, 0.06), now);
+    osc.frequency.exponentialRampToValueAtTime(this.jitter(125, 0.05), now + 0.11);
     gain.gain.setValueAtTime(0.22 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.13);
   }
@@ -420,78 +458,83 @@ export class SoundEngine {
   private synthAcidSizzle(vol: number): void {
     const ctx = this.ctx!;
     if (!this.noiseBuffer) return;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const src = ctx.createBufferSource();
     src.buffer = this.noiseBuffer;
     const filter = ctx.createBiquadFilter();
     filter.type = "highpass";
-    filter.frequency.setValueAtTime(2200, now);
+    filter.frequency.setValueAtTime(this.jitter(2200, 0.08), now);
 
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.16 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
-    src.connect(filter).connect(gain).connect(ctx.destination);
+    src.connect(filter).connect(gain).connect(out);
     src.start(now);
     src.stop(now + 0.17);
   }
 
   private synthHarpoonFire(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(260, now);
-    osc.frequency.exponentialRampToValueAtTime(780, now + 0.09);
+    osc.frequency.setValueAtTime(this.jitter(260, 0.05), now);
+    osc.frequency.exponentialRampToValueAtTime(this.jitter(780, 0.05), now + 0.09);
     gain.gain.setValueAtTime(0.14 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.12);
   }
 
   private synthHarpoonLatch(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "square";
-    osc.frequency.setValueAtTime(840, now);
-    osc.frequency.setValueAtTime(1120, now + 0.04);
+    osc.frequency.setValueAtTime(this.jitter(840, 0.04), now);
+    osc.frequency.setValueAtTime(this.jitter(1120, 0.04), now + 0.04);
     gain.gain.setValueAtTime(0.12 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.14);
   }
 
   private synthGrinderBuzz(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(145, now);
-    osc.frequency.linearRampToValueAtTime(190, now + 0.06);
+    osc.frequency.setValueAtTime(this.jitter(145, 0.07), now);
+    osc.frequency.linearRampToValueAtTime(this.jitter(190, 0.07), now + 0.06);
     gain.gain.setValueAtTime(0.12 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.09);
   }
 
   private synthBlisterDrop(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = "sine";
-    osc.frequency.setValueAtTime(105, now);
+    osc.frequency.setValueAtTime(this.jitter(105, 0.06), now);
     osc.frequency.exponentialRampToValueAtTime(28, now + 0.36);
     gain.gain.setValueAtTime(0.42 * vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
-    osc.connect(gain).connect(ctx.destination);
+    osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.4);
 
@@ -505,7 +548,7 @@ export class SoundEngine {
       const nGain = ctx.createGain();
       nGain.gain.setValueAtTime(0.26 * vol, now);
       nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.34);
-      src.connect(filter).connect(nGain).connect(ctx.destination);
+      src.connect(filter).connect(nGain).connect(out);
       src.start(now);
       src.stop(now + 0.35);
     }
@@ -513,21 +556,82 @@ export class SoundEngine {
 
   private synthChitinKnock(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
+    // Dual-tone resonant calcified shell / metallic carapace deflect
+    const fundamentals = [
+      { freq: this.jitter(460, 0.055), end: 310, gain: 0.16, dur: 0.08 },
+      { freq: this.jitter(1080, 0.06), end: 760, gain: 0.09, dur: 0.055 },
+    ];
+    for (const tone of fundamentals) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(tone.freq, now);
+      osc.frequency.exponentialRampToValueAtTime(tone.end, now + tone.dur);
+      gain.gain.setValueAtTime(tone.gain * vol, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + tone.dur + 0.01);
+      osc.connect(gain).connect(out);
+      osc.start(now);
+      osc.stop(now + tone.dur + 0.02);
+    }
+
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(this.jitter(2400, 0.07), now);
+      filter.Q.value = 4.2;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.11 * vol, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
+      src.connect(filter).connect(nGain).connect(out);
+      src.start(now);
+      src.stop(now + 0.045);
+    }
+  }
+
+  private synthFleshHit(vol: number): void {
+    const ctx = this.ctx!;
+    const out = this.getOutput();
+    const now = ctx.currentTime;
+    // Damp organic low-pass membrane impact
     const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
     const gain = ctx.createGain();
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(420, now);
-    osc.frequency.exponentialRampToValueAtTime(280, now + 0.07);
-    gain.gain.setValueAtTime(0.18 * vol, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
-    osc.connect(gain).connect(ctx.destination);
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(this.jitter(165, 0.07), now);
+    osc.frequency.exponentialRampToValueAtTime(this.jitter(58, 0.06), now + 0.095);
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(340, now);
+    gain.gain.setValueAtTime(0.22 * vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(lp).connect(gain).connect(out);
     osc.start(now);
-    osc.stop(now + 0.09);
+    osc.stop(now + 0.12);
+
+    // Subtle wet tissue squish transient
+    if (this.noiseBuffer) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.setValueAtTime(this.jitter(680, 0.1), now);
+      filter.frequency.exponentialRampToValueAtTime(240, now + 0.07);
+      filter.Q.value = 1.8;
+      const nGain = ctx.createGain();
+      nGain.gain.setValueAtTime(0.13 * vol, now);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      src.connect(filter).connect(nGain).connect(out);
+      src.start(now);
+      src.stop(now + 0.09);
+    }
   }
 
   private synthCreatureKO(vol: number): void {
     const ctx = this.ctx!;
+    const out = this.getOutput();
     const now = ctx.currentTime;
     for (const startFreq of [220, 165, 110]) {
       const osc = ctx.createOscillator();
@@ -537,7 +641,7 @@ export class SoundEngine {
       osc.frequency.exponentialRampToValueAtTime(startFreq * 0.45, now + 0.55);
       gain.gain.setValueAtTime(0.16 * vol, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
-      osc.connect(gain).connect(ctx.destination);
+      osc.connect(gain).connect(out);
       osc.start(now);
       osc.stop(now + 0.6);
     }

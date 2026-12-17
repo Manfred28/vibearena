@@ -1,7 +1,7 @@
 import { ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
 import type { SimEventCue, SimSnapshot } from "../sim/types.ts";
 
-export type ParticleKind = "DOT" | "SPARK" | "RING" | "INWARD_RING" | "BUBBLE";
+export type ParticleKind = "DOT" | "SPARK" | "RING" | "INWARD_RING" | "BUBBLE" | "GLINT" | "ICHOR";
 
 interface Particle {
   active: boolean;
@@ -44,9 +44,9 @@ interface WhipTrail {
   lastSeenTick: number;
 }
 
-const MAX_PARTICLES = 420;
+const MAX_PARTICLES = 480;
 const MAX_CALLOUTS = 36;
-const MAX_WHIP_POINTS = 9;
+const MAX_WHIP_POINTS = 10;
 
 /**
  * Object-pooled visual particle, whip-arc motion smear & floating callout system.
@@ -177,6 +177,26 @@ export class ParticlePool {
     for (let i = 0; i < snapshot.creatures.length; i++) {
       const c = snapshot.creatures[i];
       if (!c.alive) continue;
+
+      // Subtle hydrodynamic swim wake bubbles behind fast-gliding creatures
+      const swimSpeed = Math.hypot(c.vx, c.vy);
+      if (isNewTick && swimSpeed > 135 && snapshot.tick % 5 === 0) {
+        const backX = -c.vx / swimSpeed;
+        const backY = -c.vy / swimSpeed;
+        const side = (this.rand() - 0.5) * c.coreRadius * 1.1;
+        this.spawn({
+          kind: "BUBBLE",
+          x: c.x + backX * c.coreRadius * 0.9 - backY * side,
+          y: c.y + backY * c.coreRadius * 0.9 + backX * side,
+          vx: backX * 28 + (this.rand() - 0.5) * 20,
+          vy: backY * 28 + (this.rand() - 0.5) * 20,
+          radius: 1.8 + this.rand() * 1.8,
+          maxLife: 0.46 + this.rand() * 0.18,
+          color: c.isPlayer ? "#bae6fd" : c.color,
+          alpha: 0.36,
+          drag: 0.93,
+        });
+      }
 
       // Abyssal Current bubbles when riding the outer current
       if (c.inAbyssalCurrent && snapshot.tick % 4 === 0) {
@@ -851,7 +871,7 @@ export class ParticlePool {
         break;
       }
       case "CHITIN_BLOCK": {
-        // Metallic white-slate deflect ring + sharp angled sparks
+        // Metallic white-slate deflect ring + sharp diamond ricochet glint + angled sparks
         this.spawn({
           kind: "RING",
           x: cue.x,
@@ -859,16 +879,30 @@ export class ParticlePool {
           vx: 0,
           vy: 0,
           radius: 7,
-          maxRadius: 34,
+          maxRadius: 36,
           maxLife: 0.22,
           color: "#e2e8f0",
-          alpha: 0.86,
+          alpha: 0.88,
           drag: 1,
           lineWidth: 3.2,
         });
-        for (let i = 0; i < 12; i++) {
+        this.spawn({
+          kind: "GLINT",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 14,
+          maxRadius: 18,
+          maxLife: 0.18,
+          color: "#ffffff",
+          alpha: 0.96,
+          drag: 1,
+          lineWidth: 2.2,
+        });
+        for (let i = 0; i < 13; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 125 + this.rand() * 210;
+          const spd = 135 + this.rand() * 220;
           this.spawn({
             kind: "SPARK",
             x: cue.x,
@@ -885,8 +919,8 @@ export class ParticlePool {
         break;
       }
       case "FLESH_HIT": {
-        // Organic ichor & amber droplets for fleshy limb/Core hits
-        const count = Math.min(12, Math.max(6, Math.round(5 + cue.intensity * 6)));
+        // Glossy bioluminescent ichor & amber droplets for fleshy limb/Core hits
+        const count = Math.min(13, Math.max(7, Math.round(6 + cue.intensity * 6)));
         this.spawn({
           kind: "RING",
           x: cue.x,
@@ -894,7 +928,7 @@ export class ParticlePool {
           vx: 0,
           vy: 0,
           radius: 5,
-          maxRadius: 26 + cue.intensity * 10,
+          maxRadius: 28 + cue.intensity * 10,
           maxLife: 0.24,
           color: "#fbbf24",
           alpha: 0.72,
@@ -903,17 +937,17 @@ export class ParticlePool {
         });
         for (let i = 0; i < count; i++) {
           const a = this.rand() * Math.PI * 2;
-          const spd = 75 + this.rand() * 165 * Math.max(0.7, cue.intensity);
+          const spd = 75 + this.rand() * 170 * Math.max(0.7, cue.intensity);
           this.spawn({
-            kind: i % 2 === 0 ? "BUBBLE" : "DOT",
+            kind: i % 3 === 0 ? "BUBBLE" : "ICHOR",
             x: cue.x,
             y: cue.y,
             vx: Math.cos(a) * spd,
             vy: Math.sin(a) * spd,
-            radius: 2.4 + this.rand() * 2.8,
-            maxLife: 0.3 + this.rand() * 0.18,
+            radius: 2.6 + this.rand() * 2.9,
+            maxLife: 0.32 + this.rand() * 0.2,
             color: i % 3 === 0 ? "#fbbf24" : i % 3 === 1 ? "#fb7185" : cue.color ?? "#fde047",
-            alpha: 0.92,
+            alpha: 0.94,
             drag: 0.9,
           });
         }
@@ -1060,6 +1094,33 @@ export class ParticlePool {
         ctx.moveTo(p.x, p.y);
         ctx.lineTo(p.x - p.vx * 0.036, p.y - p.vy * 0.036);
         ctx.stroke();
+      } else if (p.kind === "GLINT") {
+        // Crisp 4-point metallic ricochet starflash (Chitin deflects & heavy crits)
+        const arm = p.radius * (1 - t * 0.45);
+        const cross = arm * 0.28;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y - arm);
+        ctx.lineTo(p.x + cross, p.y - cross);
+        ctx.lineTo(p.x + arm, p.y);
+        ctx.lineTo(p.x + cross, p.y + cross);
+        ctx.lineTo(p.x, p.y + arm);
+        ctx.lineTo(p.x - cross, p.y + cross);
+        ctx.lineTo(p.x - arm, p.y);
+        ctx.lineTo(p.x - cross, p.y - cross);
+        ctx.closePath();
+        ctx.fill();
+      } else if (p.kind === "ICHOR") {
+        // Glossy organic bioluminescent droplet with tiny wet specular dot
+        const r = Math.max(1, p.radius * (1 - t * 0.38));
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255, 255, 255, 0.72)";
+        ctx.beginPath();
+        ctx.arc(p.x - r * 0.3, p.y - r * 0.3, Math.max(0.6, r * 0.32), 0, Math.PI * 2);
+        ctx.fill();
       } else if (p.kind === "BUBBLE") {
         const r = p.radius * (0.75 + t * 0.45);
         ctx.fillStyle = p.color;

@@ -65,6 +65,7 @@ import type {
   OrganNode,
 } from "../sim/types.ts";
 import { useKeyboardInput } from "./useKeyboardInput.ts";
+import { CoreBodyPlanIcon, OrganIcon } from "./OrganIcons.tsx";
 import type { NemesisHint } from "../App.tsx";
 
 export type DraftOffer =
@@ -414,56 +415,73 @@ function renderOrganGlyphSvg(organId: OrganId, r: number, accent: string): React
       return (
         <g>
           <polygon
-            points={`${-r * 0.4},${-r * 0.92} ${r * 0.3},${-r * 0.58} ${r * 0.82},${-r * 0.32} ${r * 0.82},${r * 0.32} ${r * 0.3},${r * 0.58} ${-r * 0.4},${r * 0.92} ${-r * 0.82},${r * 0.4} ${-r * 0.82},${-r * 0.4}`}
-            fill="#64748b"
+            points={`${-r * 0.45},${-r * 0.96} ${r * 0.28},${-r * 0.62} ${r * 0.88},${-r * 0.36} ${r * 0.88},${r * 0.36} ${r * 0.28},${r * 0.62} ${-r * 0.45},${r * 0.96} ${-r * 0.86},${r * 0.44} ${-r * 0.86},${-r * 0.44}`}
+            fill="#475569"
             stroke="#cbd5e1"
             strokeWidth={1.3}
           />
-          <ellipse cx={0} cy={0} rx={r * 0.65} ry={r * 0.5} fill="#e2e8f0" />
-          <circle cx={0} cy={0} r={r * 0.28} fill="#38bdf8" />
+          <ellipse cx={0} cy={0} rx={r * 0.72} ry={r * 0.56} fill="#e2e8f0" stroke="#94a3b8" strokeWidth={1} />
+          <circle cx={0} cy={0} r={r * 0.32} fill="#38bdf8" />
+          <circle cx={0} cy={0} r={r * 0.14} fill="#f0f9ff" />
         </g>
       );
     case "JET_FLAGELLA":
       return (
         <g>
           <path
-            d={`M ${-r * 0.55} ${-r * 0.45} L ${r * 0.72} ${-r * 0.62} L ${r * 0.72} ${r * 0.62} L ${-r * 0.55} ${r * 0.45} Z`}
-            fill="#0c2638"
-            stroke={accent}
-            strokeWidth={1.8}
-          />
-          <path
-            d={`M ${r * 0.72} ${-r * 0.3} Q ${r * 1.2} ${-r * 0.6} ${r * 1.5} ${-r * 0.25}`}
+            d={`M ${r * 0.65} ${-r * 0.38} Q ${r * 1.18} ${-r * 0.68} ${r * 1.56} ${-r * 0.28}`}
             fill="none"
             stroke={accent}
             strokeWidth={2}
             strokeLinecap="round"
           />
           <path
-            d={`M ${r * 0.72} ${r * 0.3} Q ${r * 1.2} ${r * 0.6} ${r * 1.5} ${r * 0.25}`}
+            d={`M ${r * 0.68} 0 Q ${r * 1.25} ${-r * 0.18} ${r * 1.68} 0`}
+            fill="none"
+            stroke="#bae6fd"
+            strokeWidth={1.4}
+            strokeLinecap="round"
+          />
+          <path
+            d={`M ${r * 0.65} ${r * 0.38} Q ${r * 1.18} ${r * 0.68} ${r * 1.56} ${r * 0.28}`}
             fill="none"
             stroke={accent}
             strokeWidth={2}
             strokeLinecap="round"
+          />
+          <path
+            d={`M ${-r * 0.62} ${-r * 0.52} Q ${0} ${-r * 0.78} ${r * 0.68} ${-r * 0.82} Q ${r * 0.84} 0 ${r * 0.68} ${r * 0.82} Q ${0} ${r * 0.78} ${-r * 0.62} ${r * 0.52} Z`}
+            fill="#0c4a6e"
+            stroke={accent}
+            strokeWidth={1.7}
+          />
+          <path
+            d={`M ${r * 0.15} ${-r * 0.48} Q ${r * 0.3} 0 ${r * 0.15} ${r * 0.48}`}
+            fill="none"
+            stroke="#bae6fd"
+            strokeWidth={1.3}
+            strokeOpacity={0.65}
           />
         </g>
       );
     case "BONE_SPIKE":
       return (
         <g>
+          <circle cx={-r * 0.32} cy={0} r={r * 0.66} fill="#334155" stroke="#64748b" strokeWidth={1.2} />
           <polygon
-            points={`${-r * 0.5},${-r * 0.56} ${r * 1.48},0 ${-r * 0.5},${r * 0.56}`}
-            fill="#e2e8f0"
-            stroke="#475569"
-            strokeWidth={1.4}
+            points={`${-r * 0.52},${-r * 0.66} ${r * 0.28},${-r * 0.55} ${r * 0.52},${-r * 0.4} ${r * 0.82},${-r * 0.45} ${r * 1.72},0 ${r * 0.82},${r * 0.45} ${r * 0.52},${r * 0.4} ${r * 0.28},${r * 0.55} ${-r * 0.52},${r * 0.66}`}
+            fill="#f8fafc"
+            stroke="#64748b"
+            strokeWidth={1.3}
           />
           <line
-            x1={-r * 0.3}
+            x1={-r * 0.22}
             y1={0}
-            x2={r * 1.25}
+            x2={r * 1.44}
             y2={0}
             stroke="#ffffff"
-            strokeWidth={1.2}
+            strokeWidth={1.4}
+            strokeLinecap="round"
           />
         </g>
       );
@@ -473,103 +491,112 @@ function renderOrganGlyphSvg(organId: OrganId, r: number, accent: string): React
           <circle
             cx={0}
             cy={0}
-            r={r * 0.92}
-            fill="#78350f"
-            stroke={accent}
-            strokeWidth={2.2}
+            r={r * 0.94}
+            fill="#b45309"
+            stroke="#fde68a"
+            strokeWidth={2}
           />
-          <circle cx={0} cy={0} r={r * 0.48} fill={accent} fillOpacity={0.5} />
+          <circle cx={0} cy={0} r={r * 0.58} fill={accent} fillOpacity={0.55} stroke="#fef3c7" strokeWidth={1} />
+          <ellipse cx={-r * 0.25} cy={-r * 0.34} rx={r * 0.34} ry={r * 0.15} transform="rotate(-24)" fill="#fffbeb" fillOpacity={0.75} />
         </g>
       );
     case "HARPOON_TENDRIL":
       return (
         <g>
           <circle
-            cx={-r * 0.15}
+            cx={-r * 0.16}
             cy={0}
-            r={r * 0.68}
-            fill="#0d2c36"
+            r={r * 0.74}
+            fill="#134e4a"
             stroke={accent}
             strokeWidth={1.8}
           />
-          <line
-            x1={0}
-            y1={0}
-            x2={r * 1.15}
-            y2={0}
-            stroke="#99f6e4"
-            strokeWidth={2}
-          />
+          <circle cx={-r * 0.16} cy={0} r={r * 0.42} fill="none" stroke="#99f6e4" strokeOpacity={0.5} strokeWidth={1.2} />
           <polygon
-            points={`${r * 1.38},0 ${r * 0.78},${-r * 0.42} ${r * 0.78},${r * 0.42}`}
-            fill={accent}
+            points={`${r * 0.08},${-r * 0.22} ${r * 0.86},${-r * 0.22} ${r * 0.68},${-r * 0.56} ${r * 1.56},0 ${r * 0.68},${r * 0.56} ${r * 0.86},${r * 0.22} ${r * 0.08},${r * 0.22}`}
+            fill="#5eead4"
+            stroke="#ccfbf1"
+            strokeWidth={0.9}
           />
         </g>
       );
     case "RECOIL_SPITTER":
       return (
         <g>
-          <ellipse
-            cx={-r * 0.1}
-            cy={0}
-            rx={r * 0.78}
-            ry={r * 0.62}
-            fill="#1a2e05"
+          <rect
+            x={-r * 0.68}
+            y={-r * 0.65}
+            width={r * 1.52}
+            height={r * 1.3}
+            rx={r * 0.45}
+            fill="#365314"
             stroke={accent}
             strokeWidth={1.8}
           />
-          <rect
-            x={r * 0.25}
-            y={-r * 0.34}
-            width={r * 0.85}
-            height={r * 0.68}
-            rx={3}
-            fill="#365314"
-            stroke={accent}
-            strokeWidth={1.5}
-          />
+          <line x1={-r * 0.2} y1={-r * 0.52} x2={-r * 0.2} y2={r * 0.52} stroke="#bef264" strokeOpacity={0.45} strokeWidth={1.2} />
+          <line x1={r * 0.2} y1={-r * 0.52} x2={r * 0.2} y2={r * 0.52} stroke="#bef264" strokeOpacity={0.45} strokeWidth={1.2} />
+          <circle cx={-r * 0.36} cy={-r * 0.12} r={r * 0.18} fill="#d9f99d" fillOpacity={0.75} />
+          <circle cx={r * 0.72} cy={0} r={r * 0.38} fill="#d9f99d" />
+          <circle cx={r * 0.78} cy={0} r={r * 0.16} fill="#ffffff" />
         </g>
       );
     case "GRINDER_MAW":
       return (
         <g>
+          <circle cx={-r * 0.1} cy={0} r={r * 0.74} fill="#881337" stroke={accent} strokeWidth={1.8} />
+          <circle cx={r * 0.16} cy={0} r={r * 0.34} fill="#fef08a" fillOpacity={0.65} />
           <path
-            d={`M ${-r * 0.45} ${-r * 0.68} Q ${r * 0.55} ${-r * 0.88} ${r * 1.12} ${-r * 0.18} L ${r * 0.22} ${-r * 0.15} Z`}
-            fill="#4c0519"
-            stroke={accent}
-            strokeWidth={1.6}
+            d={`M ${-r * 0.1} ${-r * 0.22} Q ${r * 0.62} ${-r * 0.78} ${r * 1.24} ${-r * 0.14} L ${r * 0.18} ${-r * 0.14} Z`}
+            fill="#e11d48"
+            stroke="#fda4af"
+            strokeWidth={1.3}
           />
           <path
-            d={`M ${-r * 0.45} ${r * 0.68} Q ${r * 0.55} ${r * 0.88} ${r * 1.12} ${r * 0.18} L ${r * 0.22} ${r * 0.15} Z`}
-            fill="#4c0519"
-            stroke={accent}
-            strokeWidth={1.6}
+            d={`M ${-r * 0.1} ${r * 0.22} Q ${r * 0.62} ${r * 0.78} ${r * 1.24} ${r * 0.14} L ${r * 0.18} ${r * 0.14} Z`}
+            fill="#e11d48"
+            stroke="#fda4af"
+            strokeWidth={1.3}
           />
+          <polygon points={`${r * 0.32},${-r * 0.16} ${r * 0.44},${-r * 0.02} ${r * 0.56},${-r * 0.16}`} fill="#f8fafc" />
+          <polygon points={`${r * 0.66},${-r * 0.16} ${r * 0.78},${-r * 0.02} ${r * 0.9},${-r * 0.16}`} fill="#f8fafc" />
+          <polygon points={`${r * 0.32},${r * 0.16} ${r * 0.44},${r * 0.02} ${r * 0.56},${r * 0.16}`} fill="#f8fafc" />
+          <polygon points={`${r * 0.66},${r * 0.16} ${r * 0.78},${r * 0.02} ${r * 0.9},${r * 0.16}`} fill="#f8fafc" />
         </g>
       );
     case "VOLATILE_BLISTER":
       return (
         <g>
-          <circle
-            cx={0}
-            cy={0}
-            r={r * 0.88}
-            fill="#4c0519"
-            stroke={accent}
-            strokeWidth={2}
+          <circle cx={0} cy={0} r={r * 0.9} fill="#991b1b" stroke="#fca5a5" strokeWidth={1.9} />
+          <circle cx={0} cy={0} r={r * 0.5} fill="#fb923c" fillOpacity={0.78} />
+          <circle cx={0} cy={0} r={r * 0.24} fill="#fef9c3" />
+          <path
+            d={`M ${-r * 0.42} ${-r * 0.38} L ${r * 0.08} 0 L ${r * 0.58} ${-r * 0.26} M ${r * 0.08} 0 L ${r * 0.4} ${r * 0.48}`}
+            fill="none"
+            stroke="#fef08a"
+            strokeWidth={1.2}
+            strokeLinecap="round"
           />
-          <circle cx={0} cy={0} r={r * 0.44} fill={accent} fillOpacity={0.65} />
         </g>
       );
     case "CHITIN_PLATE":
       return (
         <g>
           <path
-            d={`M ${-r * 0.2} ${-r * 0.92} A ${r * 0.95} ${r * 0.95} 0 0 1 ${-r * 0.2} ${r * 0.92} L ${r * 0.32} ${r * 0.65} A ${r * 0.65} ${r * 0.65} 0 0 0 ${r * 0.32} ${-r * 0.65} Z`}
-            fill="#334155"
-            stroke={accent}
-            strokeWidth={2}
+            d={`M ${-r * 0.24} ${-r * 0.94} A ${r * 0.98} ${r * 0.98} 0 0 1 ${-r * 0.24} ${r * 0.94} L ${r * 0.28} ${r * 0.66} A ${r * 0.66} ${r * 0.66} 0 0 0 ${r * 0.28} ${-r * 0.66} Z`}
+            fill="#475569"
+            stroke="#cbd5e1"
+            strokeWidth={1.9}
           />
+          <path
+            d={`M ${-r * 0.08} ${-r * 0.72} A ${r * 0.78} ${r * 0.78} 0 0 1 ${-r * 0.08} ${r * 0.72}`}
+            fill="none"
+            stroke="#e2e8f0"
+            strokeOpacity={0.65}
+            strokeWidth={1.3}
+          />
+          <circle cx={r * 0.56} cy={0} r={1.6} fill="#f8fafc" />
+          <circle cx={r * 0.34} cy={-r * 0.46} r={1.4} fill="#e2e8f0" />
+          <circle cx={r * 0.34} cy={r * 0.46} r={1.4} fill="#e2e8f0" />
         </g>
       );
   }
@@ -1373,6 +1400,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     }`}
                   >
                     <div>
+                      <div className="mb-3 flex items-center justify-center rounded-lg bg-[#060f18] border border-slate-800/80 py-2.5">
+                        <CoreBodyPlanIcon planId={planId} size={62} />
+                      </div>
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-base font-display font-bold text-slate-50 group-hover:text-cyan-200 transition-colors">
                           {plan.name}
@@ -1469,10 +1499,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     onClick={() => onClaimDraft(offer)}
                     className="px-3 py-1.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700 hover:border-cyan-400/70 text-left transition-colors cursor-pointer flex items-center gap-2"
                   >
-                    <span
-                      className="w-2.5 h-2.5 rounded-full shrink-0"
-                      style={{ backgroundColor: spec.accentColor }}
-                    />
+                    <OrganIcon organId={offer.organId} size={22} className="shrink-0" />
                     <div>
                       <div className="text-xs font-semibold text-slate-100 whitespace-nowrap">
                         {spec.name}{" "}
@@ -1583,10 +1610,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: spec.accentColor }}
-                            />
+                            <OrganIcon organId={organId} size={20} className="shrink-0" />
                             <span className="text-xs font-semibold text-slate-100 truncate">
                               {spec.name}
                             </span>
@@ -1664,10 +1688,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                            style={{ backgroundColor: spec.accentColor }}
-                          />
+                          <OrganIcon organId={organId} size={20} className="shrink-0" />
                           <span className="text-xs font-semibold text-slate-100 truncate">
                             {spec.name}
                           </span>
@@ -2078,8 +2099,28 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 );
               })}
 
-              {/* Core Organism Body (Scaled dynamically to Dart / Drifter / Leviathan radius) */}
+              {/* Core Organism Body (Scaled dynamically to Dart / Drifter / Leviathan silhouette) */}
               <g pointerEvents="none">
+                {corePlanId === "DART" && (
+                  <>
+                    <path
+                      d={`M ${coreSpec.radius * 0.5} ${-coreSpec.radius * 0.3} Q ${coreSpec.radius * 0.04} ${-coreSpec.radius * 1.15} ${-coreSpec.radius * 0.9} ${-coreSpec.radius * 1.02} Q ${-coreSpec.radius * 0.58} ${-coreSpec.radius * 0.58} ${-coreSpec.radius * 0.66} ${-coreSpec.radius * 0.24} Z`}
+                      fill="#38bdf8"
+                      fillOpacity={0.26}
+                      stroke="#7dd3fc"
+                      strokeOpacity={0.75}
+                      strokeWidth={1.3}
+                    />
+                    <path
+                      d={`M ${coreSpec.radius * 0.5} ${coreSpec.radius * 0.3} Q ${coreSpec.radius * 0.04} ${coreSpec.radius * 1.15} ${-coreSpec.radius * 0.9} ${coreSpec.radius * 1.02} Q ${-coreSpec.radius * 0.58} ${coreSpec.radius * 0.58} ${-coreSpec.radius * 0.66} ${coreSpec.radius * 0.24} Z`}
+                      fill="#38bdf8"
+                      fillOpacity={0.26}
+                      stroke="#7dd3fc"
+                      strokeOpacity={0.75}
+                      strokeWidth={1.3}
+                    />
+                  </>
+                )}
                 <circle
                   cx={0}
                   cy={0}
@@ -2094,61 +2135,101 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   r={Math.max(8, coreSpec.radius - 5)}
                   fill="none"
                   stroke="#ffffff"
-                  strokeOpacity={0.5}
+                  strokeOpacity={0.45}
                   strokeWidth={1.2}
+                />
+                {/* Cytoplasm vacuoles + wet meniscus highlight */}
+                <circle
+                  cx={-coreSpec.radius * 0.34}
+                  cy={-coreSpec.radius * 0.32}
+                  r={coreSpec.radius * 0.14}
+                  fill="#67e8f9"
+                  fillOpacity={0.18}
+                  stroke="#ffffff"
+                  strokeOpacity={0.2}
+                  strokeWidth={0.8}
+                />
+                <circle
+                  cx={-coreSpec.radius * 0.28}
+                  cy={coreSpec.radius * 0.36}
+                  r={coreSpec.radius * 0.11}
+                  fill="#67e8f9"
+                  fillOpacity={0.18}
+                  stroke="#ffffff"
+                  strokeOpacity={0.2}
+                  strokeWidth={0.8}
+                />
+                <ellipse
+                  cx={-coreSpec.radius * 0.22}
+                  cy={-coreSpec.radius * 0.32}
+                  rx={coreSpec.radius * 0.42}
+                  ry={coreSpec.radius * 0.18}
+                  transform="rotate(-22)"
+                  fill="#ffffff"
+                  fillOpacity={0.18}
                 />
                 {corePlanId === "DART" && (
                   <path
-                    d={`M ${coreSpec.radius * 0.52} 0 L ${-coreSpec.radius * 0.48} ${-coreSpec.radius * 0.5} M ${coreSpec.radius * 0.52} 0 L ${-coreSpec.radius * 0.48} ${coreSpec.radius * 0.5}`}
-                    stroke="#a5f3fc"
-                    strokeOpacity={0.55}
-                    strokeWidth={1.5}
+                    d={`M ${coreSpec.radius * 0.62} 0 L ${-coreSpec.radius * 0.68} 0 M ${coreSpec.radius * 0.46} 0 L ${-coreSpec.radius * 0.5} ${-coreSpec.radius * 0.5} M ${coreSpec.radius * 0.46} 0 L ${-coreSpec.radius * 0.5} ${coreSpec.radius * 0.5}`}
+                    stroke="#bae6fd"
+                    strokeOpacity={0.62}
+                    strokeWidth={1.4}
                   />
                 )}
                 {corePlanId === "LEVIATHAN" && (
-                  <circle
-                    cx={0}
-                    cy={0}
-                    r={coreSpec.radius * 0.65}
-                    fill="none"
-                    stroke="#e2e8f0"
-                    strokeOpacity={0.32}
-                    strokeWidth={2}
-                    strokeDasharray="16 10"
-                  />
+                  <g>
+                    <path
+                      d={`M ${-coreSpec.radius * 0.24} ${-coreSpec.radius * 0.62} Q ${coreSpec.radius * 0.08} 0 ${-coreSpec.radius * 0.24} ${coreSpec.radius * 0.62}`}
+                      fill="none"
+                      stroke="#cbd5e1"
+                      strokeOpacity={0.4}
+                      strokeWidth={1.8}
+                    />
+                    <path
+                      d={`M ${coreSpec.radius * 0.06} ${-coreSpec.radius * 0.68} Q ${coreSpec.radius * 0.36} 0 ${coreSpec.radius * 0.06} ${coreSpec.radius * 0.68}`}
+                      fill="none"
+                      stroke="#cbd5e1"
+                      strokeOpacity={0.44}
+                      strokeWidth={1.8}
+                    />
+                  </g>
                 )}
                 <circle
-                  cx={-3}
-                  cy={-2}
-                  r={coreSpec.radius * 0.3}
+                  cx={-4}
+                  cy={0}
+                  r={coreSpec.radius * 0.32}
                   fill="#cffafe"
-                  fillOpacity={0.28}
+                  fillOpacity={0.32}
                 />
-                {/* Twin Eyes */}
-                <circle
-                  cx={coreSpec.radius * 0.4}
-                  cy={-coreSpec.radius * 0.28}
-                  r={coreSpec.radius * 0.14}
-                  fill="#f8fafc"
-                />
-                <circle
-                  cx={coreSpec.radius * 0.45}
-                  cy={-coreSpec.radius * 0.28}
-                  r={coreSpec.radius * 0.068}
-                  fill="#082f49"
-                />
-                <circle
-                  cx={coreSpec.radius * 0.4}
-                  cy={coreSpec.radius * 0.28}
-                  r={coreSpec.radius * 0.14}
-                  fill="#f8fafc"
-                />
-                <circle
-                  cx={coreSpec.radius * 0.45}
-                  cy={coreSpec.radius * 0.28}
-                  r={coreSpec.radius * 0.068}
-                  fill="#082f49"
-                />
+                {/* Expressive Twin Eyes */}
+                {[-1, 1].map((sign) => (
+                  <g key={`eye-${sign}`}>
+                    <circle
+                      cx={coreSpec.radius * 0.42}
+                      cy={sign * coreSpec.radius * 0.28}
+                      r={coreSpec.radius * 0.17}
+                      fill="#020617"
+                    />
+                    <circle
+                      cx={coreSpec.radius * 0.44}
+                      cy={sign * coreSpec.radius * 0.28}
+                      r={coreSpec.radius * 0.125}
+                      fill="#bae6fd"
+                    />
+                    <circle
+                      cx={coreSpec.radius * 0.47}
+                      cy={sign * coreSpec.radius * 0.28}
+                      r={coreSpec.radius * 0.07}
+                      fill="#020617"
+                    />
+                    <circle
+                      cx={coreSpec.radius * 0.44}
+                      cy={sign * coreSpec.radius * 0.28 - coreSpec.radius * 0.04}
+                      r={coreSpec.radius * 0.036}
+                      fill="#ffffff"
+                    />
+                  </g>
+                ))}
               </g>
 
               {/* Mounted OrganNodes (Draggable & Selectable) */}
