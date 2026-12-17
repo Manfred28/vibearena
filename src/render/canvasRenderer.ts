@@ -27,6 +27,7 @@ export interface RenderOptions {
   shakeAmp?: number;
   showCallouts?: boolean;
   aimWorld?: { x: number; y: number } | null;
+  localCreatureId?: number;
 }
 
 /**
@@ -77,13 +78,17 @@ export function updateFollowCamera(
   snapshot: SimSnapshot,
   aimWorld: { x: number; y: number } | null,
   dt: number,
-  isTestDrive = false
+  isTestDrive = false,
+  localCreatureId?: number
 ): CameraState {
   if (isTestDrive) {
     return { x: 0, y: 0, zoom: 1 };
   }
 
-  const player = snapshot.creatures.find((c) => c.isPlayer && c.alive);
+  const player =
+    localCreatureId !== undefined
+      ? snapshot.creatures.find((c) => c.id === localCreatureId && c.alive)
+      : snapshot.creatures.find((c) => c.isPlayer && c.alive);
   let targetX = prev.x;
   let targetY = prev.y;
   let targetZoom = 0.88;
@@ -150,6 +155,7 @@ export function renderArenaSnapshot(
     isTestDrive = false,
     showCallouts = true,
     aimWorld = null,
+    localCreatureId,
   } = opts;
   const camera = opts.camera ?? { x: 0, y: 0, zoom: 1 };
 
@@ -201,7 +207,8 @@ export function renderArenaSnapshot(
   for (let i = 0; i < snapshot.creatures.length; i++) {
     const c = snapshot.creatures[i];
     if (!c.alive) continue;
-    drawCreature(ctx, c, timeSec, isTestDrive);
+    const isLocal = localCreatureId !== undefined ? c.id === localCreatureId : c.isPlayer;
+    drawCreature(ctx, c, timeSec, isTestDrive, isLocal);
   }
 
   // 8. Projectiles (Acid Globs, Bomb Globs, Siege Slugs, Harpoons)
@@ -209,7 +216,10 @@ export function renderArenaSnapshot(
 
   // 9. World-Space Aim Sightline & Reticle (MOUSE_AIM mode)
   if (aimWorld) {
-    const player = snapshot.creatures.find((c) => c.isPlayer && c.alive);
+    const player =
+      localCreatureId !== undefined
+        ? snapshot.creatures.find((c) => c.id === localCreatureId && c.alive)
+        : snapshot.creatures.find((c) => c.isPlayer && c.alive);
     if (player) {
       drawAimReticle(ctx, player, aimWorld, timeSec);
     }
@@ -222,7 +232,7 @@ export function renderArenaSnapshot(
 
   // 11. Screen-Space Off-Screen Edge Chevrons (Enemies & Biomass Blooms)
   if (!isTestDrive) {
-    drawOffscreenPointers(ctx, snapshot, width, height, camera, scale, timeSec);
+    drawOffscreenPointers(ctx, snapshot, width, height, camera, scale, timeSec, localCreatureId);
   }
 
   ctx.restore();
@@ -983,7 +993,8 @@ function drawCreature(
   ctx: CanvasRenderingContext2D,
   creature: CreatureEntity,
   timeSec: number,
-  isTestDrive: boolean
+  isTestDrive: boolean,
+  isLocal = creature.isPlayer
 ): void {
   ctx.save();
 
@@ -1115,10 +1126,10 @@ function drawCreature(
   ctx.rotate(creature.angle);
 
   // Soft bioluminescent outer halo
-  const auraRadius = creature.isPlayer ? r * 1.98 : r * 1.62;
+  const auraRadius = isLocal ? r * 1.98 : r * 1.62;
   const auraGrad = ctx.createRadialGradient(0, 0, r * 0.35, 0, 0, auraRadius);
-  auraGrad.addColorStop(0, hexToRgba(creature.color, creature.isPlayer ? 0.36 : 0.24));
-  auraGrad.addColorStop(0.6, hexToRgba(creature.color, creature.isPlayer ? 0.1 : 0.06));
+  auraGrad.addColorStop(0, hexToRgba(creature.color, isLocal ? 0.36 : 0.24));
+  auraGrad.addColorStop(0.6, hexToRgba(creature.color, isLocal ? 0.1 : 0.06));
   auraGrad.addColorStop(1, hexToRgba(creature.color, 0));
   ctx.fillStyle = auraGrad;
   ctx.beginPath();
@@ -1278,12 +1289,12 @@ function drawCreature(
       : creature.apexSurgeTicks > 0
       ? "#fbbf24"
       : creature.color;
-  ctx.lineWidth = creature.isPlayer ? 3.3 : 2.3;
+  ctx.lineWidth = isLocal ? 3.3 : 2.3;
   ctx.stroke();
   ctx.setLineDash([]);
 
   // Crisp player identification inner membrane ring
-  if (creature.isPlayer) {
+  if (isLocal) {
     ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
     ctx.lineWidth = 1.4;
     ctx.beginPath();
@@ -1313,7 +1324,7 @@ function drawCreature(
     ctx.arc(eyeX, sign * eyeY, eyeR + 0.8, 0, Math.PI * 2);
     ctx.fill();
     // Luminous iris ring
-    ctx.fillStyle = creature.isPlayer ? "#bae6fd" : hexToRgba(creature.color, 0.92);
+    ctx.fillStyle = isLocal ? "#bae6fd" : hexToRgba(creature.color, 0.92);
     ctx.beginPath();
     ctx.arc(eyeX + 0.6, sign * eyeY, eyeR * 0.76, 0, Math.PI * 2);
     ctx.fill();
@@ -1330,7 +1341,7 @@ function drawCreature(
   }
 
   // Bright forward heading chevron for Player
-  if (creature.isPlayer) {
+  if (isLocal) {
     ctx.strokeStyle = "#ffffff";
     ctx.lineWidth = 2.1;
     ctx.lineCap = "round";
@@ -2319,7 +2330,8 @@ function drawOffscreenPointers(
   height: number,
   camera: CameraState,
   scale: number,
-  timeSec: number
+  timeSec: number,
+  localCreatureId?: number
 ): void {
   const margin = 30;
   const halfW = width * 0.5 - margin;
@@ -2392,7 +2404,8 @@ function drawOffscreenPointers(
 
   for (let i = 0; i < snapshot.creatures.length; i++) {
     const c = snapshot.creatures[i];
-    if (!c.alive || c.isPlayer || c.isClone) continue;
+    const isLocal = localCreatureId !== undefined ? c.id === localCreatureId : c.isPlayer;
+    if (!c.alive || isLocal || c.isClone) continue;
     drawChevron(c.x, c.y, c.color, false, false);
   }
 

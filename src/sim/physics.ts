@@ -93,6 +93,8 @@ export function createCreatureEntity(params: {
   id: number;
   blueprint: CreatureBlueprint;
   isPlayer: boolean;
+  isHuman?: boolean;
+  peerId?: string;
   x: number;
   y: number;
   angle: number;
@@ -163,6 +165,8 @@ export function createCreatureEntity(params: {
     turnTorqueMult: isClone ? 1.1 : plan.turnTorqueMult,
     cruiseMult: isClone ? 1.15 : plan.cruiseMult,
     isPlayer: params.isPlayer,
+    isHuman: params.isHuman ?? params.isPlayer,
+    peerId: params.peerId,
     isClone,
     ownerCreatureId: params.ownerCreatureId ?? null,
     cloneTicksRemaining: params.cloneTicksRemaining ?? 0,

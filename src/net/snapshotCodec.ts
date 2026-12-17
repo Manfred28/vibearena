@@ -1,0 +1,857 @@
+import { ALL_ORGAN_IDS, CORE_BODY_PLANS, ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
+import { wrapAngleRad } from "../sim/physics.ts";
+import type {
+  ActiveSynergy,
+  ArenaToyEntity,
+  ArenaToyKind,
+  BiomassBloomEntity,
+  CoreBodyPlanId,
+  CreatureEntity,
+  EdibleScrapEntity,
+  MountedOrganState,
+  MutationId,
+  OrganId,
+  OrganNode,
+  ProjectileEntity,
+  ProjectileKind,
+  SimEventCue,
+  SimEventCueKind,
+  SimSnapshot,
+  TetherConstraint,
+} from "../sim/types.ts";
+
+function r1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
+function r2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+const TOY_KINDS: readonly ArenaToyKind[] = ["SPORE_MINE", "REEF_ROCK"];
+const PROJ_KINDS: readonly ProjectileKind[] = [
+  "ACID_GLOB",
+  "HARPOON",
+  "BOMB_GLOB",
+  "SIEGE_SLUG",
+];
+const CUE_KINDS: readonly SimEventCueKind[] = [
+  "COLLISION_THUD",
+  "SPIKE_HIT",
+  "SUPERHEATED_HIT",
+  "BUMPER_BOING",
+  "BUMPER_BLAST",
+  "SLINGSHOT_BLAST",
+  "JET_BURST",
+  "SPITTER_FIRE",
+  "ACID_HIT",
+  "BOMB_EXPLODE",
+  "SIEGE_HIT",
+  "HARPOON_FIRE",
+  "HARPOON_LATCH",
+  "GRINDER_SHRED",
+  "BLISTER_EXPLODE",
+  "REACTIVE_BLAST",
+  "MINE_EXPLODE",
+  "REEF_BOUNCE",
+  "CHITIN_BLOCK",
+  "FLESH_HIT",
+  "GRAVITY_PULL",
+  "CHAIN_TRIGGER",
+  "MITOSIS_SPAWN",
+  "VAMPIRISM_HEAL",
+  "LIMB_SEVER",
+  "LIMB_REGROW",
+  "SCRAP_EAT",
+  "BLOOM_SPAWN",
+  "BLOOM_CONSUME",
+  "CREATURE_KO",
+  "CALLOUT",
+];
+
+const ORGAN_ID_TO_IDX = new Map<OrganId, number>(
+  ALL_ORGAN_IDS.map((id, idx) => [id, idx])
+);
+const TOY_KIND_TO_IDX = new Map<ArenaToyKind, number>(
+  TOY_KINDS.map((k, idx) => [k, idx])
+);
+const PROJ_KIND_TO_IDX = new Map<ProjectileKind, number>(
+  PROJ_KINDS.map((k, idx) => [k, idx])
+);
+const CUE_KIND_TO_IDX = new Map<SimEventCueKind, number>(
+  CUE_KINDS.map((k, idx) => [k, idx])
+);
+
+// Bitmask flags for creature state tuple
+const FLAG_ALIVE = 1 << 0;
+const FLAG_IN_CURRENT = 1 << 1;
+const FLAG_LAST_BOOST = 1 << 2;
+const FLAG_IS_PLAYER = 1 << 3;
+const FLAG_IS_HUMAN = 1 << 4;
+
+export interface PackedCreatureMeta {
+  id: number;
+  blueprintId: string;
+  name: string;
+  color: string;
+  coreBodyPlan: CoreBodyPlanId;
+  organs: OrganNode[];
+  mutations: MutationId[];
+  activeSynergies: ActiveSynergy[];
+  maxHp: number;
+  coreRadius: number;
+  boundingRadius: number;
+  isClone: boolean;
+  ownerCreatureId: number | null;
+  peerId?: string;
+}
+
+export interface SnapshotMeta {
+  seed: number;
+  arenaRadius: number;
+  currentStartRadius: number;
+  creatures: PackedCreatureMeta[];
+}
+
+// [hp, severedFlag, cooldownTicks, maxCooldownTicks, disabledTicks, flashTicks, superheatedFlag, tipSpeed]
+export type PackedOrganTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+// [id, x, y, vx, vy, angle, angularVelocity, hp, flagsBitmask, superchargeTicks, apexSurgeTicks, hitFlashTicks, wobblePhase, wobbleAmp, organsCompact]
+export type PackedCreatureTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  PackedOrganTuple[],
+];
+
+// [id, kindIdx, x, y, vx, vy, angle, radius, disabledTicks, flashTicks, pulsePhase]
+export type PackedToyTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+// [id, organIdx, sourceCreatureId, x, y, vx, vy, angle, ticksRemaining, pickupImmunityTicks]
+export type PackedScrapTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+// [id, x, y, radius, isApexFlag, pulsePhase]
+export type PackedBloomTuple = [number, number, number, number, number, number];
+
+// [id, ownerCreatureId, kindIdx, x, y, vx, vy, radius, ticksRemaining]
+export type PackedProjectileTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+// [id, sourceCreatureId, sourceNodeId, targetCreatureId, targetToyId, restLength, ticksRemaining]
+export type PackedTetherTuple = [
+  number,
+  number,
+  string,
+  number,
+  number,
+  number,
+  number,
+];
+
+// [id, tick, kindIdx, x, y, intensity, radius, color, label]
+export type PackedCueTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  string,
+  string,
+];
+
+export interface PackedSnapshot {
+  t: number;
+  w: string | null;
+  hs: number;
+  m?: SnapshotMeta;
+  c: PackedCreatureTuple[];
+  ty: PackedToyTuple[];
+  sc: PackedScrapTuple[];
+  bl: PackedBloomTuple[];
+  pr: PackedProjectileTuple[];
+  te: PackedTetherTuple[];
+  ev: PackedCueTuple[];
+}
+
+function computeMetaSignature(snapshot: SimSnapshot): string {
+  const parts: string[] = [
+    String(snapshot.seed),
+    String(snapshot.arenaRadius),
+    String(snapshot.currentStartRadius),
+  ];
+  for (let i = 0; i < snapshot.creatures.length; i++) {
+    const c = snapshot.creatures[i];
+    parts.push(
+      `${c.id}:${c.blueprintId}:${c.organs.length}:${c.activeSynergies.length}:${Math.round(
+        c.boundingRadius
+      )}:${c.isClone ? 1 : 0}`
+    );
+  }
+  return parts.join("|");
+}
+
+function buildSnapshotMeta(snapshot: SimSnapshot): SnapshotMeta {
+  return {
+    seed: snapshot.seed,
+    arenaRadius: snapshot.arenaRadius,
+    currentStartRadius: snapshot.currentStartRadius,
+    creatures: snapshot.creatures.map((c) => ({
+      id: c.id,
+      blueprintId: c.blueprintId,
+      name: c.name,
+      color: c.color,
+      coreBodyPlan: c.coreBodyPlan,
+      organs: c.organs.map((o) => ({
+        nodeId: o.node.nodeId,
+        parentId: o.node.parentId,
+        organId: o.node.organId,
+        localX: r1(o.node.localX),
+        localY: r1(o.node.localY),
+        mountAngleRad: r2(o.node.mountAngleRad),
+        depth: o.node.depth,
+      })),
+      mutations: c.mutations.slice(),
+      activeSynergies: c.activeSynergies.map((s) => ({ ...s })),
+      maxHp: c.maxHp,
+      coreRadius: c.coreRadius,
+      boundingRadius: r1(c.boundingRadius),
+      isClone: c.isClone,
+      ownerCreatureId: c.ownerCreatureId,
+      peerId: c.peerId,
+    })),
+  };
+}
+
+export class SnapshotPacker {
+  private packCount = 0;
+  private lastMetaSig = "";
+
+  reset(): void {
+    this.packCount = 0;
+    this.lastMetaSig = "";
+  }
+
+  pack(
+    snapshot: SimSnapshot,
+    accumulatedCues: readonly SimEventCue[],
+    forceMeta = false
+  ): PackedSnapshot {
+    const sig = computeMetaSignature(snapshot);
+    const shouldIncludeMeta =
+      forceMeta ||
+      this.packCount === 0 ||
+      sig !== this.lastMetaSig ||
+      this.packCount % 45 === 0 ||
+      snapshot.winnerId !== null;
+
+    let meta: SnapshotMeta | undefined;
+    if (shouldIncludeMeta) {
+      meta = buildSnapshotMeta(snapshot);
+      this.lastMetaSig = sig;
+    }
+    this.packCount++;
+
+    const creatures: PackedCreatureTuple[] = snapshot.creatures.map((c) => {
+      let flags = 0;
+      if (c.alive) flags |= FLAG_ALIVE;
+      if (c.inAbyssalCurrent) flags |= FLAG_IN_CURRENT;
+      if (c.lastBoost) flags |= FLAG_LAST_BOOST;
+      if (c.isPlayer) flags |= FLAG_IS_PLAYER;
+      if (c.isHuman) flags |= FLAG_IS_HUMAN;
+
+      const organsCompact: PackedOrganTuple[] = c.organs.map((o) => [
+        r1(o.hp),
+        o.severed ? 1 : 0,
+        o.cooldownTicks,
+        o.maxCooldownTicks,
+        o.disabledTicks,
+        o.flashTicks,
+        o.superheated ? 1 : 0,
+        Math.round(o.tipSpeed),
+      ]);
+
+      return [
+        c.id,
+        r1(c.x),
+        r1(c.y),
+        r1(c.vx),
+        r1(c.vy),
+        r2(c.angle),
+        r2(c.angularVelocity),
+        r1(c.hp),
+        flags,
+        c.superchargeTicks,
+        c.apexSurgeTicks,
+        c.hitFlashTicks,
+        r2(c.wobblePhase),
+        r2(c.wobbleAmp),
+        organsCompact,
+      ];
+    });
+
+    const arenaToys: PackedToyTuple[] = snapshot.arenaToys.map((t) => [
+      t.id,
+      TOY_KIND_TO_IDX.get(t.kind) ?? 0,
+      r1(t.x),
+      r1(t.y),
+      r1(t.vx),
+      r1(t.vy),
+      r2(t.angle),
+      r1(t.radius),
+      t.disabledTicks,
+      t.flashTicks,
+      r2(t.pulsePhase),
+    ]);
+
+    const edibleScrap: PackedScrapTuple[] = snapshot.edibleScrap.map((s) => [
+      s.id,
+      ORGAN_ID_TO_IDX.get(s.organId) ?? 0,
+      s.sourceCreatureId,
+      r1(s.x),
+      r1(s.y),
+      r1(s.vx),
+      r1(s.vy),
+      r2(s.angle),
+      s.ticksRemaining,
+      s.pickupImmunityTicks,
+    ]);
+
+    const biomassBlooms: PackedBloomTuple[] = snapshot.biomassBlooms.map((b) => [
+      b.id,
+      r1(b.x),
+      r1(b.y),
+      r1(b.radius),
+      b.isApex ? 1 : 0,
+      r2(b.pulsePhase),
+    ]);
+
+    const projectiles: PackedProjectileTuple[] = snapshot.projectiles.map((p) => [
+      p.id,
+      p.ownerCreatureId,
+      PROJ_KIND_TO_IDX.get(p.kind) ?? 0,
+      r1(p.x),
+      r1(p.y),
+      r1(p.vx),
+      r1(p.vy),
+      r1(p.radius),
+      p.ticksRemaining,
+    ]);
+
+    const tethers: PackedTetherTuple[] = snapshot.tethers.map((t) => [
+      t.id,
+      t.sourceCreatureId,
+      t.sourceNodeId,
+      t.targetCreatureId,
+      t.targetToyId ?? 0,
+      r1(t.restLength),
+      t.ticksRemaining,
+    ]);
+
+    const cues: PackedCueTuple[] = accumulatedCues.map((ev) => [
+      ev.id,
+      ev.tick,
+      CUE_KIND_TO_IDX.get(ev.kind) ?? 0,
+      r1(ev.x),
+      r1(ev.y),
+      r2(ev.intensity),
+      ev.radius ? r1(ev.radius) : 0,
+      ev.color ?? "",
+      ev.label ?? "",
+    ]);
+
+    const packed: PackedSnapshot = {
+      t: snapshot.tick,
+      w: snapshot.winnerId,
+      hs: snapshot.hitStopTicks,
+      c: creatures,
+      ty: arenaToys,
+      sc: edibleScrap,
+      bl: biomassBlooms,
+      pr: projectiles,
+      te: tethers,
+      ev: cues,
+    };
+    if (meta) packed.m = meta;
+    return packed;
+  }
+}
+
+export class SnapshotUnpacker {
+  private meta: SnapshotMeta | null = null;
+  private metaByCreatureId = new Map<number, PackedCreatureMeta>();
+  private prevCooldowns = new Map<string, number>();
+  private readyPulses = new Map<string, number>();
+
+  reset(): void {
+    this.meta = null;
+    this.metaByCreatureId.clear();
+    this.prevCooldowns.clear();
+    this.readyPulses.clear();
+  }
+
+  hasMeta(): boolean {
+    return this.meta !== null;
+  }
+
+  unpack(packed: PackedSnapshot): SimSnapshot | null {
+    if (packed.m) {
+      this.meta = packed.m;
+      this.metaByCreatureId.clear();
+      for (let i = 0; i < packed.m.creatures.length; i++) {
+        const cm = packed.m.creatures[i];
+        this.metaByCreatureId.set(cm.id, cm);
+      }
+    }
+
+    if (!this.meta) return null;
+
+    const creatures: CreatureEntity[] = [];
+    for (let i = 0; i < packed.c.length; i++) {
+      const tuple = packed.c[i];
+      const [
+        id,
+        x,
+        y,
+        vx,
+        vy,
+        angle,
+        angularVelocity,
+        hp,
+        flags,
+        superchargeTicks,
+        apexSurgeTicks,
+        hitFlashTicks,
+        wobblePhase,
+        wobbleAmp,
+        organsCompact,
+      ] = tuple;
+
+      const cm = this.metaByCreatureId.get(id);
+      if (!cm) continue;
+
+      const plan = CORE_BODY_PLANS[cm.coreBodyPlan] ?? CORE_BODY_PLANS.DRIFTER;
+      const distScale = cm.isClone ? 0.65 : 1;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+
+      const organs: MountedOrganState[] = cm.organs.map((node, idx) => {
+        const spec = ORGAN_SPECS[node.organId];
+        const oTuple = organsCompact[idx];
+        const limbMaxHp = cm.isClone ? Math.round(spec.limbMaxHp * 0.5) : spec.limbMaxHp;
+        const localX = node.localX * distScale;
+        const localY = node.localY * distScale;
+        const rx = localX * cos - localY * sin;
+        const ry = localX * sin + localY * cos;
+
+        const oHp = oTuple ? oTuple[0] : limbMaxHp;
+        const severed = oTuple ? oTuple[1] === 1 : false;
+        const cooldownTicks = oTuple ? oTuple[2] : 0;
+        const maxCooldownTicks = oTuple ? oTuple[3] : 0;
+        const disabledTicks = oTuple ? oTuple[4] : 0;
+        const flashTicks = oTuple ? oTuple[5] : 0;
+        const superheated = oTuple ? oTuple[6] === 1 : false;
+        const tipSpeed = oTuple ? oTuple[7] : 0;
+
+        const cdKey = `${id}:${node.nodeId}`;
+        const prevCd = this.prevCooldowns.get(cdKey) ?? 0;
+        this.prevCooldowns.set(cdKey, cooldownTicks);
+        let readyPulse = Math.max(0, (this.readyPulses.get(cdKey) ?? 0) - 2);
+        if (prevCd > 0 && cooldownTicks === 0 && maxCooldownTicks >= 20) {
+          readyPulse = 18;
+        }
+        this.readyPulses.set(cdKey, readyPulse);
+
+        return {
+          node: { ...node },
+          localX,
+          localY,
+          worldX: x + rx,
+          worldY: y + ry,
+          worldAngle: angle + node.mountAngleRad,
+          radius: cm.isClone ? spec.radius * 0.8 : spec.radius,
+          mass: cm.isClone ? spec.mass * 0.5 : spec.mass,
+          restitution: spec.restitution,
+          hp: oHp,
+          maxHp: limbMaxHp,
+          severed,
+          cooldownTicks,
+          maxCooldownTicks,
+          readyPulseTicks: readyPulse,
+          disabledTicks,
+          flashTicks,
+          synergyCooldownTicks: 0,
+          superheated,
+          tipSpeed,
+        };
+      });
+
+      const alive = (flags & FLAG_ALIVE) !== 0;
+      const inAbyssalCurrent = (flags & FLAG_IN_CURRENT) !== 0;
+      const lastBoost = (flags & FLAG_LAST_BOOST) !== 0;
+      const isPlayer = (flags & FLAG_IS_PLAYER) !== 0;
+      const isHuman = (flags & FLAG_IS_HUMAN) !== 0;
+
+      creatures.push({
+        id,
+        blueprintId: cm.blueprintId,
+        name: cm.name,
+        color: cm.color,
+        coreBodyPlan: cm.coreBodyPlan,
+        coreMass: cm.isClone ? SIM_CONFIG.mutationMitosisCloneMass : plan.mass,
+        turnTorqueMult: cm.isClone ? 1.1 : plan.turnTorqueMult,
+        cruiseMult: cm.isClone ? 1.15 : plan.cruiseMult,
+        isPlayer,
+        isHuman,
+        peerId: cm.peerId,
+        isClone: cm.isClone,
+        ownerCreatureId: cm.ownerCreatureId,
+        cloneTicksRemaining: 0,
+        x,
+        y,
+        vx,
+        vy,
+        angle,
+        angularVelocity,
+        forceX: 0,
+        forceY: 0,
+        torque: 0,
+        coreRadius: cm.coreRadius,
+        boundingRadius: cm.boundingRadius,
+        coreRestitution: SIM_CONFIG.coreRestitution,
+        totalMass: plan.mass,
+        invMass: 1 / plan.mass,
+        momentOfInertia: 1000,
+        invInertia: 1 / 1000,
+        hp,
+        maxHp: cm.maxHp,
+        organs,
+        mutations: cm.mutations.slice(),
+        activeSynergies: cm.activeSynergies.map((s) => ({ ...s })),
+        chainReactionCooldownTicks: 0,
+        mitosisCooldownTicks: 0,
+        vampirismSurgeTicks: 0,
+        superchargeTicks,
+        apexSurgeTicks,
+        recentBlastHitTicks: 0,
+        hitFlashTicks,
+        wobblePhase,
+        wobbleAmp,
+        alive,
+        inAbyssalCurrent,
+        lastThrottle: Math.min(1, Math.hypot(vx, vy) / 260),
+        lastBoost,
+      });
+    }
+
+    const arenaToys: ArenaToyEntity[] = packed.ty.map((t) => {
+      const kind = TOY_KINDS[t[1]] ?? "SPORE_MINE";
+      const isStatic = kind === "REEF_ROCK";
+      return {
+        id: t[0],
+        kind,
+        x: t[2],
+        y: t[3],
+        vx: t[4],
+        vy: t[5],
+        angle: t[6],
+        angularVelocity: 0,
+        forceX: 0,
+        forceY: 0,
+        torque: 0,
+        radius: t[7],
+        mass: isStatic ? 0 : SIM_CONFIG.sporeMineMass,
+        invMass: isStatic ? 0 : 1 / SIM_CONFIG.sporeMineMass,
+        momentOfInertia: 0,
+        invInertia: 0,
+        restitution: isStatic ? SIM_CONFIG.reefRockRestitution : SIM_CONFIG.sporeMineRestitution,
+        isStatic,
+        disabledTicks: t[8],
+        flashTicks: t[9],
+        pulsePhase: t[10],
+        homeX: t[2],
+        homeY: t[3],
+      };
+    });
+
+    const edibleScrap: EdibleScrapEntity[] = packed.sc.map((s) => {
+      const organId = ALL_ORGAN_IDS[s[1]] ?? "BONE_SPIKE";
+      return {
+        id: s[0],
+        organId,
+        sourceCreatureId: s[2],
+        color: ORGAN_SPECS[organId].accentColor,
+        x: s[3],
+        y: s[4],
+        vx: s[5],
+        vy: s[6],
+        angle: s[7],
+        angularVelocity: 0,
+        forceX: 0,
+        forceY: 0,
+        radius: SIM_CONFIG.scrapRadius,
+        ticksRemaining: s[8],
+        pickupImmunityTicks: s[9],
+      };
+    });
+
+    const biomassBlooms: BiomassBloomEntity[] = packed.bl.map((b) => ({
+      id: b[0],
+      x: b[1],
+      y: b[2],
+      radius: b[3],
+      isApex: b[4] === 1,
+      pulsePhase: b[5],
+    }));
+
+    const projectiles: ProjectileEntity[] = packed.pr.map((p) => ({
+      id: p[0],
+      ownerCreatureId: p[1],
+      kind: PROJ_KINDS[p[2]] ?? "ACID_GLOB",
+      x: p[3],
+      y: p[4],
+      vx: p[5],
+      vy: p[6],
+      radius: p[7],
+      damage: 0,
+      knockback: 0,
+      ticksRemaining: p[8],
+    }));
+
+    const tethers: TetherConstraint[] = packed.te.map((t) => ({
+      id: t[0],
+      sourceCreatureId: t[1],
+      sourceNodeId: t[2],
+      targetCreatureId: t[3],
+      targetToyId: t[4] > 0 ? t[4] : undefined,
+      restLength: t[5],
+      stiffness: 92,
+      damping: 7.5,
+      ticksRemaining: t[6],
+    }));
+
+    const cues: SimEventCue[] = packed.ev.map((ev) => ({
+      id: ev[0],
+      tick: ev[1],
+      kind: CUE_KINDS[ev[2]] ?? "COLLISION_THUD",
+      x: ev[3],
+      y: ev[4],
+      intensity: ev[5],
+      radius: ev[6] > 0 ? ev[6] : undefined,
+      color: ev[7] || undefined,
+      label: ev[8] || undefined,
+    }));
+
+    return {
+      tick: packed.t,
+      seed: this.meta.seed,
+      arenaRadius: this.meta.arenaRadius,
+      currentStartRadius: this.meta.currentStartRadius,
+      creatures,
+      arenaToys,
+      edibleScrap,
+      biomassBlooms,
+      projectiles,
+      tethers,
+      winnerId: packed.w,
+      playerNemesisOrganId: null,
+      playerNemesisDamage: 0,
+      hitStopTicks: packed.hs,
+      cues,
+      maxPenetrationSeen: 0,
+    };
+  }
+}
+
+/**
+ * Interpolates between two unpacked snapshots (`alpha` in 0..1) or applies capped velocity
+ * extrapolation (`extrapSec` up to ~0.065s) during brief packet gaps, recomputing organ
+ * world transforms cleanly so limbs stay rigidly attached to their parent core.
+ */
+export function interpolateSnapshots(
+  prev: SimSnapshot,
+  next: SimSnapshot,
+  alpha: number,
+  extrapSec = 0
+): SimSnapshot {
+  const t = Math.max(0, Math.min(1, alpha));
+  const ext = Math.max(0, Math.min(0.065, extrapSec));
+
+  const prevCreatures = new Map<number, CreatureEntity>();
+  for (let i = 0; i < prev.creatures.length; i++) {
+    prevCreatures.set(prev.creatures[i].id, prev.creatures[i]);
+  }
+
+  const creatures: CreatureEntity[] = next.creatures.map((nc) => {
+    const pc = prevCreatures.get(nc.id);
+    let x = nc.x;
+    let y = nc.y;
+    let angle = nc.angle;
+
+    if (pc && pc.alive && nc.alive && ext === 0) {
+      x = pc.x + (nc.x - pc.x) * t;
+      y = pc.y + (nc.y - pc.y) * t;
+      const dAng = wrapAngleRad(nc.angle - pc.angle);
+      angle = pc.angle + dAng * t;
+    } else if (ext > 0 && nc.alive) {
+      x = nc.x + nc.vx * ext;
+      y = nc.y + nc.vy * ext;
+      angle = nc.angle + nc.angularVelocity * ext;
+    }
+
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const organs = nc.organs.map((o) => {
+      const rx = o.localX * cos - o.localY * sin;
+      const ry = o.localX * sin + o.localY * cos;
+      return {
+        ...o,
+        worldX: x + rx,
+        worldY: y + ry,
+        worldAngle: angle + o.node.mountAngleRad,
+      };
+    });
+
+    return {
+      ...nc,
+      x,
+      y,
+      angle,
+      organs,
+    };
+  });
+
+  const prevToys = new Map<number, ArenaToyEntity>();
+  for (let i = 0; i < prev.arenaToys.length; i++) {
+    prevToys.set(prev.arenaToys[i].id, prev.arenaToys[i]);
+  }
+  const arenaToys = next.arenaToys.map((nt) => {
+    if (nt.isStatic || nt.disabledTicks > 0) return nt;
+    const pt = prevToys.get(nt.id);
+    if (pt && pt.disabledTicks === 0 && ext === 0) {
+      return {
+        ...nt,
+        x: pt.x + (nt.x - pt.x) * t,
+        y: pt.y + (nt.y - pt.y) * t,
+        angle: pt.angle + wrapAngleRad(nt.angle - pt.angle) * t,
+      };
+    }
+    if (ext > 0) {
+      return {
+        ...nt,
+        x: nt.x + nt.vx * ext,
+        y: nt.y + nt.vy * ext,
+      };
+    }
+    return nt;
+  });
+
+  const prevScrap = new Map<number, EdibleScrapEntity>();
+  for (let i = 0; i < prev.edibleScrap.length; i++) {
+    prevScrap.set(prev.edibleScrap[i].id, prev.edibleScrap[i]);
+  }
+  const edibleScrap = next.edibleScrap.map((ns) => {
+    const ps = prevScrap.get(ns.id);
+    if (ps && ext === 0) {
+      return {
+        ...ns,
+        x: ps.x + (ns.x - ps.x) * t,
+        y: ps.y + (ns.y - ps.y) * t,
+        angle: ps.angle + wrapAngleRad(ns.angle - ps.angle) * t,
+      };
+    }
+    if (ext > 0) {
+      return {
+        ...ns,
+        x: ns.x + ns.vx * ext,
+        y: ns.y + ns.vy * ext,
+      };
+    }
+    return ns;
+  });
+
+  const prevProjs = new Map<number, ProjectileEntity>();
+  for (let i = 0; i < prev.projectiles.length; i++) {
+    prevProjs.set(prev.projectiles[i].id, prev.projectiles[i]);
+  }
+  const projectiles = next.projectiles.map((np) => {
+    const pp = prevProjs.get(np.id);
+    if (pp && ext === 0) {
+      return {
+        ...np,
+        x: pp.x + (np.x - pp.x) * t,
+        y: pp.y + (np.y - pp.y) * t,
+      };
+    }
+    if (ext > 0) {
+      return {
+        ...np,
+        x: np.x + np.vx * ext,
+        y: np.y + np.vy * ext,
+      };
+    }
+    return np;
+  });
+
+  return {
+    ...next,
+    creatures,
+    arenaToys,
+    edibleScrap,
+    projectiles,
+    cues: [], // Cues are ingested once on arrival, never re-emitted on interpolated frames
+  };
+}

@@ -14,6 +14,10 @@ import {
   VolumeX,
   Home,
   MessageSquare,
+  Wifi,
+  Settings,
+  LogOut,
+  Eye,
 } from "lucide-react";
 import {
   CORE_BODY_PLANS,
@@ -23,6 +27,14 @@ import {
   SYNERGY_SPECS,
 } from "../config.ts";
 import { soundEngine } from "../audio/soundEngine.ts";
+import type { NetworkDiagnosticsSummary } from "../net/diagnostics.ts";
+import type { MatchSpawnEntry, P2PNetworkManager } from "../net/network.ts";
+import {
+  SnapshotPacker,
+  SnapshotUnpacker,
+  interpolateSnapshots,
+  type PackedSnapshot,
+} from "../net/snapshotCodec.ts";
 import {
   renderArenaSnapshot,
   screenToWorld,
@@ -31,7 +43,7 @@ import {
 } from "../render/canvasRenderer.ts";
 import { ParticlePool } from "../render/particles.ts";
 import { computeBotInput } from "../sim/botAI.ts";
-import { ArenaSimulation } from "../sim/engine.ts";
+import { ArenaSimulation, EMPTY_INPUT, type CreatureSpawnSpec } from "../sim/engine.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type {
   ControlInput,
@@ -39,10 +51,12 @@ import type {
   CreatureBlueprint,
   GameMode,
   OrganId,
+  SimEventCue,
   SimSnapshot,
 } from "../sim/types.ts";
 import { useKeyboardInput } from "./useKeyboardInput.ts";
 import { OrganIcon } from "./OrganIcons.tsx";
+import { NetworkDiagnosticsModal, getTransportLabel } from "./NetworkDiagnosticsModal.tsx";
 
 interface ArenaViewProps {
   mode: GameMode;
@@ -65,11 +79,31 @@ interface ArenaViewProps {
   onRematch: () => void;
   onBackToLab: () => void;
   onBackToTitle: () => void;
+  // Optional multiplayer netcode props (preserve single-player 100% when omitted)
+  netManager?: P2PNetworkManager | null;
+  isHost?: boolean;
+  localPeerId?: string;
+  hostPeerId?: string;
+  peerToCreatureId?: Record<string, number>;
+  matchId?: string;
+  multiplayerSpawns?: MatchSpawnEntry[];
+  enableArenaToys?: boolean;
+  enableBlooms?: boolean;
+  netDiagnostics?: NetworkDiagnosticsSummary | null;
+  remoteInputsRef?: React.MutableRefObject<Record<number, ControlInput>>;
+  incomingSnapshotHandlerRef?: React.MutableRefObject<
+    ((matchId: string, packed: PackedSnapshot) => void) | null
+  >;
+  onReturnToLobby?: () => void;
+  onHostRematch?: () => void;
+  onLeaveMultiplayer?: () => void;
 }
 
 interface HudState {
   tick: number;
   winnerId: string | null;
+  winnerName: string | null;
+  winnerColor: string | null;
   playerHp: number;
   playerMaxHp: number;
   playerAlive: boolean;
@@ -103,6 +137,45 @@ interface HudState {
   nemesisDamage: number;
 }
 
+interface BufferedSnapshot {
+  recvTime: number;
+  snap: SimSnapshot;
+}
+
+function applyCueShake(cues: readonly SimEventCue[], currentShake: number): number {
+  let shakeAmp = currentShake;
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i];
+    if (cue.kind === "BLISTER_EXPLODE" || cue.kind === "MINE_EXPLODE") {
+      shakeAmp = Math.max(shakeAmp, 15);
+    } else if (
+      cue.kind === "BOMB_EXPLODE" ||
+      cue.kind === "SLINGSHOT_BLAST" ||
+      cue.kind === "BUMPER_BLAST" ||
+      cue.kind === "CREATURE_KO"
+    ) {
+      shakeAmp = Math.max(shakeAmp, 12);
+    } else if (cue.kind === "LIMB_SEVER") {
+      shakeAmp = Math.max(shakeAmp, 10);
+    } else if (
+      cue.kind === "SUPERHEATED_HIT" ||
+      cue.kind === "REACTIVE_BLAST" ||
+      cue.kind === "SIEGE_HIT"
+    ) {
+      shakeAmp = Math.max(shakeAmp, 9);
+    } else if (cue.kind === "BLOOM_CONSUME") {
+      shakeAmp = Math.max(shakeAmp, 7);
+    } else if (
+      cue.kind === "SPIKE_HIT" ||
+      cue.kind === "BUMPER_BOING" ||
+      cue.kind === "REEF_BOUNCE"
+    ) {
+      shakeAmp = Math.max(shakeAmp, 5.5 * cue.intensity);
+    }
+  }
+  return shakeAmp;
+}
+
 export const ArenaView: React.FC<ArenaViewProps> = ({
   mode,
   controlScheme,
@@ -120,12 +193,47 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   onRematch,
   onBackToLab,
   onBackToTitle,
+  netManager = null,
+  isHost = false,
+  localPeerId,
+  hostPeerId,
+  peerToCreatureId,
+  matchId,
+  multiplayerSpawns,
+  enableArenaToys = true,
+  enableBlooms = true,
+  netDiagnostics = null,
+  remoteInputsRef,
+  incomingSnapshotHandlerRef,
+  onReturnToLobby,
+  onHostRematch,
+  onLeaveMultiplayer,
 }) => {
+  const isMultiplayer = Boolean(netManager && multiplayerSpawns && multiplayerSpawns.length > 0);
+  const localCreatureId = useMemo(() => {
+    if (!isMultiplayer || !localPeerId) return undefined;
+    if (peerToCreatureId && peerToCreatureId[localPeerId] !== undefined) {
+      return peerToCreatureId[localPeerId];
+    }
+    const found = multiplayerSpawns?.find((s) => s.peerId === localPeerId);
+    return found?.creatureId;
+  }, [isMultiplayer, localPeerId, peerToCreatureId, multiplayerSpawns]);
+
+  const activeLocalBlueprint = useMemo(() => {
+    if (isMultiplayer && multiplayerSpawns && localCreatureId !== undefined) {
+      const entry = multiplayerSpawns.find((s) => s.creatureId === localCreatureId);
+      if (entry) return entry.blueprint;
+    }
+    return playerBlueprint;
+  }, [isMultiplayer, multiplayerSpawns, localCreatureId, playerBlueprint]);
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [paused, setPaused] = useState(false);
+  const [diagOpen, setDiagOpen] = useState(false);
   const [showCallouts, setShowCallouts] = useState(true);
   const pausedRef = useRef(false);
-  pausedRef.current = paused;
+  // In multiplayer, Esc opens a non-pausing menu overlay without freezing the match
+  pausedRef.current = isMultiplayer ? false : paused;
   const showCalloutsRef = useRef(true);
   showCalloutsRef.current = showCallouts;
   const controlSchemeRef = useRef<ControlScheme>(controlScheme);
@@ -145,24 +253,60 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     setMouseWorldAim,
     setMouseButtons,
     clearMouseButtons,
-  } = useKeyboardInput(!paused, controlScheme, () => soundEngine.unlock());
+  } = useKeyboardInput(!paused && !diagOpen, controlScheme, () => soundEngine.unlock());
 
   const playerSynergies = useMemo(
-    () => computeActiveSynergies(playerBlueprint.organs),
-    [playerBlueprint.organs]
+    () => computeActiveSynergies(activeLocalBlueprint.organs),
+    [activeLocalBlueprint.organs]
   );
 
   const [hud, setHud] = useState<HudState>(() => {
-    const playerPlan = CORE_BODY_PLANS[playerBlueprint.coreBodyPlan ?? "DRIFTER"];
+    const playerPlan = CORE_BODY_PLANS[activeLocalBlueprint.coreBodyPlan ?? "DRIFTER"];
+    const initOpps = isMultiplayer && multiplayerSpawns
+      ? multiplayerSpawns
+          .filter((s) => s.creatureId !== localCreatureId)
+          .map((s) => {
+            const p = CORE_BODY_PLANS[s.blueprint.coreBodyPlan ?? "DRIFTER"];
+            return {
+              id: s.creatureId,
+              name: s.blueprint.name,
+              color: s.blueprint.color,
+              hp: p.maxHp,
+              maxHp: p.maxHp,
+              alive: true,
+              intactLimbs: s.blueprint.organs.length,
+              totalLimbs: s.blueprint.organs.length,
+              supercharged: false,
+              apexSurged: false,
+            };
+          })
+      : opponentBlueprints.map((bp, i) => {
+          const oppPlan = CORE_BODY_PLANS[bp.coreBodyPlan ?? "DRIFTER"];
+          return {
+            id: i + 2,
+            name: bp.name,
+            color: bp.color,
+            hp: oppPlan.maxHp,
+            maxHp: oppPlan.maxHp,
+            alive: true,
+            intactLimbs: bp.organs.length,
+            totalLimbs: bp.organs.length,
+            supercharged: false,
+            apexSurged: false,
+          };
+        });
+
     return {
       tick: 0,
       winnerId: null,
+      winnerName: null,
+      winnerColor: null,
       playerHp: playerPlan.maxHp,
       playerMaxHp: playerPlan.maxHp,
       playerAlive: true,
-      playerIntactLimbs: playerBlueprint.organs.length,
-      playerTotalLimbs: playerBlueprint.organs.length,
-      playerOrgans: playerBlueprint.organs.map((o) => ({
+      playerIntactLimbs: activeLocalBlueprint.organs.length,
+      playerTotalLimbs: activeLocalBlueprint.organs.length,
+      playerOrgans: activeLocalBlueprint.organs.map((o) => ({
         nodeId: o.nodeId,
         label: ORGAN_SPECS[o.organId].shortLabel,
         color: ORGAN_SPECS[o.organId].accentColor,
@@ -173,46 +317,49 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       playerApexSurgeSec: 0,
       activeBloomCount: 0,
       apexBloomActive: false,
-      opponents: opponentBlueprints.map((bp, i) => {
-        const oppPlan = CORE_BODY_PLANS[bp.coreBodyPlan ?? "DRIFTER"];
-        return {
-          id: i + 2,
-          name: bp.name,
-          color: bp.color,
-          hp: oppPlan.maxHp,
-          maxHp: oppPlan.maxHp,
-          alive: true,
-          intactLimbs: bp.organs.length,
-          totalLimbs: bp.organs.length,
-          supercharged: false,
-          apexSurged: false,
-        };
-      }),
+      opponents: initOpps,
       koCause: null,
       nemesisOrganId: null,
       nemesisDamage: 0,
     };
   });
 
-  const spawnsKey = useMemo(
-    () =>
-      `${seed}|${playerBlueprint.id}|${playerBlueprint.coreBodyPlan ?? "DRIFTER"}|${playerBlueprint.organs.length}|${(
-        playerBlueprint.mutations ?? []
-      ).join(",")}|${opponentBlueprints.map((b) => b.id).join(",")}`,
-    [seed, playerBlueprint, opponentBlueprints]
-  );
+  const spawnsKey = useMemo(() => {
+    if (isMultiplayer && multiplayerSpawns) {
+      return `mp|${matchId ?? ""}|${seed}|${multiplayerSpawns
+        .map((s) => `${s.creatureId}:${s.blueprint.id}:${s.blueprint.organs.length}`)
+        .join(",")}`;
+    }
+    return `${seed}|${playerBlueprint.id}|${playerBlueprint.coreBodyPlan ?? "DRIFTER"}|${
+      playerBlueprint.organs.length
+    }|${(playerBlueprint.mutations ?? []).join(",")}|${opponentBlueprints
+      .map((b) => b.id)
+      .join(",")}`;
+  }, [isMultiplayer, matchId, seed, multiplayerSpawns, playerBlueprint, opponentBlueprints]);
 
-  // Escape key pauses/resumes; Enter continues cleanly after match ends
+  // Escape key opens Pause / Menu; Enter continues cleanly after match ends
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === "Escape") {
+        if (diagOpen) {
+          e.preventDefault();
+          setDiagOpen(false);
+          return;
+        }
         if (hud.winnerId === null) {
           e.preventDefault();
           setPaused((p) => !p);
         }
       } else if (e.code === "Enter" && hud.winnerId !== null) {
+        if (isMultiplayer) {
+          if (isHost && onHostRematch) {
+            e.preventDefault();
+            onHostRematch();
+          }
+          return;
+        }
         e.preventDefault();
-        const won = hud.winnerId === playerBlueprint.id;
+        const won = hud.winnerId === activeLocalBlueprint.id;
         if (mode === "GAUNTLET") {
           onMatchComplete(won, hud.nemesisOrganId, hud.nemesisDamage);
         } else {
@@ -223,11 +370,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    diagOpen,
     hud.winnerId,
     hud.nemesisOrganId,
     hud.nemesisDamage,
-    playerBlueprint.id,
+    activeLocalBlueprint.id,
     mode,
+    isMultiplayer,
+    isHost,
+    onHostRematch,
     onMatchComplete,
     onRematch,
   ]);
@@ -247,19 +398,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     };
   }, [setMouseButtons, clearMouseButtons]);
 
+  // Main Simulation (Single-Player & MP Host) OR Interpolation/Input Client (MP Guest)
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-
-    const sim = new ArenaSimulation(
-      [
-        { blueprint: playerBlueprint, isPlayer: true },
-        ...opponentBlueprints.map((bp) => ({ blueprint: bp, isPlayer: false })),
-      ],
-      { seed, enableArenaToys: true, enableBlooms: true }
-    );
 
     const particles = new ParticlePool();
     soundEngine.resetCursor();
@@ -267,27 +411,20 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     let rafId = 0;
     let lastTime = performance.now();
     const startTime = lastTime;
-    let acc = 0;
     let shakeAmp = 0;
     let hudSyncCounter = 0;
     let koCause: string | null = null;
-    let latestSnap: SimSnapshot = sim.getSnapshot();
-
-    const p0 = latestSnap.creatures[0];
-    cameraRef.current = {
-      x: p0?.x ?? -SIM_CONFIG.duelSpawnDistance,
-      y: p0?.y ?? 0,
-      zoom: 0.9,
-    };
 
     const syncHud = (snap: SimSnapshot) => {
-      const player = snap.creatures[0];
-      const playerIntact = player
-        ? player.organs.filter((o) => !o.severed).length
+      const localC =
+        localCreatureId !== undefined
+          ? snap.creatures.find((c) => c.id === localCreatureId)
+          : snap.creatures[0];
+      const playerIntact = localC
+        ? localC.organs.filter((o) => !o.severed).length
         : 0;
       const opps = snap.creatures
-        .slice(1)
-        .filter((o) => !o.isClone)
+        .filter((o) => !o.isClone && o.id !== localC?.id)
         .map((o) => ({
           id: o.id,
           name: o.name,
@@ -301,23 +438,33 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           apexSurged: o.apexSurgeTicks > 0,
         }));
       const activeBlooms = snap.biomassBlooms;
+      const winnerCreature =
+        snap.winnerId && snap.winnerId !== "DRAW"
+          ? snap.creatures.find((c) => c.blueprintId === snap.winnerId && !c.isClone)
+          : null;
+
       setHud({
         tick: snap.tick,
         winnerId: snap.winnerId,
-        playerHp: player?.hp ?? 0,
-        playerMaxHp: player?.maxHp ?? SIM_CONFIG.coreMaxHp,
-        playerAlive: player?.alive ?? false,
+        winnerName: winnerCreature?.name ?? null,
+        winnerColor: winnerCreature?.color ?? null,
+        playerHp: localC?.hp ?? 0,
+        playerMaxHp: localC?.maxHp ?? SIM_CONFIG.coreMaxHp,
+        playerAlive: localC?.alive ?? false,
         playerIntactLimbs: playerIntact,
-        playerTotalLimbs: player?.organs.length ?? 0,
-        playerOrgans: (player?.organs ?? []).map((o) => ({
+        playerTotalLimbs: localC?.organs.length ?? 0,
+        playerOrgans: (localC?.organs ?? []).map((o) => ({
           nodeId: o.node.nodeId,
           label: ORGAN_SPECS[o.node.organId].shortLabel,
           color: ORGAN_SPECS[o.node.organId].accentColor,
           severed: o.severed,
-          damaged: !o.severed && o.maxHp > 0 && o.hp / o.maxHp < SIM_CONFIG.limbDamagedVisualThreshold,
+          damaged:
+            !o.severed &&
+            o.maxHp > 0 &&
+            o.hp / o.maxHp < SIM_CONFIG.limbDamagedVisualThreshold,
         })),
-        playerSuperchargeSec: player ? player.superchargeTicks / SIM_CONFIG.tickRate : 0,
-        playerApexSurgeSec: player ? player.apexSurgeTicks / SIM_CONFIG.tickRate : 0,
+        playerSuperchargeSec: localC ? localC.superchargeTicks / SIM_CONFIG.tickRate : 0,
+        playerApexSurgeSec: localC ? localC.apexSurgeTicks / SIM_CONFIG.tickRate : 0,
         activeBloomCount: activeBlooms.length,
         apexBloomActive: activeBlooms.some((b) => b.isApex),
         opponents: opps,
@@ -327,9 +474,283 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       });
     };
 
+    const resolveKoCause = (snap: SimSnapshot): string => {
+      if (snap.winnerId === "DRAW") return "Mutual Abyssal Annihilation";
+      const winnerC = snap.creatures.find((c) => c.blueprintId === snap.winnerId && !c.isClone);
+      if (snap.winnerId === activeLocalBlueprint.id) {
+        return isMultiplayer
+          ? "All Rival Predators Neutralized"
+          : "Rival Organism Neutralized";
+      }
+      return winnerC
+        ? `${winnerC.name} Claimed the Abyss`
+        : "Your Organism Core Breached";
+    };
+
+    // =========================================================================
+    // PATH A: MULTIPLAYER GUEST (Input Sender + Snapshot Unpacker & Interpolator)
+    // =========================================================================
+    if (isMultiplayer && !isHost && netManager && hostPeerId && localCreatureId !== undefined) {
+      const unpacker = new SnapshotUnpacker();
+      const buffer: BufferedSnapshot[] = [];
+      let latestRawSnap: SimSnapshot | null = null;
+      let cameraInitialized = false;
+      let lastInputSentAt = 0;
+      let lastSentSnapshot: ControlInput | null = null;
+
+      // Build an initial preview snapshot so canvas renders immediately before first packet arrives
+      const previewSim = new ArenaSimulation(
+        (multiplayerSpawns ?? []).map((s) => ({
+          blueprint: s.blueprint,
+          isPlayer: s.creatureId === localCreatureId,
+          isHuman: s.isHuman,
+          peerId: s.peerId,
+        })),
+        { seed, enableArenaToys, enableBlooms }
+      );
+      let renderSnap: SimSnapshot = previewSim.getSnapshot();
+      const initLocal = renderSnap.creatures.find((c) => c.id === localCreatureId);
+      cameraRef.current = {
+        x: initLocal?.x ?? 0,
+        y: initLocal?.y ?? 0,
+        zoom: 0.9,
+      };
+      syncHud(renderSnap);
+
+      if (incomingSnapshotHandlerRef) {
+        incomingSnapshotHandlerRef.current = (incomingMatchId, packed) => {
+          if (matchId && incomingMatchId !== matchId) return;
+          const unpacked = unpacker.unpack(packed);
+          if (!unpacked) return;
+
+          const now = performance.now();
+          if (latestRawSnap && unpacked.tick < latestRawSnap.tick) {
+            return;
+          }
+          latestRawSnap = unpacked;
+          buffer.push({ recvTime: now, snap: unpacked });
+          if (buffer.length > 8) buffer.shift();
+
+          if (!cameraInitialized) {
+            const lc = unpacked.creatures.find((c) => c.id === localCreatureId);
+            if (lc) {
+              cameraRef.current = { x: lc.x, y: lc.y, zoom: 0.9 };
+              cameraInitialized = true;
+            }
+          }
+
+          particles.ingestSnapshot(unpacked, localCreatureId);
+          soundEngine.processSnapshot(unpacked);
+          shakeAmp = applyCueShake(unpacked.cues, shakeAmp);
+
+          if (unpacked.winnerId !== null && !koCause) {
+            koCause = resolveKoCause(unpacked);
+            syncHud(unpacked);
+          }
+        };
+      }
+
+      const sendLocalInputIfNeeded = (now: number) => {
+        const cur = inputRef.current;
+        const prev = lastSentSnapshot;
+        const edgeChanged =
+          !prev ||
+          prev.boost !== cur.boost ||
+          prev.firePrimary !== cur.firePrimary ||
+          prev.scheme !== cur.scheme;
+        const moveChanged =
+          !prev ||
+          Math.abs(prev.moveX - cur.moveX) > 0.02 ||
+          Math.abs(prev.moveY - cur.moveY) > 0.02 ||
+          Math.abs(prev.turn - cur.turn) > 0.02;
+        const aimChanged =
+          cur.hasAimTarget &&
+          (!prev ||
+            !prev.hasAimTarget ||
+            Math.hypot(
+              (cur.aimWorldX ?? 0) - (prev.aimWorldX ?? 0),
+              (cur.aimWorldY ?? 0) - (prev.aimWorldY ?? 0)
+            ) > 4);
+        const elapsed = now - lastInputSentAt;
+
+        if (edgeChanged || ((moveChanged || aimChanged) && elapsed >= 20) || elapsed >= 150) {
+          netManager.sendInput(hostPeerId, localCreatureId, cur);
+          lastSentSnapshot = { ...cur };
+          lastInputSentAt = now;
+        }
+      };
+
+      const guestLoop = (now: number) => {
+        const frameDt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+
+        const rect = canvas.getBoundingClientRect();
+        if (
+          controlSchemeRef.current === "MOUSE_AIM" &&
+          pointerScreenRef.current &&
+          rect.width > 0 &&
+          rect.height > 0
+        ) {
+          const worldPt = screenToWorld(
+            pointerScreenRef.current.x,
+            pointerScreenRef.current.y,
+            rect.width,
+            rect.height,
+            renderSnap.arenaRadius,
+            false,
+            cameraRef.current
+          );
+          aimWorldRef.current = worldPt;
+          setMouseWorldAim(worldPt.x, worldPt.y);
+        } else if (controlSchemeRef.current !== "MOUSE_AIM") {
+          aimWorldRef.current = null;
+        }
+
+        if (latestRawSnap === null || latestRawSnap.winnerId === null) {
+          sendLocalInputIfNeeded(now);
+        }
+
+        // Compute interpolated snapshot over ~58ms render delay (with capped velocity extrapolation)
+        if (buffer.length >= 2) {
+          const renderTime = now - 58;
+          let prevEntry = buffer[0];
+          let nextEntry = buffer[buffer.length - 1];
+
+          if (renderTime <= buffer[0].recvTime) {
+            renderSnap = buffer[0].snap;
+          } else if (renderTime >= nextEntry.recvTime) {
+            const extrapSec = Math.min(0.065, (renderTime - nextEntry.recvTime) / 1000);
+            const secondLast = buffer[buffer.length - 2];
+            renderSnap = interpolateSnapshots(secondLast.snap, nextEntry.snap, 1, extrapSec);
+          } else {
+            for (let i = 0; i < buffer.length - 1; i++) {
+              if (buffer[i].recvTime <= renderTime && renderTime <= buffer[i + 1].recvTime) {
+                prevEntry = buffer[i];
+                nextEntry = buffer[i + 1];
+                break;
+              }
+            }
+            const span = Math.max(1, nextEntry.recvTime - prevEntry.recvTime);
+            const alpha = (renderTime - prevEntry.recvTime) / span;
+            renderSnap = interpolateSnapshots(prevEntry.snap, nextEntry.snap, alpha, 0);
+          }
+        } else if (buffer.length === 1) {
+          renderSnap = buffer[0].snap;
+        }
+
+        particles.update(frameDt);
+        shakeAmp = Math.max(0, shakeAmp * Math.pow(0.84, frameDt * 60));
+
+        cameraRef.current = updateFollowCamera(
+          cameraRef.current,
+          renderSnap,
+          controlSchemeRef.current === "MOUSE_AIM" ? aimWorldRef.current : null,
+          frameDt,
+          false,
+          localCreatureId
+        );
+
+        hudSyncCounter++;
+        if (hudSyncCounter % 4 === 0 && latestRawSnap && latestRawSnap.winnerId === null) {
+          syncHud(latestRawSnap);
+        }
+
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (rect.width > 0 && rect.height > 0) {
+          const tw = Math.round(rect.width * dpr);
+          const th = Math.round(rect.height * dpr);
+          if (canvas.width !== tw || canvas.height !== th) {
+            canvas.width = tw;
+            canvas.height = th;
+          }
+          ctx.save();
+          ctx.scale(dpr, dpr);
+          renderArenaSnapshot(ctx, renderSnap, particles, {
+            width: rect.width,
+            height: rect.height,
+            timeSec: (now - startTime) / 1000,
+            camera: cameraRef.current,
+            shakeAmp,
+            showCallouts: showCalloutsRef.current,
+            aimWorld:
+              controlSchemeRef.current === "MOUSE_AIM" ? aimWorldRef.current : null,
+            localCreatureId,
+          });
+          ctx.restore();
+        }
+
+        rafId = requestAnimationFrame(guestLoop);
+      };
+
+      rafId = requestAnimationFrame(guestLoop);
+      return () => {
+        cancelAnimationFrame(rafId);
+        if (incomingSnapshotHandlerRef) {
+          incomingSnapshotHandlerRef.current = null;
+        }
+      };
+    }
+
+    // =========================================================================
+    // PATH B: SINGLE-PLAYER OR MULTIPLAYER HOST (Authoritative 60 Hz Simulation)
+    // =========================================================================
+    const spawnSpecs: CreatureSpawnSpec[] =
+      isMultiplayer && multiplayerSpawns
+        ? multiplayerSpawns.map((s) => ({
+            blueprint: s.blueprint,
+            isPlayer: s.creatureId === localCreatureId,
+            isHuman: s.isHuman,
+            peerId: s.peerId,
+          }))
+        : [
+            { blueprint: playerBlueprint, isPlayer: true, isHuman: true },
+            ...opponentBlueprints.map((bp) => ({
+              blueprint: bp,
+              isPlayer: false,
+              isHuman: false,
+            })),
+          ];
+
+    const sim = new ArenaSimulation(spawnSpecs, {
+      seed,
+      enableArenaToys,
+      enableBlooms,
+    });
+
+    const packer = isMultiplayer ? new SnapshotPacker() : null;
+    const pendingBroadcastCues: SimEventCue[] = [];
+    let ticksSinceBroadcast = 0;
+    let winnerBroadcastsRemaining = 0;
+
+    const remotePeerIds =
+      isMultiplayer && multiplayerSpawns
+        ? multiplayerSpawns
+            .filter((s) => s.isHuman && s.peerId && s.peerId !== localPeerId)
+            .map((s) => s.peerId!)
+        : [];
+
+    let acc = 0;
+    let latestSnap: SimSnapshot = sim.getSnapshot();
+
+    const p0 =
+      localCreatureId !== undefined
+        ? latestSnap.creatures.find((c) => c.id === localCreatureId)
+        : latestSnap.creatures[0];
+    cameraRef.current = {
+      x: p0?.x ?? -SIM_CONFIG.duelSpawnDistance,
+      y: p0?.y ?? 0,
+      zoom: 0.9,
+    };
+
     syncHud(latestSnap);
 
-    const loop = (now: number) => {
+    // Immediately send tick-0 keyframe snapshot so guests snap to live match instantly
+    if (isMultiplayer && isHost && netManager && packer && matchId && remotePeerIds.length > 0) {
+      const initPacked = packer.pack(latestSnap, [], true);
+      netManager.sendSnapshot(matchId, initPacked, remotePeerIds);
+    }
+
+    const hostLoop = (now: number) => {
       const frameDt = Math.min(0.05, (now - lastTime) / 1000);
       lastTime = now;
 
@@ -362,55 +783,67 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           if (latestSnap.winnerId === null) {
             const inputs: Record<number, ControlInput> = {};
             for (const c of sim.creatures) {
-              if (c.isPlayer) {
+              const isLocalCreature =
+                localCreatureId !== undefined ? c.id === localCreatureId : c.isPlayer;
+              if (isLocalCreature) {
                 inputs[c.id] = inputRef.current;
+              } else if (c.isHuman) {
+                inputs[c.id] = remoteInputsRef?.current[c.id] ?? EMPTY_INPUT;
               } else if (!c.isClone) {
                 inputs[c.id] = computeBotInput(c, latestSnap);
               }
             }
-            latestSnap = sim.step(inputs);
-            particles.ingestSnapshot(latestSnap);
-            soundEngine.processSnapshot(latestSnap);
 
-            for (const cue of latestSnap.cues) {
-              if (cue.kind === "BLISTER_EXPLODE" || cue.kind === "MINE_EXPLODE") {
-                shakeAmp = Math.max(shakeAmp, 15);
-              } else if (
-                cue.kind === "BOMB_EXPLODE" ||
-                cue.kind === "SLINGSHOT_BLAST" ||
-                cue.kind === "BUMPER_BLAST" ||
-                cue.kind === "CREATURE_KO"
+            latestSnap = sim.step(inputs);
+            particles.ingestSnapshot(latestSnap, localCreatureId);
+            soundEngine.processSnapshot(latestSnap);
+            shakeAmp = applyCueShake(latestSnap.cues, shakeAmp);
+
+            if (isMultiplayer && isHost && netManager && packer && matchId) {
+              for (let i = 0; i < latestSnap.cues.length; i++) {
+                pendingBroadcastCues.push(latestSnap.cues[i]);
+              }
+              ticksSinceBroadcast++;
+              const allDirect = netManager.areAllRemotePeersDirect(remotePeerIds);
+              // 30 Hz (every 2 ticks) over direct BC/RTC; 20 Hz (every 3 ticks) if any peer is MQTT-relay-only
+              const broadcastEvery = allDirect ? 2 : 3;
+              const matchJustEnded = latestSnap.winnerId !== null;
+              if (matchJustEnded) {
+                winnerBroadcastsRemaining = 2;
+              }
+
+              if (
+                remotePeerIds.length > 0 &&
+                (latestSnap.tick === 1 ||
+                  ticksSinceBroadcast >= broadcastEvery ||
+                  matchJustEnded)
               ) {
-                shakeAmp = Math.max(shakeAmp, 12);
-              } else if (cue.kind === "LIMB_SEVER") {
-                shakeAmp = Math.max(shakeAmp, 10);
-              } else if (
-                cue.kind === "SUPERHEATED_HIT" ||
-                cue.kind === "REACTIVE_BLAST" ||
-                cue.kind === "SIEGE_HIT"
-              ) {
-                shakeAmp = Math.max(shakeAmp, 9);
-              } else if (cue.kind === "BLOOM_CONSUME") {
-                shakeAmp = Math.max(shakeAmp, 7);
-              } else if (
-                cue.kind === "SPIKE_HIT" ||
-                cue.kind === "BUMPER_BOING" ||
-                cue.kind === "REEF_BOUNCE"
-              ) {
-                shakeAmp = Math.max(shakeAmp, 5.5 * cue.intensity);
+                const packed = packer.pack(latestSnap, pendingBroadcastCues, matchJustEnded);
+                pendingBroadcastCues.length = 0;
+                ticksSinceBroadcast = 0;
+                netManager.sendSnapshot(matchId, packed, remotePeerIds);
               }
             }
 
             if (latestSnap.winnerId !== null && !koCause) {
-              if (latestSnap.winnerId === "DRAW") {
-                koCause = "Mutual Abyssal Annihilation";
-              } else {
-                koCause =
-                  latestSnap.winnerId === playerBlueprint.id
-                    ? "Rival Organism Neutralized"
-                    : "Your Organism Core Breached";
-              }
+              koCause = resolveKoCause(latestSnap);
               syncHud(latestSnap);
+            }
+          } else if (
+            winnerBroadcastsRemaining > 0 &&
+            isMultiplayer &&
+            isHost &&
+            netManager &&
+            packer &&
+            matchId &&
+            remotePeerIds.length > 0
+          ) {
+            ticksSinceBroadcast++;
+            if (ticksSinceBroadcast >= 6) {
+              ticksSinceBroadcast = 0;
+              winnerBroadcastsRemaining--;
+              const packed = packer.pack(latestSnap, [], true);
+              netManager.sendSnapshot(matchId, packed, remotePeerIds);
             }
           }
           acc -= SIM_CONFIG.dt;
@@ -424,7 +857,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           latestSnap,
           controlSchemeRef.current === "MOUSE_AIM" ? aimWorldRef.current : null,
           frameDt,
-          false
+          false,
+          localCreatureId
         );
 
         hudSyncCounter++;
@@ -452,16 +886,37 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           showCallouts: showCalloutsRef.current,
           aimWorld:
             controlSchemeRef.current === "MOUSE_AIM" ? aimWorldRef.current : null,
+          localCreatureId,
         });
         ctx.restore();
       }
 
-      rafId = requestAnimationFrame(loop);
+      rafId = requestAnimationFrame(hostLoop);
     };
 
-    rafId = requestAnimationFrame(loop);
+    rafId = requestAnimationFrame(hostLoop);
     return () => cancelAnimationFrame(rafId);
-  }, [spawnsKey, playerBlueprint, opponentBlueprints, seed, inputRef, setMouseWorldAim]);
+  }, [
+    spawnsKey,
+    playerBlueprint,
+    opponentBlueprints,
+    seed,
+    inputRef,
+    setMouseWorldAim,
+    isMultiplayer,
+    isHost,
+    netManager,
+    localPeerId,
+    hostPeerId,
+    localCreatureId,
+    matchId,
+    multiplayerSpawns,
+    enableArenaToys,
+    enableBlooms,
+    remoteInputsRef,
+    incomingSnapshotHandlerRef,
+    activeLocalBlueprint.id,
+  ]);
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -509,14 +964,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const apexPassed = hud.tick >= SIM_CONFIG.apexBloomSpawnTick;
 
   const matchEnded = hud.winnerId !== null;
-  const playerWon = hud.winnerId === playerBlueprint.id;
-  const isGauntletFinalWin = mode === "GAUNTLET" && playerWon && roundIndex >= 4;
+  const playerWon = hud.winnerId === activeLocalBlueprint.id;
+  const isDraw = hud.winnerId === "DRAW";
+  const isGauntletFinalWin = !isMultiplayer && mode === "GAUNTLET" && playerWon && roundIndex >= 4;
 
   const hasBoostOrgan =
-    playerBlueprint.organs.some(
+    activeLocalBlueprint.organs.some(
       (o) => o.organId === "JET_FLAGELLA" || o.organId === "BUMPER_SAC"
-    ) || (playerBlueprint.mutations ?? []).includes("GRAVITY_STOMACH");
-  const hasFireOrgan = playerBlueprint.organs.some(
+    ) || (activeLocalBlueprint.mutations ?? []).includes("GRAVITY_STOMACH");
+  const hasFireOrgan = activeLocalBlueprint.organs.some(
     (o) =>
       o.organId === "HARPOON_TENDRIL" ||
       o.organId === "RECOIL_SPITTER" ||
@@ -525,6 +981,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   const playerHpPct = Math.max(0, Math.min(100, (hud.playerHp / hud.playerMaxHp) * 100));
   const lowHpDanger = hud.playerAlive && playerHpPct < 30;
+  const isSpectating = isMultiplayer && !hud.playerAlive && !matchEnded;
 
   return (
     <div className="relative h-screen w-screen bg-[#040b12] overflow-hidden select-none">
@@ -561,7 +1018,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         >
           <div className="animate-hunt-banner text-center">
             <div className="text-xs font-mono tracking-[0.26em] text-cyan-300/90 uppercase">
-              {mode === "GAUNTLET"
+              {isMultiplayer
+                ? (multiplayerSpawns?.length ?? 2) <= 2
+                  ? "Multiplayer 1v1 Duel"
+                  : `Multiplayer ${multiplayerSpawns?.length}-Way FFA`
+                : mode === "GAUNTLET"
                 ? `Round ${roundIndex + 1} of 5`
                 : mode === "CHAOS_PIT"
                 ? "4-Way Abyssal FFA"
@@ -574,16 +1035,24 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         </div>
       )}
 
+      {/* Spectator Notice when eliminated early in Multiplayer FFA */}
+      {isSpectating && (
+        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-10 pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-[#07131e]/85 border border-slate-700/80 text-xs font-mono text-slate-300">
+          <Eye className="w-3.5 h-3.5 text-cyan-300" />
+          Eliminated · Spectating Survivors
+        </div>
+      )}
+
       {/* Top Frameless Game HUD */}
       <div className="absolute top-0 left-0 right-0 px-5 pt-4 pb-10 flex items-start justify-between gap-4 pointer-events-none bg-gradient-to-b from-[#040b12]/75 via-[#040b12]/25 to-transparent">
-        {/* Player Gauge (Top-Left) */}
+        {/* Player Gauge (Top-Left, anchored to localCreatureId in Multiplayer) */}
         <div className="w-72 flex flex-col gap-1.5">
           <div className="flex items-baseline justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <span className="font-display font-bold text-sm text-slate-50 truncate drop-shadow">
-                {playerBlueprint.name}
+                {activeLocalBlueprint.name}
               </span>
-              {mode === "GAUNTLET" && (
+              {!isMultiplayer && mode === "GAUNTLET" && (
                 <div className="flex items-center gap-0.5 shrink-0">
                   {Array.from({ length: SIM_CONFIG.gauntletMaxHearts }, (_, i) => (
                     <Heart
@@ -599,19 +1068,23 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               )}
             </div>
             <span className="font-mono text-xs font-semibold tabular-nums text-slate-100 shrink-0">
-              {Math.ceil(hud.playerHp)}
-              <span className="text-slate-400 font-normal">/{hud.playerMaxHp}</span>
+              {hud.playerAlive ? (
+                <>
+                  {Math.ceil(hud.playerHp)}
+                  <span className="text-slate-400 font-normal">/{hud.playerMaxHp}</span>
+                </>
+              ) : (
+                <span className="text-rose-400">KO</span>
+              )}
             </span>
           </div>
 
           {/* Fighting-Game Health Bar with Delayed Impact Drain Trail */}
           <div className="relative h-3 rounded-sm bg-slate-950/85 border border-slate-700/70 overflow-hidden shadow-[0_2px_12px_rgba(0,0,0,0.45)]">
-            {/* Delayed white-amber damage drain bar */}
             <div
               className="absolute inset-y-0 left-0 bg-rose-300/75 transition-[width] duration-500 ease-out"
               style={{ width: `${playerHpPct}%` }}
             />
-            {/* Live HP fill */}
             <div
               className="relative h-full transition-[width] duration-75"
               style={{
@@ -623,7 +1096,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     ? "#38bdf8"
                     : lowHpDanger
                     ? "#f43f5e"
-                    : playerBlueprint.color,
+                    : activeLocalBlueprint.color,
               }}
             />
           </div>
@@ -691,29 +1164,31 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           <div className="font-mono text-base font-bold tabular-nums text-slate-100 drop-shadow">
             {elapsedSec.toFixed(1)}s
           </div>
-          <div
-            className={`text-[11px] font-medium whitespace-nowrap drop-shadow ${
-              hud.apexBloomActive
-                ? "text-amber-300 font-semibold"
-                : hud.activeBloomCount > 0
-                ? "text-cyan-300"
-                : "text-slate-400"
-            }`}
-          >
-            {hud.apexBloomActive
-              ? "Golden Apex Bloom at Center"
-              : apexPassed
-              ? hud.activeBloomCount > 0
-                ? `${hud.activeBloomCount} Biomass Bloom${hud.activeBloomCount > 1 ? "s" : ""}`
-                : "Open Water"
-              : `Apex Bloom in ${Math.ceil(apexStartsIn)}s${
-                  hud.activeBloomCount > 0 ? ` · ${hud.activeBloomCount} Active` : ""
-                }`}
-          </div>
+          {enableBlooms && (
+            <div
+              className={`text-[11px] font-medium whitespace-nowrap drop-shadow ${
+                hud.apexBloomActive
+                  ? "text-amber-300 font-semibold"
+                  : hud.activeBloomCount > 0
+                  ? "text-cyan-300"
+                  : "text-slate-400"
+              }`}
+            >
+              {hud.apexBloomActive
+                ? "Golden Apex Bloom at Center"
+                : apexPassed
+                ? hud.activeBloomCount > 0
+                  ? `${hud.activeBloomCount} Biomass Bloom${hud.activeBloomCount > 1 ? "s" : ""}`
+                  : "Open Water"
+                : `Apex Bloom in ${Math.ceil(apexStartsIn)}s${
+                    hud.activeBloomCount > 0 ? ` · ${hud.activeBloomCount} Active` : ""
+                  }`}
+            </div>
+          )}
         </div>
 
-        {/* Rival Gauges + Subtle Pause Button (Top-Right) */}
-        <div className="flex items-start gap-3">
+        {/* Rival Gauges + Network Indicator (MP) + Menu/Pause Button (Top-Right) */}
+        <div className="flex items-start gap-2.5">
           <div className="w-60 flex flex-col gap-2">
             {hud.opponents.map((opp) => {
               const oppPct = Math.max(0, Math.min(100, (opp.hp / opp.maxHp) * 100));
@@ -766,18 +1241,48 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             })}
           </div>
 
-          <button
-            onClick={() => setPaused((p) => !p)}
-            title="Pause (Esc)"
-            aria-label="Pause Game"
-            className="pointer-events-auto w-9 h-9 rounded-lg bg-[#07131e]/75 hover:bg-[#0e2234] border border-slate-700/70 text-slate-200 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-          >
-            {paused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
-          </button>
+          <div className="flex flex-col items-end gap-1.5 shrink-0">
+            <button
+              onClick={() => setPaused((p) => !p)}
+              title={isMultiplayer ? "Match Menu (Esc)" : "Pause (Esc)"}
+              aria-label={isMultiplayer ? "Match Menu" : "Pause Game"}
+              className="pointer-events-auto w-9 h-9 rounded-lg bg-[#07131e]/75 hover:bg-[#0e2234] border border-slate-700/70 text-slate-200 flex items-center justify-center transition-colors cursor-pointer"
+            >
+              {isMultiplayer ? (
+                <Settings className="w-4 h-4" />
+              ) : paused ? (
+                <Play className="w-4 h-4" />
+              ) : (
+                <Pause className="w-4 h-4" />
+              )}
+            </button>
+
+            {isMultiplayer && netDiagnostics && (
+              <button
+                onClick={() => setDiagOpen(true)}
+                title="Open Network Diagnostics"
+                className="pointer-events-auto px-2 py-1 rounded-md bg-[#07131e]/80 hover:bg-[#0e2234] border border-slate-700/70 text-[10px] font-mono tabular-nums text-slate-300 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <Wifi
+                  className={`w-3 h-3 ${
+                    netDiagnostics.overallTransport === "BC"
+                      ? "text-emerald-300"
+                      : netDiagnostics.overallTransport === "RTC"
+                      ? "text-cyan-300"
+                      : "text-amber-300"
+                  }`}
+                />
+                <span>{getTransportLabel(netDiagnostics.overallTransport)}</span>
+                {netDiagnostics.overallPingMs !== null && (
+                  <span className="text-slate-400">{netDiagnostics.overallPingMs}ms</span>
+                )}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
-      {/* Quiet Diegetic Bottom Keycaps (No bulky bar or web buttons) */}
+      {/* Quiet Diegetic Bottom Keycaps */}
       <div className="absolute bottom-3.5 left-1/2 -translate-x-1/2 flex items-center gap-4 text-[11px] font-mono pointer-events-none opacity-70">
         <span
           className={
@@ -854,23 +1359,30 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         <span className="text-slate-500">[Esc] Menu</span>
       </div>
 
-      {/* Game Pause Menu (Esc) */}
+      {/* Pause (SP) or Non-Pausing Match Overlay (MP) */}
       {paused && !matchEnded && (
-        <div className="absolute inset-0 z-30 bg-[#030910]/75 backdrop-blur-xs flex items-center justify-center p-4 animate-overlay-in">
+        <div className="absolute inset-0 z-30 bg-[#030910]/70 backdrop-blur-xs flex items-center justify-center p-4 animate-overlay-in">
           <div className="bg-[#091622] border border-slate-700/80 rounded-2xl p-6 w-96 shadow-2xl flex flex-col gap-5 animate-game-in">
             <div className="text-center">
-              <h2 className="text-2xl font-display font-bold text-slate-50">Paused</h2>
+              <h2 className="text-2xl font-display font-bold text-slate-50">
+                {isMultiplayer ? "Match Menu" : "Paused"}
+              </h2>
+              {isMultiplayer && (
+                <p className="mt-0.5 text-[11px] font-mono text-amber-300/90">
+                  Live match continues in background
+                </p>
+              )}
               <p className="mt-1 text-xs text-slate-400">
-                {playerBlueprint.organs
+                {activeLocalBlueprint.organs
                   .map((o) => ORGAN_SPECS[o.organId].shortLabel)
                   .join(" · ")}
               </p>
               {(playerSynergies.length > 0 ||
-                (playerBlueprint.mutations?.length ?? 0) > 0) && (
+                (activeLocalBlueprint.mutations?.length ?? 0) > 0) && (
                 <p className="mt-1 text-xs text-amber-300/90">
                   {[
                     ...playerSynergies.map((s) => SYNERGY_SPECS[s.id].name),
-                    ...(playerBlueprint.mutations ?? []).map(
+                    ...(activeLocalBlueprint.mutations ?? []).map(
                       (m) => MUTATION_SPECS[m].name
                     ),
                   ].join(" · ")}
@@ -941,6 +1453,24 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   Callouts: {showCallouts ? "On" : "Off"}
                 </button>
               </div>
+
+              {isMultiplayer && netDiagnostics && (
+                <button
+                  onClick={() => setDiagOpen(true)}
+                  className="w-full py-2 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-xs font-mono text-slate-200 flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Wifi className="w-3.5 h-3.5 text-cyan-300" />
+                    Network Diagnostics
+                  </span>
+                  <span className="text-slate-400">
+                    {getTransportLabel(netDiagnostics.overallTransport)}
+                    {netDiagnostics.overallPingMs !== null
+                      ? ` · ${netDiagnostics.overallPingMs}ms`
+                      : ""}
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="flex flex-col gap-2">
@@ -950,20 +1480,43 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               >
                 Resume
               </button>
-              <button
-                onClick={onBackToLab}
-                className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                Evolution Lab
-              </button>
-              <button
-                onClick={onBackToTitle}
-                className="w-full py-2 rounded-xl hover:bg-slate-800/70 text-slate-400 hover:text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Home className="w-3.5 h-3.5" />
-                Title Menu
-              </button>
+              {isMultiplayer ? (
+                <>
+                  {isHost && onReturnToLobby && (
+                    <button
+                      onClick={onReturnToLobby}
+                      className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      End Match & Return to Lobby
+                    </button>
+                  )}
+                  <button
+                    onClick={onLeaveMultiplayer ?? onBackToTitle}
+                    className="w-full py-2 rounded-xl hover:bg-rose-950/60 text-rose-300 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Leave Match
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    onClick={onBackToLab}
+                    className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-sm font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                    Evolution Lab
+                  </button>
+                  <button
+                    onClick={onBackToTitle}
+                    className="w-full py-2 rounded-xl hover:bg-slate-800/70 text-slate-400 hover:text-slate-200 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <Home className="w-3.5 h-3.5" />
+                    Title Menu
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
@@ -984,7 +1537,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 {playerWon ? <Trophy className="w-7 h-7" /> : <Skull className="w-7 h-7" />}
               </div>
               <h2 className="text-3xl font-display font-extrabold text-slate-50">
-                {isGauntletFinalWin
+                {isDraw
+                  ? "Draw"
+                  : isGauntletFinalWin
                   ? "Apex Hunter"
                   : playerWon
                   ? "Victory"
@@ -1003,7 +1558,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </span>
             </div>
 
-            {mode === "GAUNTLET" && !playerWon && (() => {
+            {!isMultiplayer && mode === "GAUNTLET" && !playerWon && (() => {
               const remainingHearts = Math.max(0, gauntletHearts - 1);
               const nemesisSpec = hud.nemesisOrganId
                 ? ORGAN_SPECS[hud.nemesisOrganId]
@@ -1048,28 +1603,73 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             })()}
 
             <div className="flex flex-col gap-2 pt-1">
-              {mode === "GAUNTLET" && playerWon ? (
-                <button
-                  onClick={() => onMatchComplete(true)}
-                  className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm transition-all cursor-pointer"
-                >
-                  {isGauntletFinalWin
-                    ? "Start New Gauntlet"
-                    : roundIndex === 0 || roundIndex === 2
-                    ? `Milestone Draft · Round ${roundIndex + 2}`
-                    : `Draft Upgrade · Round ${roundIndex + 2}`}
-                </button>
+              {isMultiplayer ? (
+                isHost ? (
+                  <>
+                    <button
+                      onClick={onHostRematch}
+                      className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm flex items-center justify-center gap-2 transition-all cursor-pointer"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      Rematch (New Seed)
+                    </button>
+                    <button
+                      onClick={onReturnToLobby}
+                      className="w-full py-2.5 px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-200 text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      Back to Lobby / Lab
+                    </button>
+                    <span className="text-[11px] font-mono text-slate-500">
+                      Press Enter for immediate rematch
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <div className="py-2.5 px-4 rounded-xl bg-slate-900/90 border border-slate-800 text-xs font-mono text-cyan-200">
+                      Waiting for host to Rematch or return to Lobby...
+                    </div>
+                    <button
+                      onClick={onLeaveMultiplayer ?? onBackToTitle}
+                      className="w-full py-2.5 px-4 rounded-xl bg-slate-800/90 hover:bg-slate-700 text-slate-300 text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      Leave Room
+                    </button>
+                  </>
+                )
+              ) : mode === "GAUNTLET" && playerWon ? (
+                <>
+                  <button
+                    onClick={() => onMatchComplete(true)}
+                    className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm transition-all cursor-pointer"
+                  >
+                    {isGauntletFinalWin
+                      ? "Start New Gauntlet"
+                      : roundIndex === 0 || roundIndex === 2
+                      ? `Milestone Draft · Round ${roundIndex + 2}`
+                      : `Draft Upgrade · Round ${roundIndex + 2}`}
+                  </button>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    Press Enter to continue
+                  </span>
+                </>
               ) : mode === "GAUNTLET" && !playerWon ? (
-                <button
-                  onClick={() =>
-                    onMatchComplete(false, hud.nemesisOrganId, hud.nemesisDamage)
-                  }
-                  className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm transition-all cursor-pointer"
-                >
-                  {gauntletHearts - 1 > 0
-                    ? "Counter-Build in Lab (+1 Reroll)"
-                    : "Start New Gauntlet"}
-                </button>
+                <>
+                  <button
+                    onClick={() =>
+                      onMatchComplete(false, hud.nemesisOrganId, hud.nemesisDamage)
+                    }
+                    className="w-full py-3 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-bold text-sm transition-all cursor-pointer"
+                  >
+                    {gauntletHearts - 1 > 0
+                      ? "Counter-Build in Lab (+1 Reroll)"
+                      : "Start New Gauntlet"}
+                  </button>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    Press Enter to continue
+                  </span>
+                </>
               ) : (
                 <>
                   <button
@@ -1086,14 +1686,22 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     <ArrowLeft className="w-4 h-4" />
                     Evolution Lab
                   </button>
+                  <span className="text-[11px] font-mono text-slate-500">
+                    Press Enter to continue
+                  </span>
                 </>
               )}
-              <span className="text-[11px] font-mono text-slate-500">
-                Press Enter to continue
-              </span>
             </div>
           </div>
         </div>
+      )}
+
+      {/* Network Diagnostics Modal */}
+      {diagOpen && netDiagnostics && (
+        <NetworkDiagnosticsModal
+          diagnostics={netDiagnostics}
+          onClose={() => setDiagOpen(false)}
+        />
       )}
     </div>
   );

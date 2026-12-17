@@ -1,20 +1,56 @@
-import React, { useEffect, useRef } from "react";
-import { Play, Volume2, VolumeX, Crosshair, Keyboard, Swords, Compass, FlaskConical } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import {
+  Play,
+  Volume2,
+  VolumeX,
+  Crosshair,
+  Keyboard,
+  Swords,
+  Compass,
+  FlaskConical,
+  Users,
+  Dices,
+  Lock,
+  X,
+  AlertCircle,
+} from "lucide-react";
 import { SIM_CONFIG } from "../config.ts";
+import { generateRandomRoomName, slugifyRoomName } from "../net/network.ts";
 import { renderArenaSnapshot, updateFollowCamera, type CameraState } from "../render/canvasRenderer.ts";
 import { ParticlePool } from "../render/particles.ts";
 import { BOT_ARCHETYPES, computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation } from "../sim/engine.ts";
 import type { ControlInput, ControlScheme, GameMode } from "../sim/types.ts";
 
+const PLAYER_NAME_KEY = "abyssal_hunter_player_name";
+
+function loadSavedPlayerName(): string {
+  try {
+    const saved = window.localStorage.getItem(PLAYER_NAME_KEY);
+    if (saved && saved.trim()) return saved.trim().slice(0, 20);
+  } catch {
+    // Ignore storage unavailability
+  }
+  return `Hunter-${Math.floor(100 + Math.random() * 899)}`;
+}
+
 interface TitleScreenProps {
   mode: GameMode;
   controlScheme: ControlScheme;
   muted: boolean;
+  initialInvite?: { room: string; password: string } | null;
+  notice?: string | null;
+  onDismissNotice?: () => void;
   onSelectMode: (mode: GameMode) => void;
   onChangeControlScheme: (scheme: ControlScheme) => void;
   onToggleMute: () => void;
   onStartGame: (selectedMode: GameMode) => void;
+  onJoinMultiplayer: (params: {
+    isHost: boolean;
+    playerName: string;
+    roomName: string;
+    password: string;
+  }) => void;
 }
 
 const MODE_OPTIONS: Array<{
@@ -51,16 +87,74 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   mode,
   controlScheme,
   muted,
+  initialInvite,
+  notice,
+  onDismissNotice,
   onSelectMode,
   onChangeControlScheme,
   onToggleMute,
   onStartGame,
+  onJoinMultiplayer,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Enter starts immediately like a native game title menu
+  const [mpModalOpen, setMpModalOpen] = useState<boolean>(() => Boolean(initialInvite));
+  const [mpTab, setMpTab] = useState<"HOST" | "JOIN">(() =>
+    initialInvite ? "JOIN" : "HOST"
+  );
+  const [playerName, setPlayerName] = useState<string>(loadSavedPlayerName);
+  const [roomName, setRoomName] = useState<string>(() =>
+    initialInvite ? initialInvite.room : generateRandomRoomName()
+  );
+  const [roomPassword, setRoomPassword] = useState<string>(
+    () => initialInvite?.password ?? ""
+  );
+
+  useEffect(() => {
+    if (initialInvite) {
+      setMpTab("JOIN");
+      setRoomName(initialInvite.room);
+      setRoomPassword(initialInvite.password);
+      setMpModalOpen(true);
+    }
+  }, [initialInvite]);
+
+  const handleOpenMpModal = (tab: "HOST" | "JOIN") => {
+    setMpTab(tab);
+    if (tab === "HOST" && (!roomName.trim() || initialInvite?.room === roomName)) {
+      setRoomName(generateRandomRoomName());
+      setRoomPassword("");
+    }
+    setMpModalOpen(true);
+  };
+
+  const handleSubmitMp = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedName = playerName.trim().slice(0, 20) || "Abyssal Hunter";
+    const cleanedRoom = slugifyRoomName(roomName);
+    try {
+      window.localStorage.setItem(PLAYER_NAME_KEY, cleanedName);
+    } catch {
+      // Ignore
+    }
+    setMpModalOpen(false);
+    onJoinMultiplayer({
+      isHost: mpTab === "HOST",
+      playerName: cleanedName,
+      roomName: cleanedRoom,
+      password: roomPassword.trim(),
+    });
+  };
+
+  // Enter starts immediately like a native game title menu (suppressed while modal is open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (mpModalOpen) {
+        if (e.code === "Escape") {
+          setMpModalOpen(false);
+        }
+        return;
+      }
       if (e.code === "Enter") {
         e.preventDefault();
         onStartGame(mode);
@@ -68,7 +162,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mode, onStartGame]);
+  }, [mode, onStartGame, mpModalOpen]);
 
   // Live ambient AI-vs-AI underwater battle running behind the title menu
   useEffect(() => {
@@ -294,14 +388,40 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             })}
           </div>
 
-          {/* Primary Play Action */}
-          <div className="flex items-center gap-4">
+          {/* Optional Room Notice (e.g. Kicked / Host Left) */}
+          {notice && (
+            <div className="rounded-xl bg-amber-950/85 border border-amber-500/45 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-100">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 text-amber-300 shrink-0" />
+                <span className="truncate">{notice}</span>
+              </div>
+              {onDismissNotice && (
+                <button
+                  onClick={onDismissNotice}
+                  aria-label="Dismiss notice"
+                  className="p-0.5 rounded hover:bg-amber-900/60 text-amber-200 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Primary Play & Multiplayer Actions */}
+          <div className="flex flex-wrap items-center gap-3">
             <button
               onClick={() => onStartGame(mode)}
               className="h-12 px-8 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.98] text-slate-950 font-display font-extrabold text-base tracking-wide flex items-center gap-2.5 shadow-[0_8px_30px_rgba(34,211,238,0.28)] transition-all cursor-pointer whitespace-nowrap"
             >
               <Play className="w-4.5 h-4.5 fill-current" />
               Play
+            </button>
+            <button
+              onClick={() => handleOpenMpModal("HOST")}
+              className="h-12 px-5 rounded-xl bg-[#0b1e2e]/90 hover:bg-[#112c42] active:scale-[0.98] border border-cyan-500/45 text-cyan-200 font-display font-bold text-sm tracking-wide flex items-center gap-2 transition-all cursor-pointer whitespace-nowrap"
+            >
+              <Users className="w-4 h-4 text-cyan-300" />
+              Multiplayer
             </button>
             <span className="text-xs text-slate-400 font-mono">
               Press Enter to dive
@@ -328,6 +448,146 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <span>Esc Pause</span>
         </div>
       </div>
+
+      {/* Multiplayer Create / Join Modal */}
+      {mpModalOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-[#030910]/80 backdrop-blur-xs flex items-center justify-center p-4 animate-overlay-in"
+          onClick={() => setMpModalOpen(false)}
+        >
+          <form
+            onSubmit={handleSubmitMp}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-[#091622] border border-slate-700/90 p-6 shadow-2xl flex flex-col gap-5 animate-game-in"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h2 className="font-display font-bold text-xl text-slate-50 flex items-center gap-2">
+                  <Users className="w-5 h-5 text-cyan-400" />
+                  Multiplayer Room
+                </h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  Direct browser P2P & encrypted relay — no account required.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMpModalOpen(false)}
+                aria-label="Close Multiplayer Modal"
+                className="w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-slate-300 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Host / Join Switcher */}
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#050d15] border border-slate-800">
+              <button
+                type="button"
+                onClick={() => setMpTab("HOST")}
+                className={`py-2 rounded-lg text-xs font-display font-bold transition-colors cursor-pointer ${
+                  mpTab === "HOST"
+                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/40"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                Create Room
+              </button>
+              <button
+                type="button"
+                onClick={() => setMpTab("JOIN")}
+                className={`py-2 rounded-lg text-xs font-display font-bold transition-colors cursor-pointer ${
+                  mpTab === "JOIN"
+                    ? "bg-cyan-500/20 text-cyan-200 border border-cyan-400/40"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                Join Room
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-3.5">
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="mp-player-name"
+                  className="text-xs font-medium text-slate-300"
+                >
+                  Player Name
+                </label>
+                <input
+                  id="mp-player-name"
+                  type="text"
+                  maxLength={20}
+                  required
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  placeholder="Abyssal Hunter"
+                  className="h-10 px-3 rounded-lg bg-[#050d15] border border-slate-700/90 focus:border-cyan-400 focus:outline-none text-sm text-slate-100"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="mp-room-name"
+                  className="text-xs font-medium text-slate-300"
+                >
+                  Room Name
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="mp-room-name"
+                    type="text"
+                    maxLength={32}
+                    required
+                    value={roomName}
+                    onChange={(e) => setRoomName(e.target.value)}
+                    placeholder="abyssal-reef-42"
+                    className="flex-1 h-10 px-3 rounded-lg bg-[#050d15] border border-slate-700/90 focus:border-cyan-400 focus:outline-none text-sm font-mono text-slate-100"
+                  />
+                  {mpTab === "HOST" && (
+                    <button
+                      type="button"
+                      onClick={() => setRoomName(generateRandomRoomName())}
+                      title="Generate random room name"
+                      className="h-10 w-10 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-cyan-300 flex items-center justify-center cursor-pointer shrink-0"
+                    >
+                      <Dices className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="mp-room-pwd"
+                  className="text-xs font-medium text-slate-300 flex items-center gap-1.5"
+                >
+                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                  Room Password
+                  <span className="text-slate-500 font-normal">(optional)</span>
+                </label>
+                <input
+                  id="mp-room-pwd"
+                  type="password"
+                  maxLength={32}
+                  value={roomPassword}
+                  onChange={(e) => setRoomPassword(e.target.value)}
+                  placeholder="Leave blank for open room"
+                  className="h-10 px-3 rounded-lg bg-[#050d15] border border-slate-700/90 focus:border-cyan-400 focus:outline-none text-sm text-slate-100"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full h-11 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.985] text-slate-950 font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(34,211,238,0.22)] transition-all cursor-pointer"
+            >
+              <Play className="w-4 h-4 fill-current" />
+              {mpTab === "HOST" ? "Create & Enter Lobby" : "Join Lobby"}
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

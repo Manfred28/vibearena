@@ -170,13 +170,14 @@ export class ParticlePool {
     c.scale = scale;
   }
 
-  ingestSnapshot(snapshot: SimSnapshot): void {
+  ingestSnapshot(snapshot: SimSnapshot, localCreatureId?: number): void {
     const isNewTick = snapshot.tick !== this.lastSnapshotTick;
     this.lastSnapshotTick = snapshot.tick;
 
     for (let i = 0; i < snapshot.creatures.length; i++) {
       const c = snapshot.creatures[i];
       if (!c.alive) continue;
+      const isLocal = localCreatureId !== undefined ? c.id === localCreatureId : c.isPlayer;
 
       // Subtle hydrodynamic swim wake bubbles behind fast-gliding creatures
       const swimSpeed = Math.hypot(c.vx, c.vy);
@@ -192,7 +193,7 @@ export class ParticlePool {
           vy: backY * 28 + (this.rand() - 0.5) * 20,
           radius: 1.8 + this.rand() * 1.8,
           maxLife: 0.46 + this.rand() * 0.18,
-          color: c.isPlayer ? "#bae6fd" : c.color,
+          color: isLocal ? "#bae6fd" : c.color,
           alpha: 0.36,
           drag: 0.93,
         });
@@ -257,7 +258,7 @@ export class ParticlePool {
                 color: org.superheated
                   ? "#38bdf8"
                   : org.node.organId === "BONE_SPIKE"
-                  ? c.isPlayer
+                  ? isLocal
                     ? "#67e8f9"
                     : "#fde047"
                   : ORGAN_SPECS[org.node.organId].accentColor,
@@ -269,7 +270,7 @@ export class ParticlePool {
             trail.color = org.superheated
               ? "#38bdf8"
               : org.node.organId === "BONE_SPIKE"
-              ? c.isPlayer
+              ? isLocal
                 ? "#67e8f9"
                 : "#fde047"
               : ORGAN_SPECS[org.node.organId].accentColor;

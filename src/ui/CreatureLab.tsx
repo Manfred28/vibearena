@@ -22,6 +22,8 @@ import {
   SlidersHorizontal,
   Volume2,
   VolumeX,
+  Check,
+  ArrowLeft,
 } from "lucide-react";
 import {
   ALL_CORE_BODY_PLAN_IDS,
@@ -110,6 +112,12 @@ interface CreatureLabProps {
   onOpenSettings: () => void;
   onBackToTitle: () => void;
   onEnterArena: () => void;
+  multiplayerContext?: {
+    roomName: string;
+    playerColor: string;
+    onSaveToLobby: () => void;
+    onBackToLobby: () => void;
+  };
 }
 
 type DragSource =
@@ -249,8 +257,12 @@ function buildLabPresets(): Array<{ label: string; bp: CreatureBlueprint }> {
 
 const LAB_PRESETS = buildLabPresets();
 
-function clonePresetForPlayer(bp: CreatureBlueprint, budget: number): CreatureBlueprint {
-  // Trim highest-depth nodes if preset exceeds Gauntlet round budget
+function clonePresetForPlayer(
+  bp: CreatureBlueprint,
+  budget: number,
+  color = "#22d3ee"
+): CreatureBlueprint {
+  // Trim highest-depth nodes if preset exceeds budget
   const organs = bp.organs.map((o) => ({ ...o }));
   while (computeTotalBiomass(organs) > budget && organs.length > 1) {
     // Remove leaf node with highest depth first
@@ -269,7 +281,7 @@ function clonePresetForPlayer(bp: CreatureBlueprint, budget: number): CreatureBl
   return {
     id: "player-custom",
     name: bp.name,
-    color: "#22d3ee",
+    color,
     coreBodyPlan: bp.coreBodyPlan ?? "DRIFTER",
     organs,
     mutations: (bp.mutations ?? []).slice(0, 2),
@@ -672,6 +684,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
   onOpenSettings,
   onBackToTitle,
   onEnterArena,
+  multiplayerContext,
 }) => {
   const corePlanId: CoreBodyPlanId = blueprint.coreBodyPlan ?? "DRIFTER";
   const coreSpec = CORE_BODY_PLANS[corePlanId];
@@ -1394,77 +1407,101 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
     <div className="relative h-screen w-screen flex flex-col overflow-hidden bg-[#040b12] text-slate-100">
       {/* Compact Game Top Bar (Evolution Chamber HUD) */}
       <header className="h-12 shrink-0 px-4 border-b border-slate-800/80 bg-[#07121c]/95 flex items-center justify-between gap-4 z-20">
-        {/* Left: Title Exit + Mode / Run Progress */}
+        {/* Left: Title Exit / Lobby Back + Mode / Run Progress */}
         <div className="flex items-center gap-3 min-w-0">
-          <button
-            onClick={onBackToTitle}
-            title="Return to Title Menu"
-            className="h-8 px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            <Home className="w-3.5 h-3.5 text-cyan-300" />
-            Menu
-          </button>
-
-          {mode === "GAUNTLET" ? (
-            <div className="flex items-center gap-2.5 text-xs min-w-0">
-              <span className="font-display font-bold text-slate-100 whitespace-nowrap">
-                Gauntlet · Round {roundIndex + 1}/5
-              </span>
-              <span className="text-slate-600" aria-hidden="true">
-                ·
-              </span>
-              <span
-                className="flex items-center gap-1 shrink-0"
-                title="Gauntlet Hearts Remaining"
+          {multiplayerContext ? (
+            <>
+              <button
+                onClick={multiplayerContext.onBackToLobby}
+                title="Return to Multiplayer Lobby"
+                className="h-8 px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
               >
-                {Array.from({ length: SIM_CONFIG.gauntletMaxHearts }, (_, i) => (
-                  <Heart
-                    key={i}
-                    className={`w-3.5 h-3.5 ${
-                      i < hearts
-                        ? "fill-rose-400 text-rose-400"
-                        : "text-slate-700"
-                    }`}
-                  />
-                ))}
-              </span>
-              <span className="hidden md:inline text-slate-600" aria-hidden="true">
-                ·
-              </span>
-              <span className="hidden md:inline text-cyan-200 font-medium whitespace-nowrap">
-                {coreSpec.name}
-              </span>
-              {bonusBiomass > 0 && (
-                <span className="hidden lg:inline text-[11px] font-mono text-emerald-300 whitespace-nowrap">
-                  +{bonusBiomass}/{SIM_CONFIG.gauntletMaxBonusBiomass} Bio
+                <ArrowLeft className="w-3.5 h-3.5 text-cyan-300" />
+                Lobby
+              </button>
+              <div className="flex items-center gap-2 text-xs min-w-0">
+                <span
+                  className="w-2.5 h-2.5 rounded-full shrink-0"
+                  style={{ backgroundColor: multiplayerContext.playerColor }}
+                />
+                <span className="font-display font-bold text-slate-100 truncate">
+                  Room · {multiplayerContext.roomName}
                 </span>
-              )}
-            </div>
+              </div>
+            </>
           ) : (
-            <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#050d15] border border-slate-800">
-              {(
-                [
-                  { id: "GAUNTLET", label: "Gauntlet" },
-                  { id: "CHAOS_PIT", label: "Chaos Pit" },
-                  { id: "SANDBOX", label: "Sandbox" },
-                ] as const
-              ).map((item) => {
-                const active = mode === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => onChangeMode(item.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      active
-                        ? "bg-slate-800 text-cyan-200"
-                        : "text-slate-400 hover:text-slate-100"
-                    }`}
+            <>
+              <button
+                onClick={onBackToTitle}
+                title="Return to Title Menu"
+                className="h-8 px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Home className="w-3.5 h-3.5 text-cyan-300" />
+                Menu
+              </button>
+
+              {mode === "GAUNTLET" ? (
+                <div className="flex items-center gap-2.5 text-xs min-w-0">
+                  <span className="font-display font-bold text-slate-100 whitespace-nowrap">
+                    Gauntlet · Round {roundIndex + 1}/5
+                  </span>
+                  <span className="text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span
+                    className="flex items-center gap-1 shrink-0"
+                    title="Gauntlet Hearts Remaining"
                   >
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
+                    {Array.from({ length: SIM_CONFIG.gauntletMaxHearts }, (_, i) => (
+                      <Heart
+                        key={i}
+                        className={`w-3.5 h-3.5 ${
+                          i < hearts
+                            ? "fill-rose-400 text-rose-400"
+                            : "text-slate-700"
+                        }`}
+                      />
+                    ))}
+                  </span>
+                  <span className="hidden md:inline text-slate-600" aria-hidden="true">
+                    ·
+                  </span>
+                  <span className="hidden md:inline text-cyan-200 font-medium whitespace-nowrap">
+                    {coreSpec.name}
+                  </span>
+                  {bonusBiomass > 0 && (
+                    <span className="hidden lg:inline text-[11px] font-mono text-emerald-300 whitespace-nowrap">
+                      +{bonusBiomass}/{SIM_CONFIG.gauntletMaxBonusBiomass} Bio
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center gap-1 p-0.5 rounded-lg bg-[#050d15] border border-slate-800">
+                  {(
+                    [
+                      { id: "GAUNTLET", label: "Gauntlet" },
+                      { id: "CHAOS_PIT", label: "Chaos Pit" },
+                      { id: "SANDBOX", label: "Sandbox" },
+                    ] as const
+                  ).map((item) => {
+                    const active = mode === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        onClick={() => onChangeMode(item.id)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          active
+                            ? "bg-slate-800 text-cyan-200"
+                            : "text-slate-400 hover:text-slate-100"
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -2461,7 +2498,11 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   <button
                     key={preset.label}
                     onClick={() => {
-                      const next = clonePresetForPlayer(preset.bp, biomassBudget);
+                      const next = clonePresetForPlayer(
+                        preset.bp,
+                        biomassBudget,
+                        multiplayerContext?.playerColor ?? "#22d3ee"
+                      );
                       onUpdateBlueprint(next);
                       setSelectedNodeId(next.organs[0]?.nodeId ?? null);
                     }}
@@ -2621,94 +2662,153 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
             </div>
           </div>
 
-          {/* Upcoming Rival Dossier */}
+          {/* Upcoming Rival Dossier (or Multiplayer Loadout Summary) */}
           <div className="flex-1 min-h-0 flex flex-col justify-between gap-3 overflow-y-auto">
-            <div className="rounded-xl bg-[#0a1826]/85 border border-slate-800 p-3 flex flex-col gap-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="text-[11px] font-mono text-slate-400">
-                  {mode === "GAUNTLET"
-                    ? `Round ${roundIndex + 1} Rival`
-                    : mode === "CHAOS_PIT"
-                    ? "Lead Rival (+2 FFA)"
-                    : "Sparring Rival"}
+            {multiplayerContext ? (
+              <div className="rounded-xl bg-[#0a1826]/85 border border-slate-800 p-3.5 flex flex-col gap-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-mono text-slate-400">
+                    Multiplayer Loadout
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-cyan-300">
+                    {physicsStats.biomassUsed}/{biomassBudget} Bio
+                  </span>
                 </div>
-                {mode !== "GAUNTLET" && (
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() =>
-                        onChangeOpponentIndex(
-                          (opponentIndex - 1 + BOT_ARCHETYPES.length) %
-                            BOT_ARCHETYPES.length
-                        )
-                      }
-                      aria-label="Previous Rival"
-                      className="w-6 h-6 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
-                    >
-                      <ChevronLeft className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() =>
-                        onChangeOpponentIndex(
-                          (opponentIndex + 1) % BOT_ARCHETYPES.length
-                        )
-                      }
-                      aria-label="Next Rival"
-                      className="w-6 h-6 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
-                    >
-                      <ChevronRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
-              </div>
 
-              <div className="flex items-center gap-3">
-                <canvas
-                  ref={rivalCanvasRef}
-                  className="w-[92px] h-[92px] rounded-lg bg-[#050d15] border border-slate-800 shrink-0"
-                />
-                <div className="min-w-0 flex-1">
-                  <div
-                    className="text-sm font-display font-bold truncate"
-                    style={{ color: activeRival.blueprint.color }}
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="mp-creature-name"
+                    className="text-[10px] font-mono text-slate-400"
                   >
-                    {activeRival.blueprint.name}
+                    Predator Name
+                  </label>
+                  <input
+                    id="mp-creature-name"
+                    type="text"
+                    maxLength={28}
+                    value={blueprint.name}
+                    onChange={(e) =>
+                      onUpdateBlueprint({ ...blueprint, name: e.target.value })
+                    }
+                    className="h-8 px-2.5 rounded-lg bg-[#050d15] border border-slate-700/80 focus:border-cyan-400 focus:outline-none text-xs text-slate-100"
+                  />
+                </div>
+
+                <div className="text-[11px] text-slate-300 flex flex-col gap-1.5 font-mono">
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Core Hull</span>
+                    <span className="text-cyan-200">{coreSpec.name}</span>
                   </div>
-                  <div className="text-[11px] font-medium text-slate-300">
-                    {activeRival.title}
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Mutations</span>
+                    <span className="text-violet-200">
+                      {(blueprint.mutations ?? []).length}/2
+                    </span>
                   </div>
-                  <p className="text-[11px] text-slate-400 mt-1 leading-snug">
-                    {activeRival.tagline}
-                  </p>
-                  <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-400">
-                    <span className="text-cyan-300/90">
-                      {CORE_BODY_PLANS[activeRival.blueprint.coreBodyPlan ?? "DRIFTER"].name}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span className="flex items-center gap-1">
-                      <Shield className="w-3 h-3 text-slate-500" />
-                      {activeRival.blueprint.organs.length}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {computeTotalBiomass(activeRival.blueprint.organs)} Bio
-                    </span>
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400 font-sans">Active Combos</span>
+                    <span className="text-amber-300">{activeSynergies.length}</span>
                   </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="rounded-xl bg-[#0a1826]/85 border border-slate-800 p-3 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[11px] font-mono text-slate-400">
+                    {mode === "GAUNTLET"
+                      ? `Round ${roundIndex + 1} Rival`
+                      : mode === "CHAOS_PIT"
+                      ? "Lead Rival (+2 FFA)"
+                      : "Sparring Rival"}
+                  </div>
+                  {mode !== "GAUNTLET" && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        onClick={() =>
+                          onChangeOpponentIndex(
+                            (opponentIndex - 1 + BOT_ARCHETYPES.length) %
+                              BOT_ARCHETYPES.length
+                          )
+                        }
+                        aria-label="Previous Rival"
+                        className="w-6 h-6 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() =>
+                          onChangeOpponentIndex(
+                            (opponentIndex + 1) % BOT_ARCHETYPES.length
+                          )
+                        }
+                        aria-label="Next Rival"
+                        className="w-6 h-6 rounded bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 flex items-center justify-center cursor-pointer"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <canvas
+                    ref={rivalCanvasRef}
+                    className="w-[92px] h-[92px] rounded-lg bg-[#050d15] border border-slate-800 shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className="text-sm font-display font-bold truncate"
+                      style={{ color: activeRival.blueprint.color }}
+                    >
+                      {activeRival.blueprint.name}
+                    </div>
+                    <div className="text-[11px] font-medium text-slate-300">
+                      {activeRival.title}
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-1 leading-snug">
+                      {activeRival.tagline}
+                    </p>
+                    <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-400">
+                      <span className="text-cyan-300/90">
+                        {CORE_BODY_PLANS[activeRival.blueprint.coreBodyPlan ?? "DRIFTER"].name}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="flex items-center gap-1">
+                        <Shield className="w-3 h-3 text-slate-500" />
+                        {activeRival.blueprint.organs.length}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {computeTotalBiomass(activeRival.blueprint.organs)} Bio
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Single Dominant Primary CTA */}
-            <button
-              onClick={onEnterArena}
-              className="w-full h-12 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.985] text-slate-950 font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(34,211,238,0.24)] transition-all cursor-pointer shrink-0"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              {mode === "GAUNTLET"
-                ? `Start Round ${roundIndex + 1} Hunt`
-                : mode === "CHAOS_PIT"
-                ? "Enter Chaos Pit"
-                : "Enter Arena"}
-            </button>
+            {multiplayerContext ? (
+              <button
+                onClick={multiplayerContext.onSaveToLobby}
+                className="w-full h-12 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.985] text-slate-950 font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(34,211,238,0.24)] transition-all cursor-pointer shrink-0"
+              >
+                <Check className="w-4 h-4" />
+                Save & Return to Lobby
+              </button>
+            ) : (
+              <button
+                onClick={onEnterArena}
+                className="w-full h-12 px-4 rounded-xl bg-cyan-400 hover:bg-cyan-300 active:scale-[0.985] text-slate-950 font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 shadow-[0_8px_24px_rgba(34,211,238,0.24)] transition-all cursor-pointer shrink-0"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                {mode === "GAUNTLET"
+                  ? `Start Round ${roundIndex + 1} Hunt`
+                  : mode === "CHAOS_PIT"
+                  ? "Enter Chaos Pit"
+                  : "Enter Arena"}
+              </button>
+            )}
           </div>
         </aside>
       </div>

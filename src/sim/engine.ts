@@ -57,6 +57,8 @@ import type {
 export interface CreatureSpawnSpec {
   blueprint: CreatureBlueprint;
   isPlayer: boolean;
+  isHuman?: boolean;
+  peerId?: string;
   x?: number;
   y?: number;
   angle?: number;
@@ -179,6 +181,8 @@ export class ArenaSimulation {
         id: this.nextEntityId++,
         blueprint: s.blueprint,
         isPlayer: s.isPlayer,
+        isHuman: s.isHuman ?? s.isPlayer,
+        peerId: s.peerId,
         x,
         y,
         angle,
@@ -1331,7 +1335,8 @@ export class ArenaSimulation {
           (creature.isClone ? this.computeCloneInput(creature) : EMPTY_INPUT);
         let autoAimAngle: number | undefined;
         const scheme = input.scheme ?? "MOUSE_AIM";
-        if (creature.isPlayer && scheme === "KEYBOARD") {
+        const isHumanControlled = creature.isHuman ?? creature.isPlayer;
+        if (isHumanControlled && scheme === "KEYBOARD") {
           let bestDist: number = SIM_CONFIG.directionalTargetAimMaxDist;
           let bestTarget: CreatureEntity | null = null;
           for (let c = 0; c < this.creatures.length; c++) {

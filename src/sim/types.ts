@@ -200,6 +200,8 @@ export interface CreatureEntity {
   turnTorqueMult: number;
   cruiseMult: number;
   isPlayer: boolean;
+  isHuman?: boolean;
+  peerId?: string;
   isClone: boolean;
   ownerCreatureId: number | null;
   cloneTicksRemaining: number;
