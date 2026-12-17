@@ -195,12 +195,11 @@ export class ArenaSimulation {
   }
 
   private spawnDefaultArenaToys(): void {
-    // 3 sparse static Abyssal Reef Rocks (high-mass solid cover, gentle bounce e = 0.7)
-    // Positioned cleanly off the 1v1 spawn line (-220,0) <-> (220,0) and center (0,0) Apex spot
+    // 3 tactical mid-water Abyssal Reef Rocks (solid cover that invites flanking & orbiting right away)
     const rockPositions: Array<[number, number, number]> = [
-      [0, -420, SIM_CONFIG.reefRockRadius],
-      [410, 340, SIM_CONFIG.reefRockRadius * 1.08],
-      [-410, 340, SIM_CONFIG.reefRockRadius * 0.94],
+      [-65, -175, SIM_CONFIG.reefRockRadius],
+      [185, 175, SIM_CONFIG.reefRockRadius * 1.12],
+      [-285, 220, SIM_CONFIG.reefRockRadius * 0.94],
     ];
     for (let i = 0; i < SIM_CONFIG.reefRockCount; i++) {
       const [rx, ry, rad] = rockPositions[i % rockPositions.length];
@@ -497,14 +496,17 @@ export class ArenaSimulation {
     recomputeMassProperties(target);
     recomputeCreatureSynergies(target);
 
+    const rootLabel = ORGAN_SPECS[rootOrgan.node.organId].shortLabel.toUpperCase();
     this.emitCue(
       "LIMB_SEVER",
       rootOrgan.worldX,
       rootOrgan.worldY,
-      1.15,
-      46,
+      1.25,
+      54,
       "#fb7185",
-      newlySevered.length > 1 ? `SEVERED x${newlySevered.length}!` : "SEVERED!"
+      newlySevered.length > 1
+        ? `${rootLabel} +${newlySevered.length - 1} SEVERED!`
+        : `${rootLabel} SEVERED!`
     );
 
     if (!this.testDriveMode) {
@@ -1023,11 +1025,15 @@ export class ArenaSimulation {
       if (s.pickupImmunityTicks > 0) s.pickupImmunityTicks--;
       if (s.ticksRemaining <= 0) continue;
 
+      if (s.pickupImmunityTicks > 0) {
+        remainingScrap.push(s);
+        continue;
+      }
+
       let eaten = false;
       for (let c = 0; c < this.creatures.length; c++) {
         const cr = this.creatures[c];
         if (!cr.alive || cr.isClone) continue;
-        if (s.pickupImmunityTicks > 0 && cr.id === s.sourceCreatureId) continue;
 
         const broad = cr.boundingRadius + s.radius + 6;
         if (Math.hypot(cr.x - s.x, cr.y - s.y) > broad) continue;

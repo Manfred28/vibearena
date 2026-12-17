@@ -182,72 +182,72 @@ export function createStarterBlueprint(
 export const PLAYER_STARTER_BLUEPRINT: CreatureBlueprint = createStarterBlueprint("DRIFTER");
 
 function buildScorpionWhipOrgans(): OrganNode[] {
-  // DART core: Leviathan Maw prow + Calcified Spine depth-3 scorpion whip + Reactive Bulwark + twin Jets
+  // True lean DART silhouette: sleek nose lance + depth-3 Spine->Spine->Spike scorpion whip + Pinball Jets
   const core: CoreBodyPlanId = "DART";
   const n1 = buildAttachedNode({
     nodeId: "n1",
     parent: "CORE",
-    organId: "GRINDER_MAW",
+    organId: "BONE_SPIKE",
     attachAngleRad: 0,
     coreBodyPlan: core,
   });
   const n2 = buildAttachedNode({
     nodeId: "n2",
-    parent: n1,
-    organId: "BONE_SPIKE",
-    attachAngleRad: 22 * DEG, // SERRATED_RIPPER with n1!
+    parent: "CORE",
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 86 * DEG, // Durable 95-HP Depth-1 whip base
     coreBodyPlan: core,
   });
   const n3 = buildAttachedNode({
     nodeId: "n3",
-    parent: "CORE",
-    organId: "CHITIN_PLATE",
-    attachAngleRad: -76 * DEG, // Large Depth-1 Bulwark flank
+    parent: n2,
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 76 * DEG, // Depth 2 long whip reach
     coreBodyPlan: core,
   });
   const n4 = buildAttachedNode({
     nodeId: "n4",
     parent: n3,
-    organId: "VOLATILE_BLISTER",
-    attachAngleRad: -102 * DEG, // REACTIVE_CARAPACE! (Depth 2 Medium)
+    organId: "BONE_SPIKE",
+    attachAngleRad: 62 * DEG, // Depth 3 high-velocity stinger tip!
     coreBodyPlan: core,
   });
   const n5 = buildAttachedNode({
     nodeId: "n5",
     parent: "CORE",
-    organId: "CALCIFIED_SPINE",
-    attachAngleRad: 92 * DEG, // Durable 95-HP Depth-1 whip base (1-hop Spine conduit!)
+    organId: "BUMPER_SAC",
+    attachAngleRad: -78 * DEG, // Port flank bumper for rebound jousts
     coreBodyPlan: core,
   });
   const n6 = buildAttachedNode({
     nodeId: "n6",
-    parent: n5,
-    organId: "BUMPER_SAC",
-    attachAngleRad: 82 * DEG, // Depth 2 Medium whip knuckle
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -136 * DEG, // Adjacent to n5 Bumper -> PINBALL_THRUSTER!
     coreBodyPlan: core,
   });
   const n7 = buildAttachedNode({
     nodeId: "n7",
-    parent: n6,
-    organId: "BONE_SPIKE",
-    attachAngleRad: 68 * DEG, // Depth 3 Small stinger tip!
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 144 * DEG,
     coreBodyPlan: core,
   });
   const n8 = buildAttachedNode({
     nodeId: "n8",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
-    attachAngleRad: 146 * DEG,
+    parent: n5,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: -102 * DEG,
     coreBodyPlan: core,
   });
   const n9 = buildAttachedNode({
     nodeId: "n9",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
-    attachAngleRad: -152 * DEG,
+    parent: n1,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -18 * DEG, // Twin sleek Dart nose fang
     coreBodyPlan: core,
   });
-  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 22 Biomass
+  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 17 Biomass, zero Large organs
 }
 
 function buildMantaJuggernautOrgans(): OrganNode[] {
@@ -799,78 +799,107 @@ export function computeBotInput(
     moveY = fdy / fd;
     boost = !immediateMineThreat && fd > 140 && (snapshot.tick + self.id * 11) % 65 < 6;
   } else {
+    const orbitSign = (self.id + Math.floor(snapshot.tick / 240)) % 2 === 0 ? 1 : -1;
+    const tangX = -dirToTargetY * orbitSign;
+    const tangY = dirToTargetX * orbitSign;
+    const cycleTick = (snapshot.tick + self.id * 37) % 115;
+
     switch (style) {
       case "SCORPION": {
-        moveX = dirToTargetX;
-        moveY = dirToTargetY;
-        // Rhythmic Hammerfight mouse-flick whipping to lash the depth-3 scorpion stinger into targets!
-        if (targetDist < 210) {
-          const flickPhase = Math.floor((snapshot.tick + self.id * 9) / 22) % 2 === 0 ? -1.45 : 0.75;
-          const whipAng = angleToTarget + flickPhase;
-          aimWorldX = self.x + Math.cos(whipAng) * 260;
-          aimWorldY = self.y + Math.sin(whipAng) * 260;
+        // Agile Dart Whip-Hunter: 1.3s fierce tail-whip pass, then 0.6s crisp peel-out flank!
+        const isWhipPass = cycleTick < 78;
+        if (isWhipPass) {
+          moveX = dirToTargetX * 0.9 + tangX * 0.35;
+          moveY = dirToTargetY * 0.9 + tangY * 0.35;
+          if (targetDist < 235) {
+            const flickPhase = Math.floor((snapshot.tick + self.id * 9) / 16) % 2 === 0 ? -1.55 : 0.85;
+            const whipAng = angleToTarget + flickPhase;
+            aimWorldX = self.x + Math.cos(whipAng) * 260;
+            aimWorldY = self.y + Math.sin(whipAng) * 260;
+          }
+          boost = !immediateMineThreat && targetDist < 300 && targetDist > 115;
+        } else {
+          const radial = targetDist < 190 ? -0.55 : targetDist > 270 ? 0.65 : 0.08;
+          moveX = dirToTargetX * radial + tangX * 0.9;
+          moveY = dirToTargetY * radial + tangY * 0.9;
+          boost = false;
         }
-        boost = !immediateMineThreat && targetDist < 260;
-        firePrimary = targetDist < 155;
+        firePrimary = targetDist < 145;
         break;
       }
       case "MANTA": {
-        moveX = dirToTargetX;
-        moveY = dirToTargetY;
-        boost =
-          !immediateMineThreat &&
-          Math.abs(angleDiff) < 0.85 &&
-          targetDist < 420;
+        // Leviathan Juggernaut: Telegraphed Bull-Charge (1.2s), then wide Bulwark-angled swing recovery (0.72s)
+        const isCharging = cycleTick < 72;
+        const peelDist = self.boundingRadius + target.boundingRadius + 95;
+        if (isCharging) {
+          moveX = dirToTargetX * 0.94 + tangX * 0.2;
+          moveY = dirToTargetY * 0.94 + tangY * 0.2;
+          boost =
+            !immediateMineThreat &&
+            Math.abs(angleDiff) < 0.75 &&
+            targetDist < 420 &&
+            targetDist > 120;
+        } else {
+          const radial = targetDist < peelDist ? -0.68 : targetDist > peelDist + 110 ? 0.6 : 0.06;
+          moveX = dirToTargetX * radial + tangX * 0.9;
+          moveY = dirToTargetY * radial + tangY * 0.9;
+          boost = false;
+        }
         firePrimary = targetDist < 155;
         break;
       }
       case "ANGLER": {
-        moveX = dirToTargetX;
-        moveY = dirToTargetY;
         if (isTetheredToTarget) {
-          // Reel prey straight into the Meat Hook Grinder Maw + Slingshot Bumper!
+          moveX = dirToTargetX * 0.92 + tangX * 0.22;
+          moveY = dirToTargetY * 0.92 + tangY * 0.22;
           boost = !immediateMineThreat && targetDist < 245;
           firePrimary = false;
         } else {
-          firePrimary = Math.abs(angleDiff) < 0.42 && targetDist < 480;
-          boost = !immediateMineThreat && targetDist < 230;
+          const radial = targetDist < 215 ? -0.55 : targetDist > 325 ? 0.75 : 0.08;
+          moveX = dirToTargetX * radial + tangX * 0.88;
+          moveY = dirToTargetY * radial + tangY * 0.88;
+          firePrimary = Math.abs(angleDiff) < 0.38 && targetDist < 480;
+          boost = !immediateMineThreat && targetDist < 155;
         }
         break;
       }
       case "SQUID": {
-        // Point rear Bomb Lobber tentacles toward enemy (aim away from target!) while kiting/orbiting
-        const orbitSign = self.id % 2 === 0 ? 1 : -1;
-        const tangX = -dirToTargetY * orbitSign;
-        const tangY = dirToTargetX * orbitSign;
         if (targetDist < 240) {
-          moveX = -dirToTargetX * 0.55 + tangX * 0.7;
-          moveY = -dirToTargetY * 0.55 + tangY * 0.7;
+          moveX = -dirToTargetX * 0.58 + tangX * 0.72;
+          moveY = -dirToTargetY * 0.58 + tangY * 0.72;
         } else if (targetDist > 420) {
-          moveX = dirToTargetX * 0.75 + tangX * 0.45;
-          moveY = dirToTargetY * 0.75 + tangY * 0.45;
+          moveX = dirToTargetX * 0.78 + tangX * 0.45;
+          moveY = dirToTargetY * 0.78 + tangY * 0.45;
         } else {
-          moveX = dirToTargetX * 0.2 + tangX * 0.85;
-          moveY = dirToTargetY * 0.2 + tangY * 0.85;
+          moveX = dirToTargetX * 0.22 + tangX * 0.85;
+          moveY = dirToTargetY * 0.22 + tangY * 0.85;
         }
-        // Aim nose opposite the target so rear Spitters line up cleanly!
         aimWorldX = self.x - dirToTargetX * 260;
         aimWorldY = self.y - dirToTargetY * 260;
         const rearAngleToTarget = wrapAngleRad(angleToTarget - (self.angle + Math.PI));
         firePrimary = Math.abs(rearAngleToTarget) < 0.72 && targetDist < 540;
-        boost = !immediateMineThreat && targetDist < 170;
+        boost = !immediateMineThreat && targetDist < 175;
         break;
       }
       case "TRAWLER": {
-        moveX = dirToTargetX;
-        moveY = dirToTargetY;
-        // Swing wide arms slightly on approach to sweep target with Blister/Bumper arms
-        if (targetDist < 175) {
-          const sweep = angleToTarget + Math.sin(snapshot.tick * 0.14) * 0.95;
-          aimWorldX = self.x + Math.cos(sweep) * 220;
-          aimWorldY = self.y + Math.sin(sweep) * 220;
+        const isDiving = cycleTick < 68;
+        const peelDist = self.boundingRadius + target.boundingRadius + 95;
+        if (isDiving) {
+          moveX = dirToTargetX * 0.9 + tangX * 0.28;
+          moveY = dirToTargetY * 0.9 + tangY * 0.28;
+          if (targetDist < 185) {
+            const sweep = angleToTarget + Math.sin(snapshot.tick * 0.14) * 0.95;
+            aimWorldX = self.x + Math.cos(sweep) * 220;
+            aimWorldY = self.y + Math.sin(sweep) * 220;
+          }
+          boost = !immediateMineThreat && targetDist < 210;
+        } else {
+          const radial = targetDist < peelDist ? -0.68 : targetDist > peelDist + 110 ? 0.6 : 0.06;
+          moveX = dirToTargetX * radial + tangX * 0.9;
+          moveY = dirToTargetY * radial + tangY * 0.9;
+          boost = false;
         }
-        boost = !immediateMineThreat && targetDist < 200;
-        firePrimary = targetDist < 165;
+        firePrimary = targetDist < 160;
         break;
       }
     }

@@ -946,8 +946,29 @@ export function stepPhysicsSubsteps(
     }
 
     for (let i = 0; i < edibleScrap.length; i++) {
+      const s = edibleScrap[i];
       if (arenaContainmentEnabled) {
-        applyScrapAbyssalCurrent(edibleScrap[i], currentStartRadius);
+        applyScrapAbyssalCurrent(s, currentStartRadius);
+      }
+      // Snappy pickup magnet once fling grace completes (pulls severed organ smoothly into swooping creature!)
+      if (s.pickupImmunityTicks === 0) {
+        let bestCr: CreatureEntity | null = null;
+        let bestDist = Infinity;
+        for (let c = 0; c < creatures.length; c++) {
+          const cr = creatures[c];
+          if (!cr.alive || cr.isClone) continue;
+          const d = Math.hypot(cr.x - s.x, cr.y - s.y);
+          const magnetRange = cr.boundingRadius + 78;
+          if (d < magnetRange && d < bestDist) {
+            bestDist = d;
+            bestCr = cr;
+          }
+        }
+        if (bestCr && bestDist > 1e-4) {
+          const pull = 1250 * (1 - bestDist / (bestCr.boundingRadius + 85));
+          s.forceX += ((bestCr.x - s.x) / bestDist) * pull;
+          s.forceY += ((bestCr.y - s.y) / bestDist) * pull;
+        }
       }
     }
 
