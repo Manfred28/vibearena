@@ -1115,8 +1115,11 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       );
 
       if (!forceFreeFire) {
-        organ.cooldownTicks = spec.cooldownTicks;
-        organ.maxCooldownTicks = spec.cooldownTicks;
+        const cd = hasBombLobber
+          ? Math.round(spec.cooldownTicks * SIM_CONFIG.synergyBombCooldownMult)
+          : spec.cooldownTicks;
+        organ.cooldownTicks = cd;
+        organ.maxCooldownTicks = cd;
         if (hasMutation(creature, "DOUBLE_TAP_REFLEX")) {
           ctx.scheduleDelayedFire(
             creature.id,

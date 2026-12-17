@@ -1470,8 +1470,91 @@ function checkInvariant17CoreBodyPlanAndBotParity(matchHealth: {
   };
 }
 
+function checkInvariant18BombLobberMeleeCounterplay(): InvariantResult {
+  const squid = BOT_ARCHETYPES[3].blueprint; // Rocket Squid (BOMB_LOBBER kiter)
+  const heavyMelee = BOT_ARCHETYPES[1].blueprint; // Manta Juggernaut (slow heavy melee)
+
+  // Purpose-built pure-melee pursuit counter: lightweight 3-Jet Dart + Current Rider (zero ranged/tether organs)
+  const core: CoreBodyPlanId = "DART";
+  const n1 = buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "CALCIFIED_SPINE", attachAngleRad: 0, coreBodyPlan: core });
+  const n2 = buildAttachedNode({ nodeId: "n2", parent: n1, organId: "BONE_SPIKE", attachAngleRad: 0, coreBodyPlan: core });
+  const n3 = buildAttachedNode({ nodeId: "n3", parent: "CORE", organId: "BONE_SPIKE", attachAngleRad: 55 * DEG, coreBodyPlan: core });
+  const n4 = buildAttachedNode({ nodeId: "n4", parent: "CORE", organId: "BONE_SPIKE", attachAngleRad: -55 * DEG, coreBodyPlan: core });
+  const n5 = buildAttachedNode({ nodeId: "n5", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: 120 * DEG, coreBodyPlan: core });
+  const n6 = buildAttachedNode({ nodeId: "n6", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: -120 * DEG, coreBodyPlan: core });
+  const n7 = buildAttachedNode({ nodeId: "n7", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: 180 * DEG, coreBodyPlan: core });
+  const meleeCounter: CreatureBlueprint = {
+    id: "test-melee-pursuer",
+    name: "Pursuit Dart",
+    color: "#22d3ee",
+    coreBodyPlan: core,
+    organs: [n1, n2, n3, n4, n5, n6, n7],
+    mutations: ["RIM_WALKER"],
+  };
+
+  let counterGeometryValid = true;
+  const mounted: typeof meleeCounter.organs = [];
+  for (const node of meleeCounter.organs) {
+    if (!validateOrganPlacement(mounted, node, SIM_CONFIG.sandboxBiomassCap, undefined, core).valid) {
+      counterGeometryValid = false;
+    }
+    mounted.push(node);
+  }
+
+  const seeds = [1000, 1017, 1034, 1051, 1068, 1085, 1102, 1119, 1136, 1153, 1170, 1187];
+  let counterWins = 0;
+  let counterKOs = 0;
+  let heavyWins = 0;
+  let anyNonFinite = false;
+  let anyOob = false;
+
+  for (const seed of seeds) {
+    const rCounter = runHeadlessDuel(meleeCounter, squid, seed, true, true);
+    if (rCounter.nonFinite) anyNonFinite = true;
+    if (rCounter.outOfBounds) anyOob = true;
+    const cCounter = rCounter.snapshot.creatures.find((c) => c.blueprintId === meleeCounter.id);
+    const cSquidA = rCounter.snapshot.creatures.find((c) => c.blueprintId === squid.id);
+    if (cCounter && cSquidA) {
+      if (cCounter.alive && !cSquidA.alive) {
+        counterWins++;
+        counterKOs++;
+      } else if (cCounter.alive && cSquidA.alive && cCounter.hp / cCounter.maxHp > cSquidA.hp / cSquidA.maxHp) {
+        counterWins++;
+      }
+    }
+
+    const rHeavy = runHeadlessDuel(heavyMelee, squid, seed, true, true);
+    if (rHeavy.nonFinite) anyNonFinite = true;
+    if (rHeavy.outOfBounds) anyOob = true;
+    const cHeavy = rHeavy.snapshot.creatures.find((c) => c.blueprintId === heavyMelee.id);
+    const cSquidB = rHeavy.snapshot.creatures.find((c) => c.blueprintId === squid.id);
+    if (cHeavy && cSquidB) {
+      if (cHeavy.alive && !cSquidB.alive) {
+        heavyWins++;
+      } else if (cHeavy.alive && cSquidB.alive && cHeavy.hp / cHeavy.maxHp > cSquidB.hp / cSquidB.maxHp) {
+        heavyWins++;
+      }
+    }
+  }
+
+  const counterBeatsKiter = counterWins > seeds.length / 2 && counterKOs >= 3;
+  const heavyStillDisadvantaged = heavyWins < seeds.length / 2;
+  const passed =
+    counterGeometryValid &&
+    counterBeatsKiter &&
+    heavyStillDisadvantaged &&
+    !anyNonFinite &&
+    !anyOob;
+
+  return {
+    name: "18. Bomb-Lobber Melee Counterplay & Matchup Asymmetry Proof",
+    passed,
+    detail: `pursuitCounter=${counterWins}/${seeds.length} (KOs=${counterKOs}, >50%), heavyMelee=${heavyWins}/${seeds.length} (<50%), geomValid=${counterGeometryValid}`,
+  };
+}
+
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (17 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (18 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -1489,12 +1572,13 @@ function main(): void {
   const r15 = checkInvariant15BloomScrapRegrowAndBotParity(r9Wrap);
   const r16 = checkInvariant16AnatomicalSizeDepthAndSpineConduit();
   const r17 = checkInvariant17CoreBodyPlanAndBotParity(r9Wrap);
+  const r18 = checkInvariant18BombLobberMeleeCounterplay();
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
-    passed: !r9Wrap.anyNonFinite && r1.passed && r3.passed && r8.passed && r11.passed && r12.passed,
+    passed: !r9Wrap.anyNonFinite && r1.passed && r3.passed && r8.passed && r11.passed && r12.passed && r18.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 17 unit proofs and 100 open-water matches"
+      ? "0 NaN/Infinity values across all 18 unit proofs and 100+ open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -1516,6 +1600,7 @@ function main(): void {
     r15,
     r16,
     r17,
+    r18,
   ];
 
   let allPassed = true;
@@ -1528,7 +1613,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 17 PHYSICS, SEVERING, WHIP, CORE-PLAN & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 18 PHYSICS, SEVERING, WHIP, CORE-PLAN, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

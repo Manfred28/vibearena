@@ -291,10 +291,11 @@ export const SIM_CONFIG = {
   botRockAvoidRadius: 118,
 
   // Synergy tuning constants
-  synergyBombExplosionRadius: 135,
-  synergyBombExplosionImpulse: 5600,
-  synergyBombExplosionDamage: 18,
-  synergyBombRecoilMult: 1.4,
+  synergyBombExplosionRadius: 125,
+  synergyBombExplosionImpulse: 4200,
+  synergyBombExplosionDamage: 16,
+  synergyBombRecoilMult: 1.22,
+  synergyBombCooldownMult: 1.25,
   synergySuperheatedSpeedThreshold: 310,
   synergySuperheatedKnockbackMult: 1.55,
   synergySuperheatedBonusDamage: 9,
@@ -559,9 +560,9 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "VOLATILE_BLISTER",
     organB: "RECOIL_SPITTER",
     color: "#f97316",
-    shortRule: "Explosive AoE globs + 1.4x recoil",
+    shortRule: "Explosive AoE globs + 1.22x recoil (1.25x CD)",
     description:
-      "Linked Blister infuses Recoil Spitter shots into glowing explosive bombs that detonate on hit or expiry for AoE knockback and 1.4x self-recoil.",
+      "Linked Blister infuses Recoil Spitter shots into glowing explosive bombs that detonate on hit or expiry for AoE knockback and 1.22x self-recoil (+25% cooldown).",
   },
   SUPERHEATED_LANCE: {
     id: "SUPERHEATED_LANCE",
