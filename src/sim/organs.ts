@@ -892,6 +892,16 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         event.worldY
       );
 
+      // Post-clash joust rebound: bounce attacker cleanly back so fighters separate into fresh approaches
+      const selfRebound = bonusKb * 0.38;
+      applyImpulseAtWorldPoint(
+        self,
+        -outNx * selfRebound,
+        -outNy * selfRebound,
+        self.x,
+        self.y
+      );
+
       if (hasRipper && event.closingSpeed > 120) {
         const tangX = -outNy;
         const tangY = outNx;
@@ -1174,25 +1184,30 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         );
       }
 
-      const snare = spec.grinderSnareImpulse ?? 1650;
+      const snare = spec.grinderSnareImpulse ?? 920;
       const relVx = other.vx - self.vx;
       const relVy = other.vy - self.vy;
       const relSpeed = Math.hypot(relVx, relVy);
-      const dampX = relSpeed > 1e-4 ? -(relVx / relSpeed) * snare * 0.55 : 0;
-      const dampY = relSpeed > 1e-4 ? -(relVy / relSpeed) * snare * 0.55 : 0;
+      const dampX = relSpeed > 1e-4 ? -(relVx / relSpeed) * snare * 0.35 : 0;
+      const dampY = relSpeed > 1e-4 ? -(relVy / relSpeed) * snare * 0.35 : 0;
+      // When not Meat-Hook tethered, impart a violent sideways tear + mild rebound instead of endless suction
+      const tearPull = isMeatHookActive ? -0.55 : 0.25;
+      const tangSign = (self.id + other.id) % 2 === 0 ? 1 : -1;
+      const tangX = -outNy * tangSign;
+      const tangY = outNx * tangSign;
 
       applyImpulseAtWorldPoint(
         other,
-        -outNx * snare * 0.45 + dampX,
-        -outNy * snare * 0.45 + dampY,
+        outNx * snare * tearPull + tangX * snare * 0.55 + dampX,
+        outNy * snare * tearPull + tangY * snare * 0.55 + dampY,
         event.worldX,
         event.worldY
       );
 
-      const gCd = spec.grinderTickCooldown ?? 7;
+      const gCd = spec.grinderTickCooldown ?? 11;
       selfOrgan.cooldownTicks = gCd;
       selfOrgan.maxCooldownTicks = gCd;
-      selfOrgan.flashTicks = 7;
+      selfOrgan.flashTicks = 8;
       ctx.emitCue("GRINDER_SHRED", event.worldX, event.worldY, 0.85, 22, spec.accentColor);
     },
   },

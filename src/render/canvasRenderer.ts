@@ -575,62 +575,124 @@ function drawEdibleScrap(
   for (let i = 0; i < scraps.length; i++) {
     const s = scraps[i];
     const fade = Math.min(1, s.ticksRemaining / 90);
-    const pulse = 1 + Math.sin(timeSec * 7.5 + s.id) * 0.1;
+    const pulse = 1 + Math.sin(timeSec * 8 + s.id) * 0.12;
+    const readyToGrab = s.pickupImmunityTicks === 0;
 
     ctx.save();
     ctx.globalAlpha = fade;
     ctx.translate(s.x, s.y);
 
-    // Soft emerald edible halo
-    const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, s.radius * 2.2 * pulse);
-    glow.addColorStop(0, "rgba(52, 211, 153, 0.48)");
-    glow.addColorStop(0.6, "rgba(16, 185, 129, 0.14)");
+    // Bright emerald edible pickup halo
+    const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, s.radius * 2.5 * pulse);
+    glow.addColorStop(0, readyToGrab ? "rgba(52, 211, 153, 0.58)" : "rgba(251, 113, 133, 0.45)");
+    glow.addColorStop(0.6, "rgba(16, 185, 129, 0.18)");
     glow.addColorStop(1, "rgba(52, 211, 153, 0)");
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(0, 0, s.radius * 2.2 * pulse, 0, Math.PI * 2);
+    ctx.arc(0, 0, s.radius * 2.5 * pulse, 0, Math.PI * 2);
     ctx.fill();
 
+    // Unmistakable rotating pickup ring once fling grace finishes
+    if (readyToGrab) {
+      ctx.save();
+      ctx.rotate(timeSec * 2.1 + s.id);
+      ctx.strokeStyle = "rgba(110, 231, 183, 0.85)";
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([6, 5]);
+      ctx.beginPath();
+      ctx.arc(0, 0, s.radius * 1.42 * pulse, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    ctx.save();
     ctx.rotate(s.angle);
 
     // Trailing severed tissue wisps
-    ctx.strokeStyle = hexToRgba(s.color, 0.55);
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = hexToRgba(s.color, 0.65);
+    ctx.lineWidth = 1.6;
     ctx.lineCap = "round";
-    for (const wy of [-3, 3]) {
+    for (const wy of [-4, 4]) {
       ctx.beginPath();
       ctx.moveTo(-s.radius * 0.65, wy);
       ctx.quadraticCurveTo(
-        -s.radius * 1.15,
-        wy + Math.sin(timeSec * 10 + s.id + wy) * 3,
-        -s.radius * 1.5,
+        -s.radius * 1.2,
+        wy + Math.sin(timeSec * 10 + s.id + wy) * 3.5,
+        -s.radius * 1.6,
         wy * 0.7
       );
       ctx.stroke();
     }
 
-    // Organic translucent bio-chunk with specular sheen
-    const chunkGrad = ctx.createRadialGradient(-2, -2, 1, 0, 0, s.radius * 1.05);
-    chunkGrad.addColorStop(0, "#ecfdf5");
-    chunkGrad.addColorStop(0.45, s.color);
-    chunkGrad.addColorStop(1, "#064e3b");
-    ctx.fillStyle = chunkGrad;
-    ctx.strokeStyle = "#a7f3d0";
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(s.radius * 0.96, 0);
-    ctx.quadraticCurveTo(s.radius * 0.58, -s.radius * 0.85, -s.radius * 0.1, -s.radius * 0.74);
-    ctx.quadraticCurveTo(-s.radius * 0.9, -s.radius * 0.5, -s.radius * 0.72, s.radius * 0.45);
-    ctx.quadraticCurveTo(-s.radius * 0.15, s.radius * 0.88, s.radius * 0.55, s.radius * 0.62);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    // Recognizable severed-organ silhouette inside the glowing pickup ring
+    ctx.fillStyle = s.color;
+    ctx.strokeStyle = "#ecfdf5";
+    ctx.lineWidth = 1.6;
+    const sr = s.radius;
+    switch (s.organId) {
+      case "BONE_SPIKE":
+        ctx.beginPath();
+        ctx.moveTo(sr * 1.15, 0);
+        ctx.lineTo(-sr * 0.75, -sr * 0.58);
+        ctx.lineTo(-sr * 0.45, 0);
+        ctx.lineTo(-sr * 0.75, sr * 0.58);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        break;
+      case "CHITIN_PLATE":
+        ctx.beginPath();
+        ctx.arc(0, 0, sr * 0.92, -Math.PI * 0.48, Math.PI * 0.48);
+        ctx.lineTo(-sr * 0.25, sr * 0.45);
+        ctx.lineTo(-sr * 0.25, -sr * 0.45);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        break;
+      case "GRINDER_MAW":
+        ctx.beginPath();
+        ctx.moveTo(sr * 0.95, -sr * 0.55);
+        ctx.lineTo(sr * 0.2, 0);
+        ctx.lineTo(sr * 0.95, sr * 0.55);
+        ctx.lineTo(-sr * 0.65, sr * 0.65);
+        ctx.lineTo(-sr * 0.65, -sr * 0.65);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        break;
+      case "CALCIFIED_SPINE":
+        ctx.beginPath();
+        ctx.roundRect(-sr * 0.8, -sr * 0.36, sr * 1.6, sr * 0.72, 4);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      default: {
+        const chunkGrad = ctx.createRadialGradient(-2, -2, 1, 0, 0, sr * 1.05);
+        chunkGrad.addColorStop(0, "#ecfdf5");
+        chunkGrad.addColorStop(0.5, s.color);
+        chunkGrad.addColorStop(1, "#064e3b");
+        ctx.fillStyle = chunkGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, sr * 0.78, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        break;
+      }
+    }
+    ctx.restore();
 
-    // Inner bright bio-nucleus glint
-    ctx.fillStyle = "#ecfdf5";
-    ctx.beginPath();
-    ctx.arc(s.radius * 0.15, -s.radius * 0.15, s.radius * 0.24, 0, Math.PI * 2);
-    ctx.fill();
+    // Crisp unrotated organ pickup tag so severed limbs are immediately processable!
+    if (readyToGrab) {
+      const label = ORGAN_SPECS[s.organId]?.shortLabel?.toUpperCase() ?? "LIMB";
+      ctx.font = '800 9.5px "Outfit", system-ui, sans-serif';
+      ctx.textAlign = "center";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "rgba(4, 10, 16, 0.88)";
+      ctx.strokeText(`+ ${label}`, 0, s.radius * 1.95 + 7);
+      ctx.fillStyle = "#a7f3d0";
+      ctx.fillText(`+ ${label}`, 0, s.radius * 1.95 + 7);
+    }
 
     ctx.restore();
   }
@@ -1833,16 +1895,16 @@ function drawMountedOrgan(
       const chomp =
         Math.abs(Math.sin(timeSec * (isFlashing ? 34 : 13) + index)) * 0.34;
 
-      // Muscular crimson jaw housing
-      const jawGrad = ctx.createRadialGradient(-4, -3, 2, -2, 0, r * 0.85);
+      // Muscular crimson jaw housing (full LARGE 22px footprint)
+      const jawGrad = ctx.createRadialGradient(-4, -3, 2, -2, 0, r * 1.02);
       jawGrad.addColorStop(0, "#be123c");
       jawGrad.addColorStop(0.6, "#881337");
       jawGrad.addColorStop(1, "#4c0519");
       ctx.fillStyle = jawGrad;
       ctx.strokeStyle = "#fb7185";
-      ctx.lineWidth = 2.1;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.arc(-2, 0, r * 0.78, 0, Math.PI * 2);
+      ctx.arc(-2, 0, r * 0.96, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
 
@@ -1945,19 +2007,19 @@ function drawMountedOrgan(
       }
       ctx.fillStyle = plateGrad;
       ctx.strokeStyle = isFlashing ? "#ffffff" : "#cbd5e1";
-      ctx.lineWidth = 2.5;
+      ctx.lineWidth = 2.8;
       ctx.beginPath();
-      ctx.arc(-10, 0, r + 11.5, -0.85, 0.85);
-      ctx.arc(-13, 0, r + 0.5, 0.76, -0.76, true);
+      ctx.arc(-11, 0, r + 13, -1.0, 1.0);
+      ctx.arc(-15, 0, r - 5, 0.88, -0.88, true);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
 
       // Layered armor bevel ridge + subtle iridescent sheen
-      ctx.strokeStyle = `rgba(226, 232, 240, ${(0.55 + sheen).toFixed(2)})`;
-      ctx.lineWidth = 1.7;
+      ctx.strokeStyle = `rgba(226, 232, 240, ${(0.6 + sheen).toFixed(2)})`;
+      ctx.lineWidth = 2.0;
       ctx.beginPath();
-      ctx.arc(-10, 0, r + 6.5, -0.62, 0.62);
+      ctx.arc(-11, 0, r + 5.5, -0.76, 0.76);
       ctx.stroke();
 
       // Structural armor seam ribs & mineral studs

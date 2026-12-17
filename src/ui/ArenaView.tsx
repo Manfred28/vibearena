@@ -66,6 +66,13 @@ interface HudState {
   playerAlive: boolean;
   playerIntactLimbs: number;
   playerTotalLimbs: number;
+  playerOrgans: Array<{
+    nodeId: string;
+    label: string;
+    color: string;
+    severed: boolean;
+    damaged: boolean;
+  }>;
   playerSuperchargeSec: number;
   playerApexSurgeSec: number;
   playerSpeed: number;
@@ -144,6 +151,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       playerAlive: true,
       playerIntactLimbs: playerBlueprint.organs.length,
       playerTotalLimbs: playerBlueprint.organs.length,
+      playerOrgans: playerBlueprint.organs.map((o) => ({
+        nodeId: o.nodeId,
+        label: ORGAN_SPECS[o.organId].shortLabel,
+        color: ORGAN_SPECS[o.organId].accentColor,
+        severed: false,
+        damaged: false,
+      })),
       playerSuperchargeSec: 0,
       playerApexSurgeSec: 0,
       playerSpeed: 0,
@@ -256,6 +270,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         playerAlive: player?.alive ?? false,
         playerIntactLimbs: playerIntact,
         playerTotalLimbs: player?.organs.length ?? 0,
+        playerOrgans: (player?.organs ?? []).map((o) => ({
+          nodeId: o.node.nodeId,
+          label: ORGAN_SPECS[o.node.organId].shortLabel,
+          color: ORGAN_SPECS[o.node.organId].accentColor,
+          severed: o.severed,
+          damaged: !o.severed && o.maxHp > 0 && o.hp / o.maxHp < SIM_CONFIG.limbDamagedVisualThreshold,
+        })),
         playerSuperchargeSec: player ? player.superchargeTicks / SIM_CONFIG.tickRate : 0,
         playerApexSurgeSec: player ? player.apexSurgeTicks / SIM_CONFIG.tickRate : 0,
         playerSpeed: player ? Math.hypot(player.vx, player.vy) : 0,
@@ -549,6 +570,24 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               KB {playerKbRisk.toFixed(1)}x
             </span>
           </div>
+          {hud.playerOrgans.length > 0 && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {hud.playerOrgans.map((org) => (
+                <span
+                  key={org.nodeId}
+                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono leading-none border ${
+                    org.severed
+                      ? "bg-rose-950/50 border-rose-500/40 text-rose-400/75 line-through"
+                      : org.damaged
+                      ? "bg-amber-950/60 border-amber-400/70 text-amber-200 animate-pulse"
+                      : "bg-slate-900/80 border-slate-700/70 text-slate-300"
+                  }`}
+                >
+                  {org.label}
+                </span>
+              ))}
+            </div>
+          )}
           {(hud.playerApexSurgeSec > 0 || hud.playerSuperchargeSec > 0) && (
             <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-semibold">
               {hud.playerApexSurgeSec > 0 && (

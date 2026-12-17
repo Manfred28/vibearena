@@ -95,11 +95,11 @@ export const CORE_BODY_PLANS: Record<CoreBodyPlanId, CoreBodyPlanSpec> = {
     id: "DART",
     name: "Dart",
     tagline: "Razor-fast whip hunter with high turn agility and lean core.",
-    radius: 23,
+    radius: 22,
     mass: 7,
-    maxHp: 210,
-    turnTorqueMult: 1.35,
-    cruiseMult: 1.15,
+    maxHp: 215,
+    turnTorqueMult: 1.42,
+    cruiseMult: 1.24,
     startBiomass: 12,
     accentColor: "#38bdf8",
   },
@@ -119,11 +119,11 @@ export const CORE_BODY_PLANS: Record<CoreBodyPlanId, CoreBodyPlanSpec> = {
     id: "LEVIATHAN",
     name: "Leviathan",
     tagline: "Colossal armored dreadnought with high HP and starting Biomass.",
-    radius: 39,
-    mass: 18,
-    maxHp: 340,
-    turnTorqueMult: 0.72,
-    cruiseMult: 0.88,
+    radius: 42,
+    mass: 19,
+    maxHp: 350,
+    turnTorqueMult: 0.68,
+    cruiseMult: 0.78,
     startBiomass: 17,
     accentColor: "#f59e0b",
   },
@@ -154,7 +154,7 @@ export const SIM_CONFIG = {
   dt: 1 / 60,
   substeps: 4,
   subDt: 1 / 240,
-  contactIterations: 2,
+  contactIterations: 3,
 
   // Freeform Branching Anatomy & Biomass Budget
   maxBranchDepth: 3,
@@ -172,7 +172,7 @@ export const SIM_CONFIG = {
   // Body & Kinetic Drag Physics (DRIFTER default baseline)
   coreRadius: 30,
   coreMass: 11,
-  coreRestitution: 0.55,
+  coreRestitution: 0.78,           // Crisp rebound on hull clash so fights joust instead of gluing
   coreMaxHp: 260,
   linearDampingRate: 0.85,
   angularDampingRate: 1.25,
@@ -182,14 +182,14 @@ export const SIM_CONFIG = {
   // Breakable Limbs, Cascade Severing & Edible Scrap
   limbDamageShare: 0.75,           // 75% of organ hit damage goes to limb HP
   limbCoreBleedShare: 0.25,        // 25% bleeds to creature core HP
-  limbSeverCoreShock: 10,          // Structural shock to core when a limb breaks off
+  limbSeverCoreShock: 14,          // Structural shock to core when a limb breaks off
   limbRegrowHpFraction: 0.7,       // Regrown limb returns at 70% max limb HP
   limbDamagedVisualThreshold: 0.45,// Below 45% HP renders fractures & flicker
-  scrapRadius: 12,
-  scrapHealAmount: 18,
-  scrapLifetimeTicks: 22 * 60,     // 22s drift lifetime
-  scrapOwnerImmunityTicks: 42,     // ~0.7s before severed owner can re-consume own scrap
-  scrapPopSpeed: 105,              // Gentle outward drift velocity on sever
+  scrapRadius: 16,                 // Larger unmistakable floating severed-organ pickup
+  scrapHealAmount: 16,
+  scrapLifetimeTicks: 24 * 60,     // 24s drift lifetime
+  scrapOwnerImmunityTicks: 48,     // 0.8s universal fling grace so severed organs escape melee before pickup
+  scrapPopSpeed: 265,              // Strong outward fling into open water so pickups are a visible race
 
   // Smash-style Low-HP Knockback Scaling: 1 + (1 - hp/maxHp) * 1.35
   lowHpKnockbackScale: 1.35,
@@ -200,8 +200,8 @@ export const SIM_CONFIG = {
   aoeBlastDampenFactor: 0.35,
 
   // Positional slop correction (Baumgarte-style)
-  positionSlop: 0.25,
-  positionCorrectionPercent: 0.68,
+  positionSlop: 0.2,
+  positionCorrectionPercent: 0.82,
   contactVelocityThreshold: 5,
 
   // Tether safety bounds
@@ -263,7 +263,7 @@ export const SIM_CONFIG = {
   bloomSuperchargeTicks: 5 * 60,   // 5s Supercharge
   bloomSuperchargeThrustMult: 1.3,
   bloomSuperchargeCdMult: 1.3,
-  apexBloomSpawnTick: 40 * 60,     // Golden Apex Bloom at 40s at (0,0)
+  apexBloomSpawnTick: 30 * 60,     // Golden Apex Bloom at 30s at (0,0) for decisive climax
   apexBloomRadius: 34,
   apexBloomHealAmount: 60,
   apexSurgeTicks: 10 * 60,         // 10s Apex Surge
@@ -281,8 +281,8 @@ export const SIM_CONFIG = {
   spikeContactCooldownTicks: 10,
 
   // Spawn geometry
-  duelSpawnDistance: 220,          // 440px apart near center for instant engagement
-  ffaSpawnDistance: 320,
+  duelSpawnDistance: 275,          // 550px apart so mid-water Reef Rocks & flanking approaches matter immediately
+  ffaSpawnDistance: 350,
   testDriveArenaRadius: 290,
   testDriveWallRestitution: 0.72,
 
@@ -399,9 +399,9 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     radius: 11,
     restitution: 0.6,
     cooldownTicks: 9,
-    limbDamageBonusMult: 1.35,
-    spikeBaseDamage: 10.5,
-    spikeSpeedScale: 0.088,
+    limbDamageBonusMult: 1.4,
+    spikeBaseDamage: 8.2,
+    spikeSpeedScale: 0.16,
     spikeBonusKnockback: 3400,
   },
   VOLATILE_BLISTER: {
@@ -444,10 +444,10 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     mass: 2.8,
     radius: 13.5,
     restitution: 0.5,
-    cooldownTicks: 44,
+    cooldownTicks: 46,
     spitterGlobSpeed: 680,
     spitterGlobRadius: 9.5,
-    spitterGlobDamage: 14,
+    spitterGlobDamage: 12.5,
     spitterGlobKnockback: 3400,
     spitterGlobTicks: 72,
     spitterRecoilImpulse: 4600,
@@ -511,7 +511,7 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     biomassCost: 4,
     limbMaxHp: 135,
     mass: 8.5,
-    radius: 20,
+    radius: 24,
     restitution: 0.25,
     cooldownTicks: 0,
     chitinDamageReduction: 0.75,
@@ -528,15 +528,15 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
       "Colossal Depth-1 mandible cluster that chews through enemy limbs for 1.35x Organ HP damage while applying gripping snare impulses.",
     accentColor: "#fb7185",
     biomassCost: 4,
-    limbMaxHp: 95,
-    mass: 6.2,
-    radius: 19,
+    limbMaxHp: 105,
+    mass: 6.4,
+    radius: 22,
     restitution: 0.3,
-    cooldownTicks: 7,
-    limbDamageBonusMult: 1.35,
-    grinderDamagePerHit: 7.4,
-    grinderSnareImpulse: 1650,
-    grinderTickCooldown: 7,
+    cooldownTicks: 11,
+    limbDamageBonusMult: 1.4,
+    grinderDamagePerHit: 11.8,
+    grinderSnareImpulse: 920,
+    grinderTickCooldown: 11,
   },
 };
 
