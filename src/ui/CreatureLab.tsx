@@ -42,7 +42,8 @@ import {
   screenToWorld,
 } from "../render/canvasRenderer.ts";
 import { ParticlePool } from "../render/particles.ts";
-import { BOT_ARCHETYPES, PLAYER_STARTER_BLUEPRINT } from "../sim/botAI.ts";
+import { BOT_ARCHETYPES } from "../sim/botAI.ts";
+import { LAB_PRESETS } from "../sim/labPresets.ts";
 import { ArenaSimulation, EMPTY_INPUT } from "../sim/engine.ts";
 import {
   buildAttachedNode,
@@ -165,97 +166,6 @@ function buildTestDummyBlueprint(): CreatureBlueprint {
 }
 
 const TEST_DUMMY_BLUEPRINT: CreatureBlueprint = buildTestDummyBlueprint();
-
-function buildLabPresets(): Array<{ label: string; bp: CreatureBlueprint }> {
-  const whip = BOT_ARCHETYPES[0].blueprint;
-  const squid = BOT_ARCHETYPES[3].blueprint;
-  const manta = BOT_ARCHETYPES[1].blueprint;
-
-  const beyOrgans: OrganNode[] = [
-    buildAttachedNode({
-      nodeId: "n1",
-      parent: "CORE",
-      organId: "JET_FLAGELLA",
-      attachAngleRad: 0,
-      mountAngleRad: 90 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n2",
-      parent: "CORE",
-      organId: "JET_FLAGELLA",
-      attachAngleRad: 120 * DEG,
-      mountAngleRad: 210 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n3",
-      parent: "CORE",
-      organId: "JET_FLAGELLA",
-      attachAngleRad: -120 * DEG,
-      mountAngleRad: -30 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n4",
-      parent: "CORE",
-      organId: "BONE_SPIKE",
-      attachAngleRad: 60 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n5",
-      parent: "CORE",
-      organId: "BONE_SPIKE",
-      attachAngleRad: 180 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n6",
-      parent: "CORE",
-      organId: "BONE_SPIKE",
-      attachAngleRad: -60 * DEG,
-    }),
-  ];
-
-  return [
-    { label: "Hunter", bp: PLAYER_STARTER_BLUEPRINT },
-    {
-      label: "Scorpion Whip",
-      bp: {
-        ...whip,
-        id: "player-whip",
-        name: "Scorpion Hunter",
-        color: "#22d3ee",
-      },
-    },
-    {
-      label: "Spin Blade",
-      bp: {
-        id: "player-spin",
-        name: "Abyssal Cyclone",
-        color: "#22d3ee",
-        organs: beyOrgans,
-        mutations: [],
-      },
-    },
-    {
-      label: "Manta Ram",
-      bp: {
-        ...manta,
-        id: "player-manta",
-        name: "Manta Hunter",
-        color: "#22d3ee",
-      },
-    },
-    {
-      label: "Rocket Squid",
-      bp: {
-        ...squid,
-        id: "player-squid",
-        name: "Rocket Hunter",
-        color: "#22d3ee",
-      },
-    },
-  ];
-}
-
-const LAB_PRESETS = buildLabPresets();
 
 function clonePresetForPlayer(
   bp: CreatureBlueprint,
@@ -2490,13 +2400,14 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
 
             {/* Quick Sandbox Presets (Compact bottom-left strip above inspector) */}
             {mode !== "GAUNTLET" && (
-              <div className="absolute bottom-[74px] left-4 flex items-center gap-1 bg-[#07121c]/88 border border-slate-800/90 rounded-lg p-1">
+              <div className="absolute bottom-[74px] left-4 right-4 max-w-[calc(100%-2rem)] flex flex-wrap items-center gap-1 bg-[#07121c]/88 border border-slate-800/90 rounded-lg p-1">
                 <span className="text-[10px] text-slate-500 px-1.5 font-medium">
                   Presets
                 </span>
                 {LAB_PRESETS.map((preset) => (
                   <button
                     key={preset.label}
+                    title={preset.description}
                     onClick={() => {
                       const next = clonePresetForPlayer(
                         preset.bp,
