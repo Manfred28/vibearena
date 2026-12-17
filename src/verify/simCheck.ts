@@ -1,6 +1,7 @@
 import { CORE_BODY_PLANS, SIM_CONFIG } from "../config.ts";
 import { BOT_ARCHETYPES, computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation, EMPTY_INPUT } from "../sim/engine.ts";
+import { LAB_PRESETS } from "../sim/labPresets.ts";
 import { buildAttachedNode, validateOrganPlacement } from "../sim/organs.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type { ControlInput, CoreBodyPlanId, CreatureBlueprint, SimSnapshot } from "../sim/types.ts";
@@ -1426,6 +1427,20 @@ function checkInvariant17CoreBodyPlanAndBotParity(matchHealth: {
       if (!check.valid) {
         allOrgansValid = false;
         invalidReasons.push(`${bp.id}/${node.nodeId}:${check.reason}`);
+      }
+      mounted.push(node);
+    }
+  }
+
+  for (const preset of LAB_PRESETS) {
+    const bp = preset.bp;
+    const plan = bp.coreBodyPlan ?? "DRIFTER";
+    const mounted: typeof bp.organs = [];
+    for (const node of bp.organs) {
+      const check = validateOrganPlacement(mounted, node, SIM_CONFIG.sandboxBiomassCap, undefined, plan);
+      if (!check.valid) {
+        allOrgansValid = false;
+        invalidReasons.push(`preset:${preset.label}/${node.nodeId}:${check.reason}`);
       }
       mounted.push(node);
     }
