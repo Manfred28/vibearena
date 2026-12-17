@@ -1786,13 +1786,15 @@ export class ArenaSimulation {
           const dirX = p.vx / pSpeed;
           const dirY = p.vy / pSpeed;
 
-          this.applyScaledKnockback(
-            target,
-            dirX * p.knockback,
-            dirY * p.knockback,
-            p.x,
-            p.y
-          );
+          if (p.kind !== "BOMB_GLOB") {
+            this.applyScaledKnockback(
+              target,
+              dirX * p.knockback,
+              dirY * p.knockback,
+              p.x,
+              p.y
+            );
+          }
           const projSourceOrgan: OrganId =
             p.kind === "HARPOON" ? "HARPOON_TENDRIL" : "RECOIL_SPITTER";
           this.applyDamage(
