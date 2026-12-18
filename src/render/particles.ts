@@ -245,6 +245,24 @@ export class ParticlePool {
         });
       }
 
+      // Soft Hydro-Disrupt ambient electric static sparks
+      if (c.hydroDisruptTicks > 0 && snapshot.tick % 4 === 0) {
+        const ang = this.rand() * Math.PI * 2;
+        const r = c.coreRadius * (0.75 + this.rand() * 0.65);
+        this.spawn({
+          kind: "SPARK",
+          x: c.x + Math.cos(ang) * r,
+          y: c.y + Math.sin(ang) * r,
+          vx: (this.rand() - 0.5) * 110,
+          vy: (this.rand() - 0.5) * 110,
+          radius: 2.2,
+          maxLife: 0.2,
+          color: this.rand() > 0.4 ? "#818cf8" : "#e0e7ff",
+          alpha: 0.9,
+          drag: 0.86,
+        });
+      }
+
       for (let o = 0; o < c.organs.length; o++) {
         const org = c.organs[o];
         if (org.severed || org.disabledTicks > 0) continue;
@@ -397,6 +415,9 @@ export class ParticlePool {
         cue.label.includes("APEX") ||
         cue.label.includes("SEVERED") ||
         cue.label.includes("WHIP") ||
+        cue.label.includes("PENDULUM") ||
+        cue.label.includes("DEPTH") ||
+        cue.label.includes("FARADAY") ||
         cue.label.includes("CHAIN");
       this.spawnCallout(
         cue.x,
@@ -1132,6 +1153,163 @@ export class ParticlePool {
             color: i % 3 === 0 ? "#ffffff" : cue.color ?? "#22d3ee",
             alpha: 0.95,
             drag: 0.92,
+          });
+        }
+        break;
+      }
+      case "SHELL_DEFLECT": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 8,
+          maxRadius: 40,
+          maxLife: 0.24,
+          color: "#fbbf24",
+          alpha: 0.9,
+          drag: 1,
+          lineWidth: 3.6,
+        });
+        this.spawn({
+          kind: "GLINT",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 15,
+          maxRadius: 20,
+          maxLife: 0.2,
+          color: "#fef3c7",
+          alpha: 0.96,
+          drag: 1,
+          lineWidth: 2.2,
+        });
+        for (let i = 0; i < 12; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 130 + this.rand() * 210;
+          this.spawn({
+            kind: "SPARK",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.2,
+            maxLife: 0.24 + this.rand() * 0.12,
+            color: i % 2 === 0 ? "#fde68a" : "#fbbf24",
+            alpha: 0.95,
+            drag: 0.86,
+          });
+        }
+        break;
+      }
+      case "ANCHOR_FIRE":
+      case "ANCHOR_LATCH": {
+        const isLatch = cue.kind === "ANCHOR_LATCH";
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 8,
+          maxRadius: isLatch ? 48 : 30,
+          maxLife: isLatch ? 0.34 : 0.22,
+          color: "#14b8a6",
+          alpha: 0.92,
+          drag: 1,
+          lineWidth: isLatch ? 4.8 : 3.2,
+        });
+        for (let i = 0; i < (isLatch ? 12 : 6); i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 90 + this.rand() * 170;
+          this.spawn({
+            kind: isLatch ? "SPARK" : "BUBBLE",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.4,
+            maxLife: 0.28 + this.rand() * 0.14,
+            color: i % 2 === 0 ? "#99f6e4" : "#14b8a6",
+            alpha: 0.92,
+            drag: 0.89,
+          });
+        }
+        break;
+      }
+      case "VOLTAIC_ZAP": {
+        const col = cue.color ?? "#818cf8";
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 8,
+          maxRadius: 46,
+          maxLife: 0.26,
+          color: col,
+          alpha: 0.92,
+          drag: 1,
+          lineWidth: 4.2,
+        });
+        for (let i = 0; i < 14; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 140 + this.rand() * 240;
+          this.spawn({
+            kind: "SPARK",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.4,
+            maxLife: 0.24 + this.rand() * 0.14,
+            color: i % 3 === 0 ? "#ffffff" : col,
+            alpha: 0.96,
+            drag: 0.85,
+          });
+        }
+        break;
+      }
+      case "INK_VENT":
+      case "INK_IGNITE": {
+        const isIgnite = cue.kind === "INK_IGNITE";
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 16,
+          maxRadius: cue.radius ?? 120,
+          maxLife: 0.44,
+          color: isIgnite ? "#e879f9" : "#a855f7",
+          alpha: isIgnite ? 0.95 : 0.72,
+          drag: 1,
+          lineWidth: isIgnite ? 6.5 : 5,
+        });
+        for (let i = 0; i < 16; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 70 + this.rand() * 165;
+          this.spawn({
+            kind: isIgnite ? "SPARK" : "BUBBLE",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 3.2 + this.rand() * 3.8,
+            maxLife: 0.42 + this.rand() * 0.2,
+            color: isIgnite
+              ? i % 2 === 0
+                ? "#fde047"
+                : "#e879f9"
+              : i % 2 === 0
+                ? "#c084fc"
+                : "#6b21a8",
+            alpha: 0.86,
+            drag: 0.91,
           });
         }
         break;

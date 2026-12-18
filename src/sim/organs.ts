@@ -89,6 +89,32 @@ export interface OrganHookContext {
     label?: string
   ): void;
   requestHitStop(ticks: number): void;
+  spawnInkCloud(
+    owner: CreatureEntity,
+    x: number,
+    y: number,
+    radius: number,
+    durationTicks: number,
+    hasWhirlpool: boolean
+  ): void;
+  igniteNearbyInkClouds(
+    owner: CreatureEntity,
+    x: number,
+    y: number,
+    searchRadius: number
+  ): boolean;
+  triggerVoltaicDischarge(
+    owner: CreatureEntity,
+    organ: MountedOrganState,
+    opts?: {
+      free?: boolean;
+      targetX?: number;
+      targetY?: number;
+      fromFaraday?: boolean;
+    }
+  ): boolean;
+  hasActiveTerrainAnchor(creatureId: number): boolean;
+  releaseTerrainAnchors(creatureId: number): boolean;
 }
 
 export interface OrganPlugin {
@@ -167,12 +193,41 @@ export interface PlacementValidationResult {
 }
 
 /**
+ * Returns the maximum allowed branch depth for `organId` on a given Core Body Plan.
+ * Dart allows Depth-4 Small organs (Whipfoil); Leviathan allows Depth-3 Medium organs (Fortress Sockets).
+ */
+export function getMaxDepthForOrgan(
+  organId: OrganId,
+  coreBodyPlan: CoreBodyPlanId = "DRIFTER"
+): OrganDepth {
+  const spec = ORGAN_SPECS[organId];
+  const plan = CORE_BODY_PLANS[coreBodyPlan] ?? CORE_BODY_PLANS.DRIFTER;
+  if (spec.sizeClass === "LARGE") return 1;
+  if (spec.sizeClass === "MEDIUM") return plan.maxMediumDepth;
+  return plan.maxSmallDepth;
+}
+
+/**
+ * Returns true if `localAngleRad` lies inside a core's rear armored shell arc (e.g. Nautilus 150° rear shell).
+ */
+export function isAngleInNautilusRearArc(
+  localAngleRad: number,
+  coreBodyPlan: CoreBodyPlanId
+): boolean {
+  const arc = CORE_BODY_PLANS[coreBodyPlan]?.rearArmorArcRad ?? 0;
+  if (arc <= 0) return false;
+  const diffFromRear = Math.abs(wrapAngleRad(localAngleRad - Math.PI));
+  return diffFromRear < arc * 0.5;
+}
+
+/**
  * Validates a candidate OrganNode placement against:
- * 1. Valid parent (`CORE` or existing node with depth < 3)
- * 2. Depth consistency (`1` on CORE, `parent.depth + 1` on node, max `3`)
- * 3. Touching/attached to parent surface (neither sunk inside Core nor floating detached)
- * 4. Non-overlap with all other nodes (`dist >= (rA + rB) * 0.85`)
- * 5. Organ count cap (`<= 16`) and Biomass Budget (`<= biomassBudget`)
+ * 1. Valid parent (`CORE` or existing node with depth < allowed max)
+ * 2. Core-plan specific depth rules (Large D1, Medium D1-2 [D3 on Leviathan], Small D1-3 [D4 on Dart])
+ * 3. Nautilus rear 150° shell mount lock & Siphonophore twin-lobe anchor validation
+ * 4. Touching/attached to parent surface (neither sunk inside Core/Tail nor floating detached)
+ * 5. Non-overlap with all other nodes (`dist >= (rA + rB) * 0.85`)
+ * 6. Organ count cap (`<= 16`) and Biomass Budget (`<= biomassBudget`)
  */
 export function validateOrganPlacement(
   existingNodes: readonly OrganNode[],
@@ -197,22 +252,33 @@ export function validateOrganPlacement(
 
   const candSpec = ORGAN_SPECS[candidate.organId];
   const candR = candSpec.radius;
-  const coreRadius = CORE_BODY_PLANS[coreBodyPlan].radius;
+  const plan = CORE_BODY_PLANS[coreBodyPlan] ?? CORE_BODY_PLANS.DRIFTER;
+  const coreRadius = plan.radius;
+  const allowedMaxDepth = getMaxDepthForOrgan(candidate.organId, coreBodyPlan);
 
-  // Anatomical Depth Rule: Large = Depth 1 only, Medium = Depth 1-2, Small = Depth 1-3
-  if (candidate.depth > candSpec.maxDepth) {
+  // Anatomical Depth Rule (with Dart Depth-4 Small and Leviathan Depth-3 Medium chassis perks)
+  if (candidate.depth > allowedMaxDepth) {
     const label =
       candSpec.sizeClass === "LARGE"
         ? "Large organs mount on Core only (Depth 1)"
-        : `Medium organs max branch depth is ${candSpec.maxDepth}`;
+        : `${candSpec.sizeClass === "MEDIUM" ? "Medium" : "Small"} organs max branch depth is ${allowedMaxDepth} on ${plan.name}`;
     return { valid: false, reason: label };
   }
 
-  // Must not sink inside the Core
+  const isTailMount = plan.hasArticulatedTail && candidate.mountSegment === "TAIL";
   const distFromCore = Math.hypot(candidate.localX, candidate.localY);
   const minCoreDist = coreRadius + candR * 0.42;
   if (distFromCore < minCoreDist) {
     return { valid: false, reason: "Overlaps Core" };
+  }
+
+  if (plan.hasArticulatedTail) {
+    const tailX = -plan.tailOffset;
+    const distFromTail = Math.hypot(candidate.localX - tailX, candidate.localY);
+    const minTailDist = plan.tailRadius + candR * 0.42;
+    if (distFromTail < minTailDist) {
+      return { valid: false, reason: "Overlaps Rear Lobe" };
+    }
   }
 
   // Validate parent & attachment distance
@@ -220,17 +286,31 @@ export function validateOrganPlacement(
     if (candidate.depth !== 1) {
       return { valid: false, reason: "Core attachment must be depth 1" };
     }
-    const maxCoreAttach = coreRadius + candR * 1.2;
-    if (distFromCore > maxCoreAttach) {
-      return { valid: false, reason: "Detached from Core" };
+    if (isTailMount) {
+      const distFromTail = Math.hypot(candidate.localX + plan.tailOffset, candidate.localY);
+      const maxTailAttach = plan.tailRadius + candR * 1.2;
+      if (distFromTail > maxTailAttach) {
+        return { valid: false, reason: "Detached from Rear Lobe" };
+      }
+    } else {
+      const maxCoreAttach = coreRadius + candR * 1.2;
+      if (distFromCore > maxCoreAttach) {
+        return { valid: false, reason: "Detached from Core" };
+      }
+      if (plan.rearArmorArcRad > 0) {
+        const attachAngle = Math.atan2(candidate.localY, candidate.localX);
+        if (isAngleInNautilusRearArc(attachAngle, coreBodyPlan)) {
+          return { valid: false, reason: "Rear Shell blocks mounts (150° carapace)" };
+        }
+      }
     }
   } else {
     const parent = activeExisting.find((n) => n.nodeId === candidate.parentId);
     if (!parent) {
       return { valid: false, reason: "Parent organ missing" };
     }
-    if (parent.depth >= SIM_CONFIG.maxBranchDepth) {
-      return { valid: false, reason: "Max branch depth (3) reached" };
+    if (parent.depth >= allowedMaxDepth || parent.depth >= SIM_CONFIG.maxBranchDepth) {
+      return { valid: false, reason: `Max branch depth (${allowedMaxDepth}) reached` };
     }
     if (candidate.depth !== parent.depth + 1) {
       return { valid: false, reason: "Depth mismatch with parent" };
@@ -284,7 +364,7 @@ export function generateNextNodeId(existingNodes: readonly OrganNode[]): string 
 /**
  * Magnetic Surface-Snap helper for the Freeform Creature Lab:
  * Snaps cursor position in creature-local space onto the nearest surface of either
- * the Core OR any existing organ with depth < 3, returning the snapped OrganNode and validity.
+ * the Core (or Siphonophore Rear Lobe) OR any existing organ below allowed depth.
  */
 export function snapOrganToSurface(params: {
   existingNodes: readonly OrganNode[];
@@ -306,8 +386,10 @@ export function snapOrganToSurface(params: {
     ignoreNodeIds,
   } = params;
   const coreBodyPlan = params.coreBodyPlan ?? "DRIFTER";
-  const coreRadius = CORE_BODY_PLANS[coreBodyPlan].radius;
+  const plan = CORE_BODY_PLANS[coreBodyPlan] ?? CORE_BODY_PLANS.DRIFTER;
+  const coreRadius = plan.radius;
   const candR = ORGAN_SPECS[organId].radius;
+  const allowedMaxDepth = getMaxDepthForOrgan(organId, coreBodyPlan);
   const nodeId = params.nodeId ?? generateNextNodeId(existingNodes);
 
   type Anchor = {
@@ -316,11 +398,23 @@ export function snapOrganToSurface(params: {
     cy: number;
     r: number;
     depth: OrganDepth;
+    mountSegment?: "CORE" | "TAIL";
   };
 
   const anchors: Anchor[] = [
-    { parentId: "CORE", cx: 0, cy: 0, r: coreRadius, depth: 1 },
+    { parentId: "CORE", cx: 0, cy: 0, r: coreRadius, depth: 1, mountSegment: "CORE" },
   ];
+
+  if (plan.hasArticulatedTail) {
+    anchors.push({
+      parentId: "CORE",
+      cx: -plan.tailOffset,
+      cy: 0,
+      r: plan.tailRadius,
+      depth: 1,
+      mountSegment: "TAIL",
+    });
+  }
 
   for (let i = 0; i < existingNodes.length; i++) {
     const n = existingNodes[i];
@@ -332,6 +426,7 @@ export function snapOrganToSurface(params: {
         cy: n.localY,
         r: ORGAN_SPECS[n.organId].radius,
         depth: (n.depth + 1) as OrganDepth,
+        mountSegment: n.mountSegment,
       });
     }
   }
@@ -361,6 +456,7 @@ export function snapOrganToSurface(params: {
         outAngle + (params.preservedAngleOffsetFromOutward ?? 0)
       ),
       depth: a.depth,
+      ...(a.mountSegment === "TAIL" ? { mountSegment: "TAIL" as const } : {}),
     };
 
     const res = validateOrganPlacement(
@@ -371,8 +467,7 @@ export function snapOrganToSurface(params: {
       coreBodyPlan
     );
     const distToCursor = Math.hypot(lx - cursorLocalX, ly - cursorLocalY);
-    // Prefer valid snaps, unless cursor is clearly trying to snap onto a disallowed outer organ
-    const depthViolated = !res.valid && candidate.depth > ORGAN_SPECS[organId].maxDepth;
+    const depthViolated = !res.valid && candidate.depth > allowedMaxDepth;
     const penalty = res.valid ? 0 : depthViolated && distToCursor < 34 ? 26 : 1000;
     const score = distToCursor + penalty;
     if (score < bestScore) {
@@ -391,8 +486,8 @@ export function snapOrganToSurface(params: {
 }
 
 /**
- * Helper to create a clean surface-snapped OrganNode directly attached to CORE or a parent node
- * (used for deterministic Bot Archetypes and Starter Blueprints).
+ * Helper to create a clean surface-snapped OrganNode directly attached to CORE (or Siphonophore Tail)
+ * or a parent node (used for deterministic Bot Archetypes and Starter Blueprints).
  */
 export function buildAttachedNode(params: {
   nodeId: string;
@@ -401,19 +496,35 @@ export function buildAttachedNode(params: {
   attachAngleRad: number;
   mountAngleRad?: number;
   coreBodyPlan?: CoreBodyPlanId;
+  mountSegment?: "CORE" | "TAIL";
 }): OrganNode {
   const candR = ORGAN_SPECS[params.organId].radius;
-  const coreRadius = CORE_BODY_PLANS[params.coreBodyPlan ?? "DRIFTER"].radius;
-  const px = params.parent === "CORE" ? 0 : params.parent.localX;
+  const plan = CORE_BODY_PLANS[params.coreBodyPlan ?? "DRIFTER"] ?? CORE_BODY_PLANS.DRIFTER;
+  const isTailRoot =
+    params.parent === "CORE" && plan.hasArticulatedTail && params.mountSegment === "TAIL";
+  const px =
+    params.parent === "CORE"
+      ? isTailRoot
+        ? -plan.tailOffset
+        : 0
+      : params.parent.localX;
   const py = params.parent === "CORE" ? 0 : params.parent.localY;
   const pr =
     params.parent === "CORE"
-      ? coreRadius
+      ? isTailRoot
+        ? plan.tailRadius
+        : plan.radius
       : ORGAN_SPECS[params.parent.organId].radius;
   const dist = pr + candR * SIM_CONFIG.organSnapEmbedFactor;
   const localX = Math.round((px + Math.cos(params.attachAngleRad) * dist) * 10) / 10;
   const localY = Math.round((py + Math.sin(params.attachAngleRad) * dist) * 10) / 10;
   const depth = (params.parent === "CORE" ? 1 : params.parent.depth + 1) as OrganDepth;
+  const inheritedSegment =
+    params.parent === "CORE"
+      ? isTailRoot
+        ? "TAIL"
+        : undefined
+      : params.mountSegment ?? params.parent.mountSegment;
 
   return {
     nodeId: params.nodeId,
@@ -423,41 +534,94 @@ export function buildAttachedNode(params: {
     localY,
     mountAngleRad: wrapAngleRad(params.mountAngleRad ?? params.attachAngleRad),
     depth,
+    ...(inheritedSegment === "TAIL" ? { mountSegment: "TAIL" as const } : {}),
   };
 }
 
 /**
- * Re-seats all depth-1 organs (and shifts their depth-2/3 subtrees rigidly)
- * when a player switches Core Body-Plans in the Lab so nothing sinks into or detaches from the Core.
+ * Re-seats all depth-1 organs (and shifts/rotates their subtrees rigidly)
+ * when a player switches Core Body-Plans in the Lab so nothing sinks into the Core,
+ * violates Nautilus's rear 150° shell lock, or exceeds the new plan's branch depth limits.
  */
 export function rescaleBlueprintForCorePlan(
   blueprint: CreatureBlueprint,
   nextCorePlan: CoreBodyPlanId
 ): CreatureBlueprint {
-  const nextCoreR = CORE_BODY_PLANS[nextCorePlan].radius;
-  const byId = new Map<string, OrganNode>();
+  const nextPlan = CORE_BODY_PLANS[nextCorePlan] ?? CORE_BODY_PLANS.DRIFTER;
+  const nextCoreR = nextPlan.radius;
   const sorted = blueprint.organs.slice().sort((a, b) => a.depth - b.depth);
-  const deltaById = new Map<string, { dx: number; dy: number }>();
+  const transformById = new Map<
+    string,
+    { oldX: number; oldY: number; newX: number; newY: number; rotDelta: number; segment?: "CORE" | "TAIL" }
+  >();
+  const keptIds = new Set<string>();
   const nextOrgans: OrganNode[] = [];
 
   for (const node of sorted) {
+    const allowedDepth = getMaxDepthForOrgan(node.organId, nextCorePlan);
+    if (node.depth > allowedDepth) continue;
+    if (node.parentId !== "CORE" && !keptIds.has(node.parentId)) continue;
+
     const candR = ORGAN_SPECS[node.organId].radius;
     if (node.parentId === "CORE") {
-      const ang = Math.atan2(node.localY, node.localX);
-      const targetDist = nextCoreR + candR * SIM_CONFIG.organSnapEmbedFactor;
-      const nx = Math.round(Math.cos(ang) * targetDist * 10) / 10;
-      const ny = Math.round(Math.sin(ang) * targetDist * 10) / 10;
-      deltaById.set(node.nodeId, { dx: nx - node.localX, dy: ny - node.localY });
-      const updated = { ...node, localX: nx, localY: ny };
-      byId.set(node.nodeId, updated);
+      const keepTail = nextPlan.hasArticulatedTail && node.mountSegment === "TAIL";
+      const anchorX = keepTail ? -nextPlan.tailOffset : 0;
+      const anchorR = keepTail ? nextPlan.tailRadius : nextCoreR;
+      const oldAng = Math.atan2(node.localY, node.localX - (node.mountSegment === "TAIL" ? -44 : 0));
+      let newAng = oldAng;
+      if (!keepTail && nextPlan.rearArmorArcRad > 0 && isAngleInNautilusRearArc(oldAng, nextCorePlan)) {
+        const edgeLimit = Math.PI - nextPlan.rearArmorArcRad * 0.5 - 0.14;
+        newAng = oldAng >= 0 ? edgeLimit : -edgeLimit;
+      }
+      const rotDelta = wrapAngleRad(newAng - oldAng);
+      const targetDist = anchorR + candR * SIM_CONFIG.organSnapEmbedFactor;
+      const nx = Math.round((anchorX + Math.cos(newAng) * targetDist) * 10) / 10;
+      const ny = Math.round(Math.sin(newAng) * targetDist * 10) / 10;
+      const seg = keepTail ? ("TAIL" as const) : undefined;
+      transformById.set(node.nodeId, {
+        oldX: node.localX,
+        oldY: node.localY,
+        newX: nx,
+        newY: ny,
+        rotDelta,
+        segment: seg,
+      });
+      const updated: OrganNode = {
+        ...node,
+        localX: nx,
+        localY: ny,
+        mountAngleRad: wrapAngleRad(node.mountAngleRad + rotDelta),
+        mountSegment: seg,
+      };
+      if (!seg) delete updated.mountSegment;
+      keptIds.add(node.nodeId);
       nextOrgans.push(updated);
     } else {
-      const parentDelta = deltaById.get(node.parentId) ?? { dx: 0, dy: 0 };
-      const nx = Math.round((node.localX + parentDelta.dx) * 10) / 10;
-      const ny = Math.round((node.localY + parentDelta.dy) * 10) / 10;
-      deltaById.set(node.nodeId, parentDelta);
-      const updated = { ...node, localX: nx, localY: ny };
-      byId.set(node.nodeId, updated);
+      const parentT = transformById.get(node.parentId);
+      if (!parentT) continue;
+      const relX = node.localX - parentT.oldX;
+      const relY = node.localY - parentT.oldY;
+      const cosD = Math.cos(parentT.rotDelta);
+      const sinD = Math.sin(parentT.rotDelta);
+      const nx = Math.round((parentT.newX + relX * cosD - relY * sinD) * 10) / 10;
+      const ny = Math.round((parentT.newY + relX * sinD + relY * cosD) * 10) / 10;
+      transformById.set(node.nodeId, {
+        oldX: node.localX,
+        oldY: node.localY,
+        newX: nx,
+        newY: ny,
+        rotDelta: parentT.rotDelta,
+        segment: parentT.segment,
+      });
+      const updated: OrganNode = {
+        ...node,
+        localX: nx,
+        localY: ny,
+        mountAngleRad: wrapAngleRad(node.mountAngleRad + parentT.rotDelta),
+        mountSegment: parentT.segment,
+      };
+      if (!parentT.segment) delete updated.mountSegment;
+      keptIds.add(node.nodeId);
       nextOrgans.push(updated);
     }
   }
@@ -676,6 +840,10 @@ export function detonateBlister(
   );
   ctx.requestHitStop(isReactive ? 2 : SIM_CONFIG.blisterHitStopTicks);
 
+  if (nodeHasSynergy(owner.activeSynergies, organ.node.nodeId, "DEPTH_CHARGE_PLUME")) {
+    ctx.igniteNearbyInkClouds(owner, organ.worldX, organ.worldY, radius + 90);
+  }
+
   if (!isReactive && !opts.fromChain) {
     ctx.triggerChainReaction(owner, organ.node.nodeId);
   }
@@ -860,6 +1028,16 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         rawDamage += SIM_CONFIG.synergyRipperBonusDamage;
       }
 
+      const hasPendulumScythe =
+        nodeHasSynergy(self.activeSynergies, selfOrgan.node.nodeId, "PENDULUM_SCYTHE") &&
+        ctx.hasActiveTerrainAnchor(self.id) &&
+        (Math.hypot(self.vx, self.vy) >= SIM_CONFIG.synergyPendulumMinSpeed ||
+          selfOrgan.tipSpeed >= SIM_CONFIG.synergyPendulumMinSpeed);
+
+      if (hasPendulumScythe) {
+        rawDamage *= SIM_CONFIG.synergyPendulumDamageMult;
+      }
+
       const isWhipHit =
         (selfOrgan.node.depth >= 2 &&
           selfOrgan.tipSpeed >= SIM_CONFIG.whipTrailSpeedThreshold) ||
@@ -903,6 +1081,19 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         self.y
       );
 
+      if (hasPendulumScythe) {
+        const tangX = -outNy;
+        const tangY = outNx;
+        const spinImp = SIM_CONFIG.synergyPendulumSpinImpulse;
+        applyImpulseAtWorldPoint(
+          other,
+          tangX * spinImp * 0.45,
+          tangY * spinImp * 0.45,
+          other.x + outNx * other.coreRadius,
+          other.y + outNy * other.coreRadius
+        );
+      }
+
       if (hasRipper && event.closingSpeed > 120) {
         const tangX = -outNy;
         const tangY = outNx;
@@ -932,17 +1123,19 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
 
       const isSweetSpotCrit = isWhipHit && dealt >= 14;
       ctx.emitCue(
-        isSuperheated ? "SUPERHEATED_HIT" : isSweetSpotCrit ? "MELEE_CRIT" : "SPIKE_HIT",
+        isSuperheated ? "SUPERHEATED_HIT" : isSweetSpotCrit || hasPendulumScythe ? "MELEE_CRIT" : "SPIKE_HIT",
         event.worldX,
         event.worldY,
-        isSuperheated || isSweetSpotCrit ? Math.max(1.1, intensity) : intensity,
-        isSuperheated ? 40 : isSweetSpotCrit ? 36 : 24,
-        isSuperheated ? "#38bdf8" : isSweetSpotCrit ? "#fde047" : spec.accentColor,
-        isSuperheated && dealt >= 10
-          ? "SUPERHEATED!"
-          : isSweetSpotCrit
-            ? "WHIP CRIT!"
-            : undefined
+        isSuperheated || isSweetSpotCrit || hasPendulumScythe ? Math.max(1.1, intensity) : intensity,
+        isSuperheated ? 40 : hasPendulumScythe ? 38 : isSweetSpotCrit ? 36 : 24,
+        hasPendulumScythe ? "#2dd4bf" : isSuperheated ? "#38bdf8" : isSweetSpotCrit ? "#fde047" : spec.accentColor,
+        hasPendulumScythe && dealt >= 10
+          ? "PENDULUM!"
+          : isSuperheated && dealt >= 10
+            ? "SUPERHEATED!"
+            : isSweetSpotCrit
+              ? "WHIP CRIT!"
+              : undefined
       );
 
       if (dealt >= 14 && event.closingSpeed >= SIM_CONFIG.heavyImpactHitStopThreshold) {
@@ -1107,12 +1300,17 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       const dirX = Math.cos(organ.worldAngle);
       const dirY = Math.sin(organ.worldAngle);
 
+      const hasAnchoredHowitzer =
+        nodeHasSynergy(creature.activeSynergies, organ.node.nodeId, "ANCHORED_HOWITZER") &&
+        ctx.hasActiveTerrainAnchor(creature.id);
+
       let kind: ProjectileKind = "ACID_GLOB";
       let speed = spec.spitterGlobSpeed ?? 680;
       let radius = spec.spitterGlobRadius ?? 9.5;
       let damage = spec.spitterGlobDamage ?? 14;
       let knockback = spec.spitterGlobKnockback ?? 3400;
       let recoil = spec.spitterRecoilImpulse ?? 4600;
+      let ticksRemaining = spec.spitterGlobTicks ?? 72;
       let explosionRadius: number | undefined;
       let pierceRemaining: number | undefined;
 
@@ -1134,6 +1332,12 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         pierceRemaining = 2;
       }
 
+      if (hasAnchoredHowitzer) {
+        recoil *= SIM_CONFIG.synergyAnchoredRecoilMult;
+        speed *= SIM_CONFIG.synergyAnchoredSpeedMult;
+        ticksRemaining = Math.round(ticksRemaining * 1.15);
+      }
+
       ctx.spawnProjectile({
         ownerCreatureId: creature.id,
         kind,
@@ -1144,7 +1348,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         radius,
         damage,
         knockback,
-        ticksRemaining: spec.spitterGlobTicks ?? 72,
+        ticksRemaining,
         explosionRadius,
         pierceRemaining,
       });
@@ -1189,8 +1393,14 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         organ.worldY,
         hasBombLobber ? 1.05 : 0.9,
         hasBombLobber ? 30 : 24,
-        hasBombLobber ? "#f97316" : spec.accentColor,
-        hasBombLobber ? "BOMB LOB!" : hasSiegeMortar ? "SIEGE!" : undefined
+        hasBombLobber ? "#f97316" : hasAnchoredHowitzer ? "#34d399" : spec.accentColor,
+        hasBombLobber
+          ? "BOMB LOB!"
+          : hasSiegeMortar
+            ? "SIEGE!"
+            : hasAnchoredHowitzer
+              ? "BRACED!"
+              : undefined
       );
     },
   },
@@ -1317,7 +1527,173 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         }
       }
 
+      const voltNodeId = getSynergyPartnerNodeId(
+        self.activeSynergies,
+        selfOrgan.node.nodeId,
+        "FARADAY_SHELL"
+      );
+      if (voltNodeId !== null && rawDamage >= 4) {
+        const volt = self.organs.find(
+          (o) => !o.severed && o.node.nodeId === voltNodeId
+        );
+        if (volt && volt.disabledTicks === 0) {
+          volt.voltaicCharge = Math.min(
+            100,
+            (volt.voltaicCharge ?? 0) + SIM_CONFIG.synergyFaradayChargeGain
+          );
+          volt.flashTicks = 12;
+          if (volt.synergyCooldownTicks === 0) {
+            volt.synergyCooldownTicks = SIM_CONFIG.synergyFaradayCooldownTicks;
+            ctx.triggerVoltaicDischarge(self, volt, {
+              free: true,
+              targetX: sourceX,
+              targetY: sourceY,
+              fromFaraday: true,
+            });
+          }
+        }
+      }
+
       return rawDamage * (1 - reduction);
+    },
+  },
+
+  BIO_ANCHOR: {
+    id: "BIO_ANCHOR",
+    onTickActive(ctx, creature, organ, _organIndex, input, forceFreeFire) {
+      const spec = ORGAN_SPECS.BIO_ANCHOR;
+      const maxTether = spec.anchorTetherTicks ?? 195;
+
+      // Boost while anchored cleanly releases the terrain cable for a tangent slingshot launch!
+      if (!forceFreeFire && input.boost) {
+        const hasAgedAnchor = ctx.tethers.some(
+          (t) =>
+            t.sourceCreatureId === creature.id &&
+            t.anchorWorldX !== undefined &&
+            t.ticksRemaining < maxTether - 10
+        );
+        if (hasAgedAnchor) {
+          ctx.releaseTerrainAnchors(creature.id);
+          return;
+        }
+      }
+
+      if (!forceFreeFire && (!input.firePrimary || organ.cooldownTicks > 0)) return;
+
+      // Don't spam-replace an actively held fresh terrain anchor from this same node
+      if (
+        !forceFreeFire &&
+        ctx.tethers.some(
+          (t) =>
+            t.sourceCreatureId === creature.id &&
+            t.sourceNodeId === organ.node.nodeId &&
+            t.anchorWorldX !== undefined &&
+            t.ticksRemaining > maxTether - 28
+        )
+      ) {
+        return;
+      }
+
+      const dirX = Math.cos(organ.worldAngle);
+      const dirY = Math.sin(organ.worldAngle);
+      const speed = spec.anchorSpeed ?? 1020;
+
+      ctx.spawnProjectile({
+        ownerCreatureId: creature.id,
+        kind: "ANCHOR_HOOK",
+        sourceNodeId: organ.node.nodeId,
+        x: organ.worldX + dirX * (organ.radius + 7),
+        y: organ.worldY + dirY * (organ.radius + 7),
+        vx: creature.vx * 0.25 + dirX * speed,
+        vy: creature.vy * 0.25 + dirY * speed,
+        radius: 8.5,
+        damage: 4,
+        knockback: 600,
+        ticksRemaining: spec.anchorRangeTicks ?? 46,
+      });
+
+      if (!forceFreeFire) {
+        organ.cooldownTicks = spec.cooldownTicks;
+        organ.maxCooldownTicks = spec.cooldownTicks;
+      }
+      organ.flashTicks = 10;
+      ctx.emitCue("ANCHOR_FIRE", organ.worldX, organ.worldY, 0.85, 22, spec.accentColor);
+    },
+  },
+
+  VOLTAIC_NODE: {
+    id: "VOLTAIC_NODE",
+    onTickActive(ctx, creature, organ, _organIndex, input, forceFreeFire) {
+      if (organ.severed || organ.disabledTicks > 0) return;
+      const spec = ORGAN_SPECS.VOLTAIC_NODE;
+      if (!forceFreeFire) {
+        if (!input.firePrimary || organ.cooldownTicks > 0) return;
+        if ((organ.voltaicCharge ?? 0) < (spec.voltaicMinChargeToFire ?? 55)) return;
+      }
+      ctx.triggerVoltaicDischarge(creature, organ, { free: Boolean(forceFreeFire) });
+    },
+    onContact(ctx, self, selfOrgan, other, _otherPart, event) {
+      if (event.closingSpeed < 30) return;
+      const gain = Math.min(35, event.closingSpeed * 0.14);
+      selfOrgan.voltaicCharge = Math.min(100, (selfOrgan.voltaicCharge ?? 0) + gain);
+      selfOrgan.flashTicks = 8;
+      if (
+        selfOrgan.cooldownTicks === 0 &&
+        (selfOrgan.voltaicCharge ?? 0) >= 65
+      ) {
+        ctx.triggerVoltaicDischarge(self, selfOrgan, {
+          targetX: other.x,
+          targetY: other.y,
+        });
+      }
+    },
+  },
+
+  INK_VENT: {
+    id: "INK_VENT",
+    onTickActive(ctx, creature, organ, _organIndex, input, forceFreeFire) {
+      if (!forceFreeFire && (!input.boost || organ.cooldownTicks > 0)) return;
+      const spec = ORGAN_SPECS.INK_VENT;
+      const dirX = Math.cos(organ.worldAngle);
+      const dirY = Math.sin(organ.worldAngle);
+      const hasWhirlpool = nodeHasSynergy(
+        creature.activeSynergies,
+        organ.node.nodeId,
+        "WHIRLPOOL_GULLET"
+      );
+
+      ctx.spawnInkCloud(
+        creature,
+        organ.worldX + dirX * (organ.radius + 18),
+        organ.worldY + dirY * (organ.radius + 18),
+        spec.inkCloudRadius ?? 128,
+        spec.inkCloudDurationTicks ?? 270,
+        hasWhirlpool
+      );
+
+      const recoil = spec.inkVentRecoilImpulse ?? 3800;
+      applyImpulseAtWorldPoint(
+        creature,
+        -dirX * recoil,
+        -dirY * recoil,
+        organ.worldX,
+        organ.worldY
+      );
+
+      if (!forceFreeFire) {
+        organ.cooldownTicks = spec.cooldownTicks;
+        organ.maxCooldownTicks = spec.cooldownTicks;
+      }
+      organ.flashTicks = 12;
+      ctx.emitCue(
+        "INK_VENT",
+        organ.worldX,
+        organ.worldY,
+        1.0,
+        spec.inkCloudRadius ?? 128,
+        spec.accentColor,
+        hasWhirlpool ? "WHIRLPOOL!" : "INK CLOUD!"
+      );
     },
   },
 };
@@ -1439,6 +1815,20 @@ export function computeBlueprintPhysicsPreview(
         vx: -Math.cos(worldAngle),
         vy: -Math.sin(worldAngle),
       });
+    } else if (node.organId === "INK_VENT") {
+      const rx = -Math.cos(worldAngle) * (spec.inkVentRecoilImpulse ?? 3800);
+      const ry = -Math.sin(worldAngle) * (spec.inkVentRecoilImpulse ?? 3800);
+      recoilForward += rx;
+      recoilTorque += localX * ry - localY * rx;
+      organVectors.push({
+        nodeId: node.nodeId,
+        organId: node.organId,
+        localX,
+        localY,
+        kind: "RECOIL",
+        vx: -Math.cos(worldAngle),
+        vy: -Math.sin(worldAngle),
+      });
     } else {
       organVectors.push({
         nodeId: node.nodeId,
@@ -1450,6 +1840,10 @@ export function computeBlueprintPhysicsPreview(
         vy: Math.sin(worldAngle),
       });
     }
+  }
+
+  if (plan.hasArticulatedTail) {
+    boundingRadius = Math.max(boundingRadius, plan.tailOffset + plan.tailRadius);
   }
 
   const maxAlphaRad = (SIM_CONFIG.maxMouseTurnTorque * plan.turnTorqueMult) / Math.max(1, inertia);

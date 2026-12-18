@@ -9,6 +9,8 @@ import type {
   CoreBodyPlanId,
   CreatureEntity,
   EdibleScrapEntity,
+  ElectricArcVisual,
+  InkCloudEntity,
   MountedOrganState,
   MutationId,
   OrganId,
@@ -35,6 +37,12 @@ const PROJ_KINDS: readonly ProjectileKind[] = [
   "HARPOON",
   "BOMB_GLOB",
   "SIEGE_SLUG",
+  "ANCHOR_HOOK",
+];
+const ARC_KINDS: readonly ElectricArcVisual["kind"][] = [
+  "TRIPWIRE",
+  "DISCHARGE",
+  "TETHER",
 ];
 const CUE_KINDS: readonly SimEventCueKind[] = [
   "COLLISION_THUD",
@@ -69,6 +77,12 @@ const CUE_KINDS: readonly SimEventCueKind[] = [
   "SCRAP_EAT",
   "BLOOM_SPAWN",
   "BLOOM_CONSUME",
+  "SHELL_DEFLECT",
+  "ANCHOR_FIRE",
+  "ANCHOR_LATCH",
+  "VOLTAIC_ZAP",
+  "INK_VENT",
+  "INK_IGNITE",
   "CREATURE_KO",
   "CALLOUT",
 ];
@@ -82,6 +96,9 @@ const TOY_KIND_TO_IDX = new Map<ArenaToyKind, number>(
 const PROJ_KIND_TO_IDX = new Map<ProjectileKind, number>(
   PROJ_KINDS.map((k, idx) => [k, idx])
 );
+const ARC_KIND_TO_IDX = new Map<ElectricArcVisual["kind"], number>(
+  ARC_KINDS.map((k, idx) => [k, idx])
+);
 const CUE_KIND_TO_IDX = new Map<SimEventCueKind, number>(
   CUE_KINDS.map((k, idx) => [k, idx])
 );
@@ -94,6 +111,7 @@ const FLAG_IS_PLAYER = 1 << 3;
 const FLAG_IS_HUMAN = 1 << 4;
 const FLAG_TURN_STAGGER = 1 << 5;
 const FLAG_SLIPSTREAM = 1 << 6;
+const FLAG_HYDRO_DISRUPT = 1 << 7;
 
 export interface PackedCreatureMeta {
   id: number;
@@ -121,7 +139,7 @@ export interface SnapshotMeta {
   creatures: PackedCreatureMeta[];
 }
 
-// [hp, severedFlag, cooldownTicks, maxCooldownTicks, disabledTicks, flashTicks, superheatedFlag, tipSpeed, telegraphTicks]
+// [hp, severedFlag, cooldownTicks, maxCooldownTicks, disabledTicks, flashTicks, superheatedFlag, tipSpeed, telegraphTicks, voltaicCharge]
 export type PackedOrganTuple = [
   number,
   number,
@@ -132,9 +150,10 @@ export type PackedOrganTuple = [
   number,
   number,
   number,
+  number?,
 ];
 
-// [id, x, y, vx, vy, angle, angularVelocity, hp, flagsBitmask, superchargeTicks, apexSurgeTicks, hitFlashTicks, wobblePhase, wobbleAmp, organsCompact]
+// [id, x, y, vx, vy, angle, angularVelocity, hp, flagsBitmask, superchargeTicks, apexSurgeTicks, hitFlashTicks, wobblePhase, wobbleAmp, organsCompact, tailAngleOffset]
 export type PackedCreatureTuple = [
   number,
   number,
@@ -151,6 +170,7 @@ export type PackedCreatureTuple = [
   number,
   number,
   PackedOrganTuple[],
+  number?,
 ];
 
 // [id, kindIdx, x, y, vx, vy, angle, radius, disabledTicks, flashTicks, pulsePhase, armedTicks]
@@ -199,7 +219,7 @@ export type PackedProjectileTuple = [
   number,
 ];
 
-// [id, sourceCreatureId, sourceNodeId, targetCreatureId, targetToyId, restLength, ticksRemaining]
+// [id, sourceCreatureId, sourceNodeId, targetCreatureId, targetToyId, restLength, ticksRemaining, hasAnchorFlag, anchorX, anchorY, electrifiedFlag]
 export type PackedTetherTuple = [
   number,
   number,
@@ -208,6 +228,36 @@ export type PackedTetherTuple = [
   number,
   number,
   number,
+  number?,
+  number?,
+  number?,
+  number?,
+];
+
+// [id, ownerCreatureId, x, y, radius, ticksRemaining, maxTicks, ignitedTicks, hasWhirlpoolFlag]
+export type PackedInkCloudTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+// [id, sourceCreatureId, x1, y1, x2, y2, kindIdx, ticksRemaining, color]
+export type PackedElectricArcTuple = [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  string,
 ];
 
 // [id, tick, kindIdx, x, y, intensity, radius, color, label]
@@ -236,6 +286,8 @@ export interface PackedSnapshot {
   ty: PackedToyTuple[];
   sc: PackedScrapTuple[];
   bl: PackedBloomTuple[];
+  ic?: PackedInkCloudTuple[];
+  ea?: PackedElectricArcTuple[];
   pr: PackedProjectileTuple[];
   te: PackedTetherTuple[];
   ev: PackedCueTuple[];
@@ -279,6 +331,7 @@ function buildSnapshotMeta(snapshot: SimSnapshot): SnapshotMeta {
         localY: r1(o.node.localY),
         mountAngleRad: r2(o.node.mountAngleRad),
         depth: o.node.depth,
+        ...(o.node.mountSegment ? { mountSegment: o.node.mountSegment } : {}),
       })),
       mutations: c.mutations.slice(),
       activeSynergies: c.activeSynergies.map((s) => ({ ...s })),
@@ -331,6 +384,7 @@ export class SnapshotPacker {
       if (c.isHuman) flags |= FLAG_IS_HUMAN;
       if (c.turnStaggerTicks > 0) flags |= FLAG_TURN_STAGGER;
       if (c.slipstreamTicks > 0) flags |= FLAG_SLIPSTREAM;
+      if (c.hydroDisruptTicks > 0) flags |= FLAG_HYDRO_DISRUPT;
 
       const organsCompact: PackedOrganTuple[] = c.organs.map((o) => [
         r1(o.hp),
@@ -342,6 +396,7 @@ export class SnapshotPacker {
         o.superheated ? 1 : 0,
         Math.round(o.tipSpeed),
         o.telegraphTicks ?? 0,
+        o.voltaicCharge ? Math.round(o.voltaicCharge) : 0,
       ]);
 
       return [
@@ -360,6 +415,7 @@ export class SnapshotPacker {
         r2(c.wobblePhase),
         r2(c.wobbleAmp),
         organsCompact,
+        r2(c.tailAngleOffset ?? 0),
       ];
     });
 
@@ -420,6 +476,34 @@ export class SnapshotPacker {
       t.targetToyId ?? 0,
       r1(t.restLength),
       t.ticksRemaining,
+      t.anchorWorldX !== undefined ? 1 : 0,
+      t.anchorWorldX !== undefined ? r1(t.anchorWorldX) : 0,
+      t.anchorWorldY !== undefined ? r1(t.anchorWorldY) : 0,
+      t.electrified ? 1 : 0,
+    ]);
+
+    const inkClouds: PackedInkCloudTuple[] = (snapshot.inkClouds ?? []).map((ic) => [
+      ic.id,
+      ic.ownerCreatureId,
+      r1(ic.x),
+      r1(ic.y),
+      r1(ic.radius),
+      ic.ticksRemaining,
+      ic.maxTicks,
+      ic.ignitedTicks,
+      ic.hasWhirlpool ? 1 : 0,
+    ]);
+
+    const electricArcs: PackedElectricArcTuple[] = (snapshot.electricArcs ?? []).map((ea) => [
+      ea.id,
+      ea.sourceCreatureId,
+      r1(ea.x1),
+      r1(ea.y1),
+      r1(ea.x2),
+      r1(ea.y2),
+      ARC_KIND_TO_IDX.get(ea.kind) ?? 0,
+      ea.ticksRemaining,
+      ea.color ?? "",
     ]);
 
     const cues: PackedCueTuple[] = accumulatedCues.map((ev) => [
@@ -444,6 +528,8 @@ export class SnapshotPacker {
       ty: arenaToys,
       sc: edibleScrap,
       bl: biomassBlooms,
+      ...(inkClouds.length > 0 ? { ic: inkClouds } : {}),
+      ...(electricArcs.length > 0 ? { ea: electricArcs } : {}),
       pr: projectiles,
       te: tethers,
       ev: cues,
@@ -528,6 +614,7 @@ export class SnapshotUnpacker {
         wobblePhase,
         wobbleAmp,
         organsCompact,
+        tailAngleOffsetRaw,
       ] = tuple;
 
       const cm = this.metaByCreatureId.get(id);
@@ -535,8 +622,14 @@ export class SnapshotUnpacker {
 
       const plan = CORE_BODY_PLANS[cm.coreBodyPlan] ?? CORE_BODY_PLANS.DRIFTER;
       const distScale = cm.isClone ? 0.65 : 1;
+      const tailAngleOffset = tailAngleOffsetRaw ?? 0;
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
+      const tailAng = angle + tailAngleOffset;
+      const cosT = Math.cos(tailAng);
+      const sinT = Math.sin(tailAng);
+      const tailWorldX = plan.hasArticulatedTail && !cm.isClone ? x - cosT * plan.tailOffset : x;
+      const tailWorldY = plan.hasArticulatedTail && !cm.isClone ? y - sinT * plan.tailOffset : y;
 
       const organs: MountedOrganState[] = cm.organs.map((node, idx) => {
         const spec = ORGAN_SPECS[node.organId];
@@ -544,8 +637,11 @@ export class SnapshotUnpacker {
         const limbMaxHp = cm.isClone ? Math.round(spec.limbMaxHp * 0.5) : spec.limbMaxHp;
         const localX = node.localX * distScale;
         const localY = node.localY * distScale;
-        const rx = localX * cos - localY * sin;
-        const ry = localX * sin + localY * cos;
+        const isTail = plan.hasArticulatedTail && !cm.isClone && node.mountSegment === "TAIL";
+        const useCos = isTail ? cosT : cos;
+        const useSin = isTail ? sinT : sin;
+        const rx = localX * useCos - localY * useSin;
+        const ry = localX * useSin + localY * useCos;
 
         const oHp = oTuple ? oTuple[0] : limbMaxHp;
         const severed = oTuple ? oTuple[1] === 1 : false;
@@ -556,6 +652,7 @@ export class SnapshotUnpacker {
         const superheated = oTuple ? oTuple[6] === 1 : false;
         const tipSpeed = oTuple ? oTuple[7] : 0;
         const telegraphTicks = oTuple ? (oTuple[8] ?? 0) : 0;
+        const voltaicCharge = oTuple ? (oTuple[9] ?? 0) : 0;
 
         const cdKey = `${id}:${node.nodeId}`;
         const prevCd = this.prevCooldowns.get(cdKey) ?? 0;
@@ -572,7 +669,7 @@ export class SnapshotUnpacker {
           localY,
           worldX: x + rx,
           worldY: y + ry,
-          worldAngle: angle + node.mountAngleRad,
+          worldAngle: (isTail ? tailAng : angle) + node.mountAngleRad,
           radius: cm.isClone ? spec.radius * 0.8 : spec.radius,
           mass: cm.isClone ? spec.mass * 0.5 : spec.mass,
           restitution: spec.restitution,
@@ -589,6 +686,7 @@ export class SnapshotUnpacker {
           tipSpeed,
           telegraphTicks,
           telegraphMaxTicks: SIM_CONFIG.heavyWeaponTelegraphTicks,
+          voltaicCharge,
         };
       });
 
@@ -642,6 +740,12 @@ export class SnapshotUnpacker {
         recentBlastHitTicks: 0,
         turnStaggerTicks: (flags & FLAG_TURN_STAGGER) !== 0 ? 1 : 0,
         slipstreamTicks: (flags & FLAG_SLIPSTREAM) !== 0 ? 1 : 0,
+        hydroDisruptTicks: (flags & FLAG_HYDRO_DISRUPT) !== 0 ? 1 : 0,
+        drifterRegrowTimerTicks: 0,
+        tailAngleOffset,
+        tailAngularVelocity: 0,
+        tailWorldX,
+        tailWorldY,
         hitFlashTicks,
         wobblePhase,
         wobbleAmp,
@@ -733,10 +837,37 @@ export class SnapshotUnpacker {
       sourceNodeId: t[2],
       targetCreatureId: t[3],
       targetToyId: t[4] > 0 ? t[4] : undefined,
+      anchorWorldX: t[7] === 1 ? t[8] : undefined,
+      anchorWorldY: t[7] === 1 ? t[9] : undefined,
+      electrified: t[10] === 1,
       restLength: t[5],
       stiffness: 92,
       damping: 7.5,
       ticksRemaining: t[6],
+    }));
+
+    const inkClouds: InkCloudEntity[] = (packed.ic ?? []).map((ic) => ({
+      id: ic[0],
+      ownerCreatureId: ic[1],
+      x: ic[2],
+      y: ic[3],
+      radius: ic[4],
+      ticksRemaining: ic[5],
+      maxTicks: ic[6],
+      ignitedTicks: ic[7],
+      hasWhirlpool: ic[8] === 1,
+    }));
+
+    const electricArcs: ElectricArcVisual[] = (packed.ea ?? []).map((ea) => ({
+      id: ea[0],
+      sourceCreatureId: ea[1],
+      x1: ea[2],
+      y1: ea[3],
+      x2: ea[4],
+      y2: ea[5],
+      kind: ARC_KINDS[ea[6]] ?? "DISCHARGE",
+      ticksRemaining: ea[7],
+      color: ea[8] || undefined,
     }));
 
     const cues: SimEventCue[] = packed.ev.map((ev) => ({
@@ -776,6 +907,8 @@ export class SnapshotUnpacker {
       arenaToys,
       edibleScrap,
       biomassBlooms,
+      inkClouds,
+      electricArcs,
       projectiles,
       tethers,
       winnerId: packed.w,
@@ -814,28 +947,42 @@ export function interpolateSnapshots(
     let x = nc.x;
     let y = nc.y;
     let angle = nc.angle;
+    let tailAngleOffset = nc.tailAngleOffset ?? 0;
 
     if (pc && pc.alive && nc.alive && ext === 0) {
       x = pc.x + (nc.x - pc.x) * t;
       y = pc.y + (nc.y - pc.y) * t;
       const dAng = wrapAngleRad(nc.angle - pc.angle);
       angle = pc.angle + dAng * t;
+      tailAngleOffset =
+        (pc.tailAngleOffset ?? 0) +
+        ((nc.tailAngleOffset ?? 0) - (pc.tailAngleOffset ?? 0)) * t;
     } else if (ext > 0 && nc.alive) {
       x = nc.x + nc.vx * ext;
       y = nc.y + nc.vy * ext;
       angle = nc.angle + nc.angularVelocity * ext;
     }
 
+    const plan = CORE_BODY_PLANS[nc.coreBodyPlan] ?? CORE_BODY_PLANS.DRIFTER;
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
+    const tailAng = angle + tailAngleOffset;
+    const cosT = Math.cos(tailAng);
+    const sinT = Math.sin(tailAng);
+    const tailWorldX = plan.hasArticulatedTail && !nc.isClone ? x - cosT * plan.tailOffset : x;
+    const tailWorldY = plan.hasArticulatedTail && !nc.isClone ? y - sinT * plan.tailOffset : y;
+
     const organs = nc.organs.map((o) => {
-      const rx = o.localX * cos - o.localY * sin;
-      const ry = o.localX * sin + o.localY * cos;
+      const isTail = plan.hasArticulatedTail && !nc.isClone && o.node.mountSegment === "TAIL";
+      const useCos = isTail ? cosT : cos;
+      const useSin = isTail ? sinT : sin;
+      const rx = o.localX * useCos - o.localY * useSin;
+      const ry = o.localX * useSin + o.localY * useCos;
       return {
         ...o,
         worldX: x + rx,
         worldY: y + ry,
-        worldAngle: angle + o.node.mountAngleRad,
+        worldAngle: (isTail ? tailAng : angle) + o.node.mountAngleRad,
       };
     });
 
@@ -844,6 +991,9 @@ export function interpolateSnapshots(
       x,
       y,
       angle,
+      tailAngleOffset,
+      tailWorldX,
+      tailWorldY,
       organs,
     };
   });

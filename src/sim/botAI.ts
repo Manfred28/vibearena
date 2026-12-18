@@ -17,12 +17,20 @@ export interface BotArchetypeMeta {
   title: string;
   tagline: string;
   difficulty: number; // 1..5
-  style: "SCORPION" | "MANTA" | "ANGLER" | "SQUID" | "TRAWLER";
+  style:
+    | "SCORPION"
+    | "MANTA"
+    | "ANGLER"
+    | "SQUID"
+    | "TRAWLER"
+    | "NAUTILUS"
+    | "SIPHON"
+    | "INKER";
 }
 
 /**
  * Builds a tailored Round-1 starter blueprint for the chosen Core Body-Plan
- * (fits cleanly within Dart: 12, Drifter: 14, or Leviathan: 17 starting Biomass).
+ * (fits cleanly within Dart: 12, Drifter: 14, Siphonophore: 14, Nautilus: 15, or Leviathan: 17 starting Biomass).
  */
 export function createStarterBlueprint(
   coreBodyPlan: CoreBodyPlanId = "DRIFTER"
@@ -80,6 +88,121 @@ export function createStarterBlueprint(
     };
   }
 
+  if (coreBodyPlan === "NAUTILUS") {
+    // All Depth-1 Core mounts strictly within |angle| <= 102 deg (outside rear 150 deg Pearl Carapace)
+    const n1 = buildAttachedNode({
+      nodeId: "n1",
+      parent: "CORE",
+      organId: "CHITIN_PLATE",
+      attachAngleRad: 44 * DEG,
+      coreBodyPlan: "NAUTILUS",
+    });
+    const n2 = buildAttachedNode({
+      nodeId: "n2",
+      parent: "CORE",
+      organId: "RECOIL_SPITTER",
+      attachAngleRad: -12 * DEG,
+      mountAngleRad: 0,
+      coreBodyPlan: "NAUTILUS",
+    });
+    const n3 = buildAttachedNode({
+      nodeId: "n3",
+      parent: n1,
+      organId: "BONE_SPIKE",
+      attachAngleRad: 16 * DEG,
+      coreBodyPlan: "NAUTILUS",
+    });
+    const n4 = buildAttachedNode({
+      nodeId: "n4",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: 96 * DEG,
+      mountAngleRad: 180 * DEG,
+      coreBodyPlan: "NAUTILUS",
+    });
+    const n5 = buildAttachedNode({
+      nodeId: "n5",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: -96 * DEG,
+      mountAngleRad: 180 * DEG,
+      coreBodyPlan: "NAUTILUS",
+    });
+    return {
+      id: "player-starter-nautilus",
+      name: "Abyssal Nautilus",
+      color: "#22d3ee",
+      coreBodyPlan: "NAUTILUS",
+      organs: [n1, n2, n3, n4, n5], // 13 / 15 Biomass
+      mutations: [],
+    };
+  }
+
+  if (coreBodyPlan === "SIPHONOPHORE") {
+    const n1 = buildAttachedNode({
+      nodeId: "n1",
+      parent: "CORE",
+      organId: "BONE_SPIKE",
+      attachAngleRad: 0,
+      coreBodyPlan: "SIPHONOPHORE",
+    });
+    const n2 = buildAttachedNode({
+      nodeId: "n2",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: 115 * DEG,
+      mountAngleRad: 180 * DEG,
+      coreBodyPlan: "SIPHONOPHORE",
+    });
+    const n3 = buildAttachedNode({
+      nodeId: "n3",
+      parent: "CORE",
+      organId: "JET_FLAGELLA",
+      attachAngleRad: -115 * DEG,
+      mountAngleRad: 180 * DEG,
+      coreBodyPlan: "SIPHONOPHORE",
+    });
+    const n4 = buildAttachedNode({
+      nodeId: "n4",
+      parent: "CORE",
+      organId: "CALCIFIED_SPINE",
+      attachAngleRad: 180 * DEG,
+      coreBodyPlan: "SIPHONOPHORE",
+      mountSegment: "TAIL",
+    });
+    const n5 = buildAttachedNode({
+      nodeId: "n5",
+      parent: n4,
+      organId: "BONE_SPIKE",
+      attachAngleRad: 180 * DEG,
+      coreBodyPlan: "SIPHONOPHORE",
+    });
+    const n6 = buildAttachedNode({
+      nodeId: "n6",
+      parent: "CORE",
+      organId: "VOLTAIC_NODE",
+      attachAngleRad: 110 * DEG,
+      coreBodyPlan: "SIPHONOPHORE",
+      mountSegment: "TAIL",
+    });
+    const n7 = buildAttachedNode({
+      nodeId: "n7",
+      parent: "CORE",
+      organId: "VOLTAIC_NODE",
+      attachAngleRad: -110 * DEG,
+      coreBodyPlan: "SIPHONOPHORE",
+      mountSegment: "TAIL",
+    });
+    return {
+      id: "player-starter-siphonophore",
+      name: "Abyssal Siphon",
+      color: "#22d3ee",
+      coreBodyPlan: "SIPHONOPHORE",
+      organs: [n1, n2, n3, n4, n5, n6, n7], // 13 / 14 Biomass
+      mutations: [],
+    };
+  }
+
   if (coreBodyPlan === "LEVIATHAN") {
     const n1 = buildAttachedNode({
       nodeId: "n1",
@@ -126,7 +249,7 @@ export function createStarterBlueprint(
     };
   }
 
-  // Default DRIFTER starter (11 / 14 Biomass)
+  // Default DRIFTER starter (12 / 14 Biomass)
   const n1 = buildAttachedNode({
     nodeId: "n1",
     parent: "CORE",
@@ -183,7 +306,8 @@ export const PLAYER_STARTER_BLUEPRINT: CreatureBlueprint = createStarterBlueprin
 
 /**
  * Uniform starting set for Multiplayer Draft Gauntlet (both humans and bots):
- * 1 front Bone Spike (horn) + 2 symmetric rear Jet Flagella (6 Biomass total).
+ * 1 front Bone Spike (horn) + 2 symmetric Jet Flagella (6 Biomass total),
+ * with safe flank angles for NAUTILUS (rear 150° shell lock) and SIPHONOPHORE (rear tail clearance).
  */
 export function createMultiplayerDraftStarterBlueprint(
   coreBodyPlan: CoreBodyPlanId = "DRIFTER"
@@ -195,18 +319,24 @@ export function createMultiplayerDraftStarterBlueprint(
     attachAngleRad: 0,
     coreBodyPlan,
   });
+  const jetAttachDeg =
+    coreBodyPlan === "NAUTILUS" ? 96 : coreBodyPlan === "SIPHONOPHORE" ? 116 : 145;
+  const jetMount =
+    coreBodyPlan === "NAUTILUS" || coreBodyPlan === "SIPHONOPHORE" ? 180 * DEG : undefined;
   const jetLeft = buildAttachedNode({
     nodeId: "n2",
     parent: "CORE",
     organId: "JET_FLAGELLA",
-    attachAngleRad: 145 * DEG,
+    attachAngleRad: jetAttachDeg * DEG,
+    mountAngleRad: jetMount,
     coreBodyPlan,
   });
   const jetRight = buildAttachedNode({
     nodeId: "n3",
     parent: "CORE",
     organId: "JET_FLAGELLA",
-    attachAngleRad: -145 * DEG,
+    attachAngleRad: -jetAttachDeg * DEG,
+    mountAngleRad: jetMount,
     coreBodyPlan,
   });
   return {
@@ -278,14 +408,7 @@ function buildScorpionWhipOrgans(): OrganNode[] {
     attachAngleRad: -102 * DEG,
     coreBodyPlan: core,
   });
-  const n9 = buildAttachedNode({
-    nodeId: "n9",
-    parent: n1,
-    organId: "BONE_SPIKE",
-    attachAngleRad: -18 * DEG, // Twin sleek Dart nose fang
-    coreBodyPlan: core,
-  });
-  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 17 Biomass, zero Large organs
+  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 15 Biomass, zero Large organs
 }
 
 function buildMantaJuggernautOrgans(): OrganNode[] {
@@ -383,33 +506,26 @@ function buildAbyssalAnglerOrgans(): OrganNode[] {
   });
   const n5 = buildAttachedNode({
     nodeId: "n5",
-    parent: n3,
-    organId: "BONE_SPIKE",
-    attachAngleRad: -20 * DEG, // Left pincer claw (SERRATED_RIPPER!)
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: 112 * DEG, // Armored starboard flank
     coreBodyPlan: core,
   });
   const n6 = buildAttachedNode({
     nodeId: "n6",
     parent: "CORE",
-    organId: "CHITIN_PLATE",
-    attachAngleRad: 112 * DEG, // Armored starboard flank
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 158 * DEG,
     coreBodyPlan: core,
   });
   const n7 = buildAttachedNode({
     nodeId: "n7",
     parent: "CORE",
     organId: "JET_FLAGELLA",
-    attachAngleRad: 158 * DEG,
-    coreBodyPlan: core,
-  });
-  const n8 = buildAttachedNode({
-    nodeId: "n8",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
     attachAngleRad: -148 * DEG,
     coreBodyPlan: core,
   });
-  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 22 Biomass
+  return [n1, n2, n3, n4, n5, n6, n7]; // 20 Biomass
 }
 
 function buildRocketSquidOrgans(): OrganNode[] {
@@ -538,10 +654,212 @@ function buildSeaMineTrawlerOrgans(): OrganNode[] {
   return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 24 Biomass
 }
 
+function buildNautilusBastionOrgans(): OrganNode[] {
+  // NAUTILUS core: Rear 150° Pearl Carapace + Faraday Chitin Bulwark + Anchored Howitzer (Bio-Anchor + Spitter) + Pendulum Scythe
+  const core: CoreBodyPlanId = "NAUTILUS";
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: 56 * DEG,
+    coreBodyPlan: core,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: n1,
+    organId: "VOLTAIC_NODE",
+    attachAngleRad: 22 * DEG, // FARADAY_SHELL!
+    coreBodyPlan: core,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "RECOIL_SPITTER",
+    attachAngleRad: -10 * DEG,
+    mountAngleRad: 0,
+    coreBodyPlan: core,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: "CORE",
+    organId: "BIO_ANCHOR",
+    attachAngleRad: -52 * DEG,
+    mountAngleRad: -28 * DEG, // Adjacent to n3 -> ANCHORED_HOWITZER!
+    coreBodyPlan: core,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: n4,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -20 * DEG, // PENDULUM_SCYTHE!
+    coreBodyPlan: core,
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 98 * DEG,
+    mountAngleRad: 180 * DEG,
+    coreBodyPlan: core,
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -96 * DEG,
+    mountAngleRad: 180 * DEG,
+    coreBodyPlan: core,
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: n1,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 82 * DEG,
+    coreBodyPlan: core,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 20 Biomass
+}
+
+function buildVoltSiphonOrgans(): OrganNode[] {
+  // SIPHONOPHORE twin-lobe core: Harpoon + Voltaic Tesla Tether + Twin-node electric tripwire + articulated tail stinger
+  const core: CoreBodyPlanId = "SIPHONOPHORE";
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "HARPOON_TENDRIL",
+    attachAngleRad: 0,
+    coreBodyPlan: core,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: "CORE",
+    organId: "VOLTAIC_NODE",
+    attachAngleRad: 58 * DEG, // Adjacent to n1 -> TESLA_TETHER!
+    coreBodyPlan: core,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "BONE_SPIKE",
+    attachAngleRad: -58 * DEG,
+    coreBodyPlan: core,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 116 * DEG,
+    mountAngleRad: 180 * DEG,
+    coreBodyPlan: core,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -116 * DEG,
+    mountAngleRad: 180 * DEG, // Adjacent to n3 -> SUPERHEATED_LANCE!
+    coreBodyPlan: core,
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: "CORE",
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 180 * DEG,
+    coreBodyPlan: core,
+    mountSegment: "TAIL",
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: n6,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 180 * DEG, // Articulated tail whip stinger!
+    coreBodyPlan: core,
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "VOLTAIC_NODE",
+    attachAngleRad: 115 * DEG, // Live electric tripwire to n2 across the nerve bridge!
+    coreBodyPlan: core,
+    mountSegment: "TAIL",
+  });
+  const n9 = buildAttachedNode({
+    nodeId: "n9",
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: -118 * DEG, // Tail rebound bumper
+    coreBodyPlan: core,
+    mountSegment: "TAIL",
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 19 Biomass
+}
+
+function buildAbyssalInkmawOrgans(): OrganNode[] {
+  // DRIFTER Neural Membrane core: Grinder Maw + Ink Vent (WHIRLPOOL_GULLET via core conduit) + Volatile Blister (DEPTH_CHARGE_PLUME)
+  const core: CoreBodyPlanId = "DRIFTER";
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "GRINDER_MAW",
+    attachAngleRad: 0,
+    coreBodyPlan: core,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: n1,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 0, // SERRATED_RIPPER!
+    coreBodyPlan: core,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "INK_VENT",
+    attachAngleRad: 74 * DEG,
+    mountAngleRad: 155 * DEG, // Linked to n1 via Drifter Core Conduit -> WHIRLPOOL_GULLET!
+    coreBodyPlan: core,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: n3,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: 110 * DEG, // DEPTH_CHARGE_PLUME!
+    coreBodyPlan: core,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: -76 * DEG,
+    coreBodyPlan: core,
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: n5,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -42 * DEG,
+    coreBodyPlan: core,
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 146 * DEG,
+    coreBodyPlan: core,
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -146 * DEG, // Adjacent to n5 -> PINBALL_THRUSTER!
+    coreBodyPlan: core,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 20 Biomass
+}
+
 /**
- * 5 Core-Matched Multi-Depth Branching Bot Archetypes.
- * Each matches its Core Body-Plan (DART / DRIFTER / LEVIATHAN), obeys S/M/L depth rules,
- * carries active proximity/graph/conduit synergies + 1 Core Mutation.
+ * 8 Core-Matched Multi-Depth Branching Bot Archetypes spanning all 5 Core Body Plans.
+ * Indices 0..4 preserve the original 5 Gauntlet rivals; indices 5..7 add Nautilus, Siphonophore & Inkmaw.
  */
 export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
   {
@@ -619,6 +937,51 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
       mutations: ["CHAIN_REACTION"],
     },
   },
+  {
+    title: "Nautilus Bastion",
+    tagline:
+      "Armored Nautilus shell with Faraday Bulwark, Bio-Anchor braced Howitzer, and Double-Tap Reflex.",
+    difficulty: 3,
+    style: "NAUTILUS",
+    blueprint: {
+      id: "bot-nautilus-bastion",
+      name: "Nautilus Bastion",
+      color: "#fbbf24",
+      coreBodyPlan: "NAUTILUS",
+      organs: buildNautilusBastionOrgans(),
+      mutations: ["DOUBLE_TAP_REFLEX"],
+    },
+  },
+  {
+    title: "Volt Siphon",
+    tagline:
+      "Articulated Siphonophore colony with Tesla Tether harpoon, live Voltaic tripwire, and tail whip stinger.",
+    difficulty: 4,
+    style: "SIPHON",
+    blueprint: {
+      id: "bot-volt-siphon",
+      name: "Volt Siphon",
+      color: "#c084fc",
+      coreBodyPlan: "SIPHONOPHORE",
+      organs: buildVoltSiphonOrgans(),
+      mutations: ["CENTRIFUGE_OVERCLOCK"],
+    },
+  },
+  {
+    title: "Abyssal Inkmaw",
+    tagline:
+      "Drifter neural hull linking Ink Vent Whirlpool Gullet, Depth-Charge Plume, and Serrated Maw.",
+    difficulty: 5,
+    style: "INKER",
+    blueprint: {
+      id: "bot-abyssal-inkmaw",
+      name: "Abyssal Inkmaw",
+      color: "#a855f7",
+      coreBodyPlan: "DRIFTER",
+      organs: buildAbyssalInkmawOrgans(),
+      mutations: ["KINETIC_VAMPIRISM"],
+    },
+  },
 ];
 
 type PilotStyle = BotArchetypeMeta["style"] | "ARTILLERY" | "CYCLONE" | "JOUSTER";
@@ -637,6 +1000,9 @@ function inferPilotStyle(self: CreatureEntity): PilotStyle {
   let hasHarpoon = false;
   let hasDepth3Whip = false;
   let hasForwardSpike = false;
+  let hasInkVent = false;
+  let hasBioAnchor = false;
+  let hasMaw = false;
 
   for (let i = 0; i < self.organs.length; i++) {
     const org = self.organs[i];
@@ -652,6 +1018,12 @@ function inferPilotStyle(self: CreatureEntity): PilotStyle {
       else if (fwdDiff < 75 * DEG) hasForwardSpitter = true;
     } else if (organId === "HARPOON_TENDRIL") {
       hasHarpoon = true;
+    } else if (organId === "INK_VENT") {
+      hasInkVent = true;
+    } else if (organId === "BIO_ANCHOR") {
+      hasBioAnchor = true;
+    } else if (organId === "GRINDER_MAW") {
+      hasMaw = true;
     } else if (organId === "BONE_SPIKE") {
       if (depth >= 3) hasDepth3Whip = true;
       if (Math.abs(wrapAngleRad(mountAngleRad)) < 60 * DEG) hasForwardSpike = true;
@@ -660,6 +1032,9 @@ function inferPilotStyle(self: CreatureEntity): PilotStyle {
 
   if (spinJets >= 2) return "CYCLONE";
   if (hasRearSpitter) return "SQUID";
+  if (self.coreBodyPlan === "NAUTILUS" && (hasForwardSpitter || hasBioAnchor)) return "NAUTILUS";
+  if (self.coreBodyPlan === "SIPHONOPHORE") return "SIPHON";
+  if (hasInkVent && (hasMaw || !hasForwardSpitter)) return "INKER";
   if (hasForwardSpitter) return "ARTILLERY";
   if (hasHarpoon) return "ANGLER";
   const hasSuperheated = self.activeSynergies.some((s) => s.id === "SUPERHEATED_LANCE");
@@ -674,7 +1049,7 @@ function inferPilotStyle(self: CreatureEntity): PilotStyle {
  * Pure deterministic Open-Water Bot AI using MOUSE_AIM world coordinates:
  * - Pursues Biomass Blooms (especially Golden Apex Bloom) & nearby Edible Scrap when injured/missing limbs
  * - Smoothly steers around Reef Rocks and avoids Spore Mines
- * - Whips tails, reels prey, or rear-rockets using realistic aimWorldX/aimWorldY
+ * - Whips tails, reels prey, slingshots off rocks with Bio-Anchor, zaps Voltaic arcs, and vents Ink Clouds
  */
 export function computeBotInput(
   self: CreatureEntity,
@@ -688,7 +1063,7 @@ export function computeBotInput(
     | "arenaToys"
     | "biomassBlooms"
     | "edibleScrap"
-  >
+  > & { projectiles?: SimSnapshot["projectiles"] }
 ): ControlInput {
   if (!self.alive) {
     return {
@@ -718,11 +1093,12 @@ export function computeBotInput(
   const outX = distFromCenter > 1e-4 ? self.x / distFromCenter : 1;
   const outY = distFromCenter > 1e-4 ? self.y / distFromCenter : 0;
 
-  // Obstacle avoidance (Reef Rocks & Spore Mines)
+  // Obstacle avoidance (Reef Rocks & Spore Mines) + nearest anchorable Reef Rock lookup
   let avoidX = 0;
   let avoidY = 0;
   let immediateMineThreat = false;
   const toys = snapshot.arenaToys ?? [];
+  let bestAnchorRock: { x: number; y: number; dist: number } | null = null;
 
   for (let i = 0; i < toys.length; i++) {
     const toy = toys[i];
@@ -732,6 +1108,9 @@ export function computeBotInput(
       const dx = self.x - toy.x;
       const dy = self.y - toy.y;
       const dist = Math.hypot(dx, dy);
+      if (dist > 110 && dist < 430 && (!bestAnchorRock || dist < bestAnchorRock.dist)) {
+        bestAnchorRock = { x: toy.x, y: toy.y, dist };
+      }
       const avoidR = toy.radius + self.boundingRadius + 46;
       if (dist < avoidR && dist > 1e-4) {
         const w = Math.pow(1 - dist / avoidR, 1.2) * 1.9;
@@ -862,6 +1241,11 @@ export function computeBotInput(
       (t.sourceCreatureId === self.id && t.targetCreatureId === target!.id) ||
       (t.targetCreatureId === self.id && t.sourceCreatureId === target!.id)
   );
+  const myTerrainAnchor = snapshot.tethers.find(
+    (t) => t.sourceCreatureId === self.id && t.anchorWorldX !== undefined
+  );
+  const hasAnchoredHowitzer = self.activeSynergies.some((s) => s.id === "ANCHORED_HOWITZER");
+  const hasPendulumScythe = self.activeSynergies.some((s) => s.id === "PENDULUM_SCYTHE");
 
   // If high-priority Bloom/Scrap is nearby and we aren't locked in point-blank melee, steer to grab it
   const pursuingForage =
@@ -980,6 +1364,83 @@ export function computeBotInput(
         firePrimary = targetDist < 160;
         break;
       }
+      case "NAUTILUS": {
+        // Nautilus Bastion: hold mid-range 220-360px, brace on Reef Rocks for Anchored Howitzer volleys,
+        // and briefly swing the 150° Pearl Carapace rear shell toward close rushers during recovery!
+        const isBroadside = cycleTick < 80;
+        if (myTerrainAnchor && hasAnchoredHowitzer && targetDist < 520 && targetDist > 130) {
+          // Stay braced and bombard target
+          moveX = tangX * 0.65;
+          moveY = tangY * 0.65;
+          firePrimary = Math.abs(angleDiff) < 0.45 && targetDist < 540;
+          boost = false;
+        } else if (isBroadside) {
+          const radial = targetDist < 215 ? -0.58 : targetDist > 365 ? 0.7 : 0.08;
+          moveX = dirToTargetX * radial + tangX * 0.8;
+          moveY = dirToTargetY * radial + tangY * 0.8;
+          firePrimary = Math.abs(angleDiff) < 0.44 && targetDist < 540;
+          boost = !immediateMineThreat && targetDist < 145 && !myTerrainAnchor;
+        } else {
+          // Shell-guard peel: turn armored rear shell toward close enemy while sliding laterally
+          const radial = targetDist < 220 ? -0.68 : 0.35;
+          moveX = dirToTargetX * radial + tangX * 0.85;
+          moveY = dirToTargetY * radial + tangY * 0.85;
+          if (targetDist < 210) {
+            aimWorldX = self.x - dirToTargetX * 260;
+            aimWorldY = self.y - dirToTargetY * 260;
+          }
+          boost = false;
+        }
+        break;
+      }
+      case "SIPHON": {
+        // Volt Siphon: fish with Tesla Harpoon at mid-range, then carve crisp S-turns to whip the rear tail lobe!
+        if (isTetheredToTarget) {
+          moveX = dirToTargetX * 0.72 + tangX * 0.7;
+          moveY = dirToTargetY * 0.72 + tangY * 0.7;
+          const whipAng = angleToTarget + Math.sin(snapshot.tick * 0.2) * 1.35;
+          aimWorldX = self.x + Math.cos(whipAng) * 260;
+          aimWorldY = self.y + Math.sin(whipAng) * 260;
+          boost = !immediateMineThreat && targetDist < 260;
+          firePrimary = targetDist < 175;
+        } else if (cycleTick < 76) {
+          const radial = targetDist < 175 ? -0.25 : targetDist > 330 ? 0.82 : 0.48;
+          moveX = dirToTargetX * radial + tangX * 0.78;
+          moveY = dirToTargetY * radial + tangY * 0.78;
+          if (targetDist < 225) {
+            const flick = Math.floor((snapshot.tick + self.id * 7) / 14) % 2 === 0 ? 1.45 : -1.45;
+            const whipAng = angleToTarget + flick;
+            aimWorldX = self.x + Math.cos(whipAng) * 260;
+            aimWorldY = self.y + Math.sin(whipAng) * 260;
+          }
+          firePrimary = (Math.abs(angleDiff) < 0.36 && targetDist < 470) || targetDist < 170;
+          boost = !immediateMineThreat && targetDist < 290 && targetDist > 110;
+        } else {
+          const radial = targetDist < 210 ? -0.5 : 0.45;
+          moveX = dirToTargetX * radial + tangX * 0.9;
+          moveY = dirToTargetY * radial + tangY * 0.9;
+          firePrimary = Math.abs(angleDiff) < 0.34 && targetDist < 460;
+          boost = false;
+        }
+        break;
+      }
+      case "INKER": {
+        // Abyssal Inkmaw / Depth Cuttle: skirmish aggressively, vent Ink Clouds to slow shots & vortex prey, detonate Blister!
+        const isDiving = cycleTick < 78;
+        if (isDiving) {
+          moveX = dirToTargetX * 0.92 + tangX * 0.32;
+          moveY = dirToTargetY * 0.92 + tangY * 0.32;
+          boost = !immediateMineThreat && targetDist < 260 && targetDist > 75;
+          firePrimary = targetDist < 185;
+        } else {
+          const radial = targetDist < 180 ? -0.52 : 0.6;
+          moveX = dirToTargetX * radial + tangX * 0.88;
+          moveY = dirToTargetY * radial + tangY * 0.88;
+          boost = !immediateMineThreat && targetDist < 175;
+          firePrimary = targetDist < 170;
+        }
+        break;
+      }
       case "ARTILLERY": {
         // Forward ranged artillery: hold 250-400px spacing, lead-aim, fire on cooldown, boost away if rushed
         const radial = targetDist < 245 ? -0.72 : targetDist > 400 ? 0.68 : 0.04;
@@ -990,12 +1451,38 @@ export function computeBotInput(
         break;
       }
       case "CYCLONE": {
-        // Spin-Jet Beyblade / Vortex Turret: hold boost to sustain high RPM & Centrifuge Overclock while pressuring
-        const radial = targetDist < 120 ? 0.45 : 0.85;
-        moveX = dirToTargetX * radial + tangX * 0.48;
-        moveY = dirToTargetY * radial + tangY * 0.48;
-        boost = !immediateMineThreat && targetDist < 380;
-        firePrimary = targetDist < 180;
+        // Spin-Jet Beyblade / Vortex Turret: hold boost to sustain high RPM & Centrifuge Overclock.
+        // Ranged Vortex Turrets (with Spitters) orbit mid-range and spray 360° bomb salvos; melee Spin Blades press in!
+        const isRangedTurret = self.organs.some(
+          (o) => !o.severed && o.node.organId === "RECOIL_SPITTER"
+        );
+        if (isRangedTurret) {
+          const radial = targetDist < 220 ? -0.68 : targetDist > 380 ? 0.72 : 0.05;
+          moveX = dirToTargetX * radial + tangX * 0.82;
+          moveY = dirToTargetY * radial + tangY * 0.82;
+          boost = !immediateMineThreat && targetDist < 540;
+          // Lead own spin across the heavy-weapon telegraph window so spinning Bomb Lobbers fire toward target!
+          const telegraphSec = SIM_CONFIG.heavyWeaponTelegraphTicks / SIM_CONFIG.tickRate;
+          let alignedSpitter = false;
+          for (let i = 0; i < self.organs.length; i++) {
+            const org = self.organs[i];
+            if (org.severed || org.disabledTicks > 0 || org.cooldownTicks > 0) continue;
+            if (org.node.organId === "RECOIL_SPITTER") {
+              const futureAngle = org.worldAngle + self.angularVelocity * telegraphSec;
+              if (Math.abs(wrapAngleRad(angleToTarget - futureAngle)) < 0.52) {
+                alignedSpitter = true;
+                break;
+              }
+            }
+          }
+          firePrimary = targetDist < 540 && alignedSpitter;
+        } else {
+          const radial = targetDist < 120 ? 0.45 : 0.85;
+          moveX = dirToTargetX * radial + tangX * 0.48;
+          moveY = dirToTargetY * radial + tangY * 0.48;
+          boost = !immediateMineThreat && targetDist < 380;
+          firePrimary = targetDist < 180;
+        }
         break;
       }
       case "JOUSTER": {
@@ -1017,13 +1504,72 @@ export function computeBotInput(
     }
   }
 
-  // Opportunistic aimed weapon fire for Harpoons & Spitters
+  // Terrain-anchor pendulum slingshot behavior for non-artillery Bio-Anchor builds (e.g. Reef Swinger)
+  if (myTerrainAnchor && !hasAnchoredHowitzer && myTerrainAnchor.anchorWorldX !== undefined && myTerrainAnchor.anchorWorldY !== undefined) {
+    const rx = self.x - myTerrainAnchor.anchorWorldX;
+    const ry = self.y - myTerrainAnchor.anchorWorldY;
+    const rLen = Math.hypot(rx, ry) || 1;
+    const orbitX = -ry / rLen;
+    const orbitY = rx / rLen;
+    // Pick tangential direction that swings toward target
+    const dotTarget = orbitX * dirToTargetX + orbitY * dirToTargetY;
+    const sign = dotTarget >= 0 ? 1 : -1;
+    moveX = orbitX * sign * 0.9 + dirToTargetX * 0.25;
+    moveY = orbitY * sign * 0.9 + dirToTargetY * 0.25;
+    const speed = Math.hypot(self.vx, self.vy);
+    const velTowardTarget =
+      speed > 1 ? (self.vx * dirToTargetX + self.vy * dirToTargetY) / speed : 0;
+    // Release cable for a tangent slingshot once moving briskly toward enemy or tether nearly done
+    if (
+      !immediateMineThreat &&
+      ((hasPendulumScythe && speed > 210 && velTowardTarget > 0.65 && targetDist < 340) ||
+        targetDist > 480)
+    ) {
+      boost = true;
+    }
+  }
+
+  // Detect approaching enemy projectiles so Ink Vent bots can defensively shroud against artillery
+  let incomingProjectileThreat = false;
+  const projectiles = snapshot.projectiles ?? [];
+  for (let i = 0; i < projectiles.length; i++) {
+    const p = projectiles[i];
+    if (p.ownerCreatureId === self.id) continue;
+    const dx = self.x - p.x;
+    const dy = self.y - p.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 240 && d > 1) {
+      const closing = (p.vx * dx + p.vy * dy) / d;
+      if (closing > 140) {
+        incomingProjectileThreat = true;
+        break;
+      }
+    }
+  }
+
+  // Opportunistic organ triggers for Harpoons, Spitters, Bio-Anchor, Voltaic Node, and Ink Vent
   for (let i = 0; i < self.organs.length; i++) {
     const org = self.organs[i];
     if (org.severed || org.disabledTicks > 0 || org.cooldownTicks > 0) continue;
-    if (org.node.organId === "RECOIL_SPITTER" || org.node.organId === "HARPOON_TENDRIL") {
+    const oid = org.node.organId;
+    if (oid === "RECOIL_SPITTER" || oid === "HARPOON_TENDRIL") {
+      if (style === "CYCLONE") continue;
       const aimDiff = Math.abs(wrapAngleRad(angleToTarget - org.worldAngle));
       if (aimDiff < 0.34 && targetDist < 480) {
+        firePrimary = true;
+      }
+    } else if (oid === "VOLTAIC_NODE") {
+      if ((org.voltaicCharge ?? 0) >= 55 && targetDist < 190) {
+        firePrimary = true;
+      }
+    } else if (oid === "INK_VENT") {
+      if (!immediateMineThreat && (incomingProjectileThreat || targetDist < 230)) {
+        boost = true;
+      }
+    } else if (oid === "BIO_ANCHOR" && !myTerrainAnchor && bestAnchorRock) {
+      const angToRock = Math.atan2(bestAnchorRock.y - org.worldY, bestAnchorRock.x - org.worldX);
+      const aimDiff = Math.abs(wrapAngleRad(angToRock - org.worldAngle));
+      if (aimDiff < 0.42 && targetDist < 540) {
         firePrimary = true;
       }
     }

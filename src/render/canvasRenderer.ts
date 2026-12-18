@@ -7,7 +7,10 @@ import type {
   CreatureBlueprint,
   CreatureEntity,
   EdibleScrapEntity,
+  ElectricArcVisual,
+  InkCloudEntity,
   MountedOrganState,
+  OrganDepth,
   OrganId,
   SimSnapshot,
 } from "../sim/types.ts";
@@ -198,7 +201,12 @@ export function renderArenaSnapshot(
   // 4. Physical Arena Toys (Abyssal Reef Rocks & Drifting Spore Mines)
   drawArenaToys(ctx, snapshot.arenaToys, timeSec);
 
-  // 5. Active Elastic Harpoon Tethers
+  // 4b. Ink Vent Viscous Fluid Clouds (slows projectiles & creatures, ignitable via Blisters)
+  if (snapshot.inkClouds && snapshot.inkClouds.length > 0) {
+    drawInkClouds(ctx, snapshot.inkClouds, timeSec);
+  }
+
+  // 5. Active Elastic Harpoon & Bio-Anchor Terrain Tethers
   drawTethers(ctx, snapshot, timeSec);
 
   // 6. Glowing Whip-Arc Motion Smears (behind creatures)
@@ -212,7 +220,12 @@ export function renderArenaSnapshot(
     drawCreature(ctx, c, timeSec, isTestDrive, isLocal);
   }
 
-  // 8. Projectiles (Acid Globs, Bomb Globs, Siege Slugs, Harpoons)
+  // 7b. Voltaic Electric Arcs (Tripwires, Discharges, Tesla Tethers)
+  if (snapshot.electricArcs && snapshot.electricArcs.length > 0) {
+    drawElectricArcs(ctx, snapshot.electricArcs, timeSec);
+  }
+
+  // 8. Projectiles (Acid Globs, Bomb Globs, Siege Slugs, Harpoons, Anchor Hooks)
   drawProjectiles(ctx, snapshot, timeSec);
 
   // 9. World-Space Aim Sightline & Reticle (MOUSE_AIM mode)
@@ -1011,6 +1024,173 @@ function drawArenaToys(
   }
 }
 
+function drawInkClouds(
+  ctx: CanvasRenderingContext2D,
+  clouds: readonly InkCloudEntity[],
+  timeSec: number
+): void {
+  for (let i = 0; i < clouds.length; i++) {
+    const cloud = clouds[i];
+    const fade = Math.max(0.12, Math.min(1, cloud.ticksRemaining / 45));
+    const isIgnited = cloud.ignitedTicks > 0;
+    const pulse = 1 + Math.sin(timeSec * (isIgnited ? 22 : 3.4) + cloud.id) * (isIgnited ? 0.06 : 0.03);
+    const r = cloud.radius * pulse;
+
+    ctx.save();
+    ctx.translate(cloud.x, cloud.y);
+    ctx.globalAlpha = fade;
+
+    // Deep abyssal violet-indigo fluid plume with radial falloff
+    const plumeGrad = ctx.createRadialGradient(0, 0, r * 0.14, 0, 0, r);
+    if (isIgnited) {
+      plumeGrad.addColorStop(0, "rgba(251, 113, 133, 0.56)");
+      plumeGrad.addColorStop(0.55, "rgba(168, 85, 247, 0.44)");
+      plumeGrad.addColorStop(1, "rgba(76, 29, 149, 0)");
+    } else {
+      plumeGrad.addColorStop(0, "rgba(49, 18, 92, 0.68)");
+      plumeGrad.addColorStop(0.58, "rgba(88, 28, 135, 0.44)");
+      plumeGrad.addColorStop(0.86, "rgba(59, 7, 100, 0.18)");
+      plumeGrad.addColorStop(1, "rgba(30, 27, 75, 0)");
+    }
+    ctx.fillStyle = plumeGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Organic drifting billowing lobes
+    for (let l = 0; l < 5; l++) {
+      const a = (l / 5) * Math.PI * 2 + timeSec * (cloud.hasWhirlpool ? 1.6 : 0.32) + cloud.id;
+      const dist = r * 0.44;
+      const lr = r * (0.42 + (l % 2) * 0.09);
+      ctx.fillStyle = isIgnited
+        ? "rgba(244, 114, 182, 0.16)"
+        : "rgba(126, 34, 206, 0.18)";
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * dist, Math.sin(a) * dist, lr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle swirling drag perimeter ring
+    ctx.strokeStyle = isIgnited
+      ? "rgba(253, 186, 116, 0.85)"
+      : cloud.hasWhirlpool
+      ? "rgba(216, 180, 254, 0.52)"
+      : "rgba(168, 85, 247, 0.34)";
+    ctx.lineWidth = isIgnited ? 3 : 1.8;
+    ctx.setLineDash(isIgnited ? [10, 6] : [14, 14]);
+    ctx.rotate(timeSec * (cloud.hasWhirlpool ? -2.2 : 0.45));
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.92, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // WHIRLPOOL_GULLET inward spiral vortex ribbons
+    if (cloud.hasWhirlpool) {
+      ctx.strokeStyle = "rgba(233, 213, 255, 0.42)";
+      ctx.lineWidth = 2;
+      ctx.lineCap = "round";
+      for (let arm = 0; arm < 3; arm++) {
+        ctx.save();
+        ctx.rotate((arm / 3) * Math.PI * 2 + timeSec * 2.8);
+        ctx.beginPath();
+        for (let s = 0; s <= 12; s++) {
+          const frac = s / 12;
+          const ang = frac * 2.6;
+          const rad = r * 0.82 * (1 - frac * 0.85);
+          const px = Math.cos(ang) * rad;
+          const py = Math.sin(ang) * rad;
+          if (s === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // DEPTH_CHARGE_PLUME ignited countdown ring
+    if (isIgnited) {
+      const fuseFrac = Math.max(
+        0,
+        Math.min(1, cloud.ignitedTicks / Math.max(1, SIM_CONFIG.synergyDepthChargeFuseTicks))
+      );
+      ctx.strokeStyle = "#fef08a";
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.65, -Math.PI / 2, -Math.PI / 2 + fuseFrac * Math.PI * 2);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+}
+
+function drawElectricArcs(
+  ctx: CanvasRenderingContext2D,
+  arcs: readonly ElectricArcVisual[],
+  timeSec: number
+): void {
+  for (let i = 0; i < arcs.length; i++) {
+    const a = arcs[i];
+    const dx = a.x2 - a.x1;
+    const dy = a.y2 - a.y1;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 4) continue;
+
+    const alpha = Math.max(0.15, Math.min(1, a.ticksRemaining / 10));
+    const ux = dx / dist;
+    const uy = dy / dist;
+    const nx = -uy;
+    const ny = ux;
+    const segments = Math.max(5, Math.min(14, Math.floor(dist / 22)));
+    const jitterAmp = a.kind === "TRIPWIRE" ? 6.5 : 11;
+    const flickerSeed = Math.floor(timeSec * 40) + a.id * 17;
+
+    const ptsX: number[] = [];
+    const ptsY: number[] = [];
+    for (let s = 0; s <= segments; s++) {
+      const frac = s / segments;
+      let offset = 0;
+      if (s > 0 && s < segments) {
+        const wave = Math.sin(flickerSeed * 1.37 + s * 4.71 + i * 2.3);
+        offset = wave * jitterAmp * Math.sin(frac * Math.PI);
+      }
+      ptsX.push(a.x1 + dx * frac + nx * offset);
+      ptsY.push(a.y1 + dy * frac + ny * offset);
+    }
+
+    ctx.save();
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Outer electric violet-indigo bloom
+    ctx.globalAlpha = alpha * 0.42;
+    ctx.strokeStyle = a.kind === "TETHER" ? "#a5b4fc" : "#818cf8";
+    ctx.lineWidth = a.kind === "TRIPWIRE" ? 6.5 : 9.5;
+    ctx.beginPath();
+    ctx.moveTo(ptsX[0], ptsY[0]);
+    for (let s = 1; s <= segments; s++) ctx.lineTo(ptsX[s], ptsY[s]);
+    ctx.stroke();
+
+    // Bright cyan-white arc core
+    ctx.globalAlpha = alpha * 0.96;
+    ctx.strokeStyle = "#e0e7ff";
+    ctx.lineWidth = a.kind === "TRIPWIRE" ? 1.8 : 2.5;
+    ctx.beginPath();
+    ctx.moveTo(ptsX[0], ptsY[0]);
+    for (let s = 1; s <= segments; s++) ctx.lineTo(ptsX[s], ptsY[s]);
+    ctx.stroke();
+
+    // Terminal crackle glow at endpoints
+    ctx.fillStyle = "#ffffff";
+    ctx.globalAlpha = alpha * 0.85;
+    ctx.beginPath();
+    ctx.arc(a.x1, a.y1, 3.2, 0, Math.PI * 2);
+    ctx.arc(a.x2, a.y2, 3.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
 function drawTethers(
   ctx: CanvasRenderingContext2D,
   snapshot: SimSnapshot,
@@ -1023,7 +1203,12 @@ function drawTethers(
 
     let bx = 0;
     let by = 0;
-    if (t.targetToyId && t.targetToyId > 0) {
+    const isTerrainAnchor =
+      t.anchorWorldX !== undefined && t.anchorWorldY !== undefined;
+    if (isTerrainAnchor) {
+      bx = t.anchorWorldX!;
+      by = t.anchorWorldY!;
+    } else if (t.targetToyId && t.targetToyId > 0) {
       const toy = snapshot.arenaToys.find((at) => at.id === t.targetToyId);
       if (!toy || toy.disabledTicks > 0) continue;
       bx = toy.x;
@@ -1041,27 +1226,35 @@ function drawTethers(
 
     const dist = Math.hypot(bx - ax, by - ay);
     const tension = Math.max(0, Math.min(1, (dist - t.restLength) / 220));
-    const strokeColor = tension > 0.55 ? "#fbbf24" : "#2dd4bf";
+    const strokeColor = t.electrified
+      ? "#818cf8"
+      : isTerrainAnchor
+      ? tension > 0.55
+        ? "#5eead4"
+        : "#14b8a6"
+      : tension > 0.55
+      ? "#fbbf24"
+      : "#2dd4bf";
 
     ctx.save();
     // Outer bioluminescent tendon glow
     ctx.strokeStyle = strokeColor;
-    ctx.globalAlpha = 0.24 + tension * 0.14;
-    ctx.lineWidth = 10 + tension * 3;
+    ctx.globalAlpha = (t.electrified ? 0.38 : 0.24) + tension * 0.14;
+    ctx.lineWidth = (t.electrified ? 12 : 10) + tension * 3;
     ctx.lineCap = "round";
     ctx.beginPath();
     ctx.moveTo(ax, ay);
     ctx.lineTo(bx, by);
     ctx.stroke();
 
-    // Vibrating organic sinew cable
+    // Vibrating organic sinew cable (or taut anchor cable)
     ctx.globalAlpha = 0.96;
-    ctx.lineWidth = 2.6 + tension * 1.6;
+    ctx.lineWidth = (isTerrainAnchor ? 3.0 : 2.6) + tension * 1.6;
     ctx.beginPath();
     const segments = 16;
     const perpX = dist > 1 ? -(by - ay) / dist : 0;
     const perpY = dist > 1 ? (bx - ax) / dist : 1;
-    const amp = (1 - tension * 0.65) * 5.2;
+    const amp = (1 - tension * 0.65) * (isTerrainAnchor ? 3.2 : 5.2);
     for (let s = 0; s <= segments; s++) {
       const frac = s / segments;
       const wave =
@@ -1073,8 +1266,27 @@ function drawTethers(
     }
     ctx.stroke();
 
+    // TESLA_TETHER crackling lightning filament overlay
+    if (t.electrified) {
+      ctx.strokeStyle = "#e0e7ff";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      for (let s = 0; s <= 10; s++) {
+        const frac = s / 10;
+        const j =
+          s > 0 && s < 10
+            ? Math.sin(timeSec * 48 + s * 3.7 + i) * 6.5 * Math.sin(frac * Math.PI)
+            : 0;
+        const px = ax + (bx - ax) * frac + perpX * j;
+        const py = ay + (by - ay) * frac + perpY * j;
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+
     // Traveling tension pulses gliding from target back to winch
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = t.electrified ? "#e0e7ff" : "#ffffff";
     for (let p = 0; p < 3; p++) {
       const frac = 1 - ((timeSec * (1.8 + tension * 1.4) + p / 3) % 1);
       const px = ax + (bx - ax) * frac;
@@ -1085,15 +1297,26 @@ function drawTethers(
       ctx.fill();
     }
 
-    // Latched barb anchor ring at target
+    // Latched barb or terrain clamp ring at target
     ctx.globalAlpha = 1;
     ctx.fillStyle = strokeColor;
     ctx.strokeStyle = "#ffffff";
-    ctx.lineWidth = 1.4;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(bx, by, 5.2, 0, Math.PI * 2);
+    ctx.arc(bx, by, isTerrainAnchor ? 7.2 : 5.2, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
+    if (isTerrainAnchor) {
+      ctx.strokeStyle = "#99f6e4";
+      ctx.lineWidth = 1.8;
+      for (let prong = 0; prong < 3; prong++) {
+        const pa = (prong / 3) * Math.PI * 2 + timeSec * 0.4;
+        ctx.beginPath();
+        ctx.moveTo(bx + Math.cos(pa) * 5, by + Math.sin(pa) * 5);
+        ctx.lineTo(bx + Math.cos(pa) * 11, by + Math.sin(pa) * 11);
+        ctx.stroke();
+      }
+    }
     ctx.restore();
   }
 }
@@ -1214,6 +1437,92 @@ function drawCreature(
     ctx.restore();
   }
 
+  // 0e. Voltaic Hydro-Disrupt crackling soft-CC halo
+  if (creature.hydroDisruptTicks > 0) {
+    const pulse = 0.68 + Math.sin(timeSec * 32 + creature.id) * 0.28;
+    const ringR = Math.max(creature.coreRadius + 12, creature.boundingRadius + 5);
+    ctx.save();
+    ctx.translate(creature.x, creature.y);
+    ctx.strokeStyle = `rgba(129, 140, 248, ${pulse.toFixed(2)})`;
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([7, 7]);
+    ctx.rotate(timeSec * 4.8);
+    ctx.beginPath();
+    ctx.arc(0, 0, ringR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  const plan = CORE_BODY_PLANS[creature.coreBodyPlan];
+
+  // 0f. Siphonophore Articulated Nerve Cord + Rear Pendulum Lobe (behind organs)
+  if (plan.hasArticulatedTail && plan.tailRadius) {
+    const tx = creature.tailWorldX;
+    const ty = creature.tailWorldY;
+    const tr = plan.tailRadius;
+    const tailAng = creature.angle + creature.tailAngleOffset;
+
+    // Flexible translucent muscular nerve bridge linking Core -> Tail Lobe
+    const dx = tx - creature.x;
+    const dy = ty - creature.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 4) {
+      const nx = -dy / dist;
+      const ny = dx / dist;
+      const mx = (creature.x + tx) * 0.5;
+      const my = (creature.y + ty) * 0.5;
+      ctx.save();
+      const bridgeGrad = ctx.createLinearGradient(creature.x, creature.y, tx, ty);
+      bridgeGrad.addColorStop(0, hexToRgba(creature.color, 0.72));
+      bridgeGrad.addColorStop(0.5, "#1e1b4b");
+      bridgeGrad.addColorStop(1, hexToRgba(creature.color, 0.78));
+      ctx.fillStyle = bridgeGrad;
+      ctx.beginPath();
+      ctx.moveTo(creature.x + nx * 8.5, creature.y + ny * 8.5);
+      ctx.quadraticCurveTo(mx + nx * 5.2, my + ny * 5.2, tx + nx * 7.5, ty + ny * 7.5);
+      ctx.lineTo(tx - nx * 7.5, ty - ny * 7.5);
+      ctx.quadraticCurveTo(mx - nx * 5.2, my - ny * 5.2, creature.x - nx * 8.5, creature.y - ny * 8.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = hexToRgba(creature.color, 0.62);
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      // Bioluminescent central nerve filament pulsing along bridge
+      ctx.strokeStyle = "#f0abfc";
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(creature.x, creature.y);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Articulated Rear Pendulum Lobe
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.rotate(tailAng);
+    const tailGrad = ctx.createRadialGradient(-tr * 0.25, -tr * 0.25, 2, 0, 0, tr * 1.15);
+    tailGrad.addColorStop(0, hexToRgba(creature.color, 0.76));
+    tailGrad.addColorStop(0.55, "#3b0764");
+    tailGrad.addColorStop(1, "#0b1322");
+    ctx.fillStyle = tailGrad;
+    ctx.strokeStyle = creature.hitFlashTicks > 0 ? "#ffffff" : creature.color;
+    ctx.lineWidth = isLocal ? 2.8 : 2.1;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, tr * 1.1, tr * 0.92, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Inner luminescent ganglion core inside rear lobe
+    ctx.fillStyle = "rgba(240, 171, 252, 0.55)";
+    ctx.beginPath();
+    ctx.arc(0, 0, tr * 0.36, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   // 1a. Smooth Tapered Organic Root-Collar Seams linking parent -> child branching nodes
   const organByNodeId = new Map<string, MountedOrganState>();
   const activeConduitSpineIds = new Set<string>();
@@ -1232,7 +1541,11 @@ function drawCreature(
     let py = creature.y;
     let pRadius = creature.coreRadius;
     let parentColor = creature.color;
-    if (org.node.parentId !== "CORE") {
+    if (org.node.parentId === "CORE" && org.node.mountSegment === "TAIL" && plan.hasArticulatedTail) {
+      px = creature.tailWorldX;
+      py = creature.tailWorldY;
+      pRadius = plan.tailRadius ?? creature.coreRadius * 0.65;
+    } else if (org.node.parentId !== "CORE") {
       const parent = organByNodeId.get(org.node.parentId);
       if (parent && !parent.severed) {
         px = parent.worldX;
@@ -1255,7 +1568,7 @@ function drawCreature(
     );
   }
 
-  // 1b. Live Glowing Proximity, Graph & 1-Hop Spine Conduit Synergy Links between active organs
+  // 1b. Live Glowing Proximity, Graph, 1-Hop Spine Conduit & Drifter Core Conduit Synergy Links
   for (let i = 0; i < creature.activeSynergies.length; i++) {
     const syn = creature.activeSynergies[i];
     const orgA = organByNodeId.get(syn.nodeIdA);
@@ -1275,15 +1588,19 @@ function drawCreature(
     ctx.save();
     ctx.strokeStyle = spec.color;
     ctx.globalAlpha = 0.58 + Math.sin(timeSec * 7 + i) * 0.22;
-    ctx.lineWidth = viaSpine ? 3.2 : 2.8;
+    ctx.lineWidth = viaSpine ? 3.2 : syn.viaCoreConduit ? 2.6 : 2.8;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.beginPath();
     ctx.moveTo(orgA.worldX, orgA.worldY);
     if (viaSpine && !viaSpine.severed) {
       ctx.lineTo(viaSpine.worldX, viaSpine.worldY);
+      ctx.lineTo(orgB.worldX, orgB.worldY);
+    } else if (syn.viaCoreConduit) {
+      ctx.quadraticCurveTo(creature.x, creature.y, orgB.worldX, orgB.worldY);
+    } else {
+      ctx.lineTo(orgB.worldX, orgB.worldY);
     }
-    ctx.lineTo(orgB.worldX, orgB.worldY);
     ctx.stroke();
     ctx.restore();
   }
@@ -1477,6 +1794,48 @@ function drawCreature(
   ctx.stroke();
   ctx.setLineDash([]);
 
+  // NAUTILUS Pearl-Amber Chambered Rear Armor Shell (150° rear arc)
+  if (creature.coreBodyPlan === "NAUTILUS") {
+    const halfArc = (plan.rearArmorArcRad || (150 * Math.PI) / 180) * 0.5;
+    const outerR = r + 7.5;
+    const innerR = r * 0.72;
+
+    ctx.save();
+    const shellGrad = ctx.createRadialGradient(-r * 0.4, -r * 0.2, 4, 0, 0, outerR);
+    shellGrad.addColorStop(0, "#fef3c7");
+    shellGrad.addColorStop(0.45, "#f59e0b");
+    shellGrad.addColorStop(0.82, "#92400e");
+    shellGrad.addColorStop(1, "#451a03");
+    ctx.fillStyle = shellGrad;
+    ctx.strokeStyle = "#fde68a";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR, Math.PI - halfArc, Math.PI + halfArc);
+    ctx.arc(0, 0, innerR, Math.PI + halfArc, Math.PI - halfArc, true);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Chambered shell septa ribs
+    ctx.strokeStyle = "rgba(255, 251, 235, 0.55)";
+    ctx.lineWidth = 1.5;
+    for (let s = -2; s <= 2; s++) {
+      const sa = Math.PI + s * (halfArc * 0.36);
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(sa) * innerR, Math.sin(sa) * innerR);
+      ctx.lineTo(Math.cos(sa) * outerR, Math.sin(sa) * outerR);
+      ctx.stroke();
+    }
+
+    // Subtle pearlescent rim sheen
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR - 2.6, Math.PI - halfArc * 0.82, Math.PI + halfArc * 0.82);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // Crisp player identification inner membrane ring
   if (isLocal) {
     ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
@@ -1582,7 +1941,7 @@ function drawOrganicRootCollar(
   childRadius: number,
   parentColor: string,
   childColor: string,
-  depth: 1 | 2 | 3
+  depth: OrganDepth
 ): void {
   const dx = cx - px;
   const dy = cy - py;
@@ -1673,10 +2032,19 @@ function drawMountedOrgan(
 ): void {
   // STATE 4: SEVERED — pulsing cauterized scar stub anchored on the parent surface until regrown
   if (organ.severed) {
+    const plan = CORE_BODY_PLANS[creature.coreBodyPlan];
     let parentX = creature.x;
     let parentY = creature.y;
     let parentR = creature.coreRadius;
-    if (organ.node.parentId !== "CORE") {
+    if (
+      organ.node.parentId === "CORE" &&
+      organ.node.mountSegment === "TAIL" &&
+      plan.hasArticulatedTail
+    ) {
+      parentX = creature.tailWorldX;
+      parentY = creature.tailWorldY;
+      parentR = plan.tailRadius ?? creature.coreRadius * 0.65;
+    } else if (organ.node.parentId !== "CORE") {
       const parent = organByNodeId.get(organ.node.parentId);
       if (!parent || parent.severed) return;
       parentX = parent.worldX;
@@ -2240,6 +2608,144 @@ function drawMountedOrgan(
       }
       break;
     }
+
+    case "BIO_ANCHOR": {
+      // Heavy Abyssal Terrain Grapnel — armored teal drum + 3-pronged articulated hook claw
+      const ready = organ.cooldownTicks === 0;
+      const podGrad = ctx.createRadialGradient(-3, -3, 1, -2, 0, r * 0.9);
+      podGrad.addColorStop(0, "#115e59");
+      podGrad.addColorStop(0.65, "#0f766e");
+      podGrad.addColorStop(1, "#042f2e");
+      ctx.fillStyle = podGrad;
+      ctx.strokeStyle = isFlashing ? "#ffffff" : "#5eead4";
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.arc(-2, 0, r * 0.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Reinforced spool ring
+      ctx.strokeStyle = "rgba(153, 246, 228, 0.5)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(-2, 0, r * 0.44, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Triple curved anchor grapnel flukes (+X forward)
+      ctx.strokeStyle = isFlashing ? "#ffffff" : ready ? "#99f6e4" : "#2dd4bf";
+      ctx.lineWidth = 2.4;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(2, 0);
+      ctx.lineTo(17, 0);
+      ctx.moveTo(15, 0);
+      ctx.quadraticCurveTo(13, -7, 7, -8.5);
+      ctx.moveTo(15, 0);
+      ctx.quadraticCurveTo(13, 7, 7, 8.5);
+      ctx.stroke();
+
+      ctx.fillStyle = ready ? "#f0fdfa" : "#5eead4";
+      ctx.beginPath();
+      ctx.arc(17.5, 0, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case "VOLTAIC_NODE": {
+      // Kinetic Bio-Capacitor Coil — luminous indigo bulb + twin electrodes + live charge glow
+      const chargeFrac = Math.max(0, Math.min(1, (organ.voltaicCharge ?? 0) / 100));
+      const charged = chargeFrac >= 0.55;
+      const pulse = 1 + Math.sin(timeSec * (charged ? 18 : 6) + index) * (charged ? 0.09 : 0.04);
+
+      if (chargeFrac > 0.12) {
+        const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, r * (1.4 + chargeFrac * 0.9));
+        glow.addColorStop(0, `rgba(199, 210, 254, ${(0.35 + chargeFrac * 0.55).toFixed(2)})`);
+        glow.addColorStop(0.55, `rgba(129, 140, 248, ${(0.22 + chargeFrac * 0.3).toFixed(2)})`);
+        glow.addColorStop(1, "rgba(129, 140, 248, 0)");
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * (1.4 + chargeFrac * 0.9), 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Twin arcing electrode prongs
+      ctx.strokeStyle = isFlashing || charged ? "#e0e7ff" : "#94a3b8";
+      ctx.lineWidth = 2.0;
+      ctx.lineCap = "round";
+      for (const sign of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(2, sign * (r * 0.55));
+        ctx.quadraticCurveTo(r * 0.9, sign * (r * 0.82), r * 1.18, sign * (r * 0.35));
+        ctx.stroke();
+      }
+
+      // Capacitor glass core bulb
+      const coilGrad = ctx.createRadialGradient(-2, -2, 1, 0, 0, r * 0.92 * pulse);
+      coilGrad.addColorStop(0, charged || isFlashing ? "#ffffff" : "#c7d2fe");
+      coilGrad.addColorStop(0.45, "#818cf8");
+      coilGrad.addColorStop(0.85, "#3730a3");
+      coilGrad.addColorStop(1, "#1e1b4b");
+      ctx.fillStyle = coilGrad;
+      ctx.strokeStyle = charged ? "#e0e7ff" : "#818cf8";
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.86 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Live internal charge arc ring (0..100%)
+      if (chargeFrac > 0.03) {
+        ctx.strokeStyle = charged ? "#ffffff" : "#c7d2fe";
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.56, -Math.PI / 2, -Math.PI / 2 + chargeFrac * Math.PI * 2);
+        ctx.stroke();
+      }
+      break;
+    }
+
+    case "INK_VENT": {
+      // Pressurized Abyssal Cuttlefish Ink Gland — bulbous violet sac + twin exhaust nozzles
+      const ready = organ.cooldownTicks === 0;
+      const squeeze = isFlashing ? 0.82 : 1 + Math.sin(timeSec * 5.8 + index) * 0.05;
+      ctx.scale(squeeze, 1 / Math.sqrt(squeeze));
+
+      // Twin rear-flared violet ink vent nozzles (+X outward)
+      ctx.fillStyle = "#3b0764";
+      ctx.strokeStyle = ready ? "#d8b4fe" : "#7e22ce";
+      ctx.lineWidth = 1.5;
+      for (const sign of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(2, sign * 2.5);
+        ctx.lineTo(r * 1.15, sign * 6.5);
+        ctx.lineTo(r * 1.15, sign * 1.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Bulbous ink sac reservoir
+      const inkGrad = ctx.createRadialGradient(-3, -3, 1, -1, 0, r * 0.95);
+      inkGrad.addColorStop(0, isFlashing ? "#f5d0fe" : "#c084fc");
+      inkGrad.addColorStop(0.45, "#7e22ce");
+      inkGrad.addColorStop(0.85, "#3b0764");
+      inkGrad.addColorStop(1, "#1e1b4b");
+      ctx.fillStyle = inkGrad;
+      ctx.strokeStyle = ready ? "#e9d5ff" : "#a855f7";
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.ellipse(-1, 0, r * 0.88, r * 0.78, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Glowing pressure-pore rings
+      ctx.fillStyle = "rgba(233, 213, 255, 0.7)";
+      ctx.beginPath();
+      ctx.arc(-2, -2.5, 2.2, 0, Math.PI * 2);
+      ctx.arc(2.5, 2.5, 1.7, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
   }
 
   ctx.globalAlpha = 1;
@@ -2371,7 +2877,8 @@ function drawProjectiles(
     const p = snapshot.projectiles[i];
     const angle = Math.atan2(p.vy, p.vx);
 
-    if (p.kind === "HARPOON") {
+    if (p.kind === "HARPOON" || p.kind === "ANCHOR_HOOK") {
+      const isAnchor = p.kind === "ANCHOR_HOOK";
       const owner = snapshot.creatures.find((c) => c.id === p.ownerCreatureId);
       if (owner && owner.alive) {
         const org = owner.organs.find(
@@ -2380,16 +2887,16 @@ function drawProjectiles(
         const ox = org ? org.worldX : owner.x;
         const oy = org ? org.worldY : owner.y;
         ctx.save();
-        ctx.strokeStyle = "rgba(45, 212, 191, 0.28)";
-        ctx.lineWidth = 6;
+        ctx.strokeStyle = isAnchor ? "rgba(20, 184, 166, 0.34)" : "rgba(45, 212, 191, 0.28)";
+        ctx.lineWidth = isAnchor ? 7 : 6;
         ctx.beginPath();
         ctx.moveTo(ox, oy);
         ctx.lineTo(p.x, p.y);
         ctx.stroke();
 
-        ctx.strokeStyle = "rgba(94, 234, 212, 0.85)";
-        ctx.lineWidth = 2.1;
-        ctx.setLineDash([6, 4]);
+        ctx.strokeStyle = isAnchor ? "rgba(153, 246, 228, 0.92)" : "rgba(94, 234, 212, 0.85)";
+        ctx.lineWidth = isAnchor ? 2.5 : 2.1;
+        ctx.setLineDash(isAnchor ? [8, 4] : [6, 4]);
         ctx.beginPath();
         ctx.moveTo(ox, oy);
         ctx.lineTo(p.x, p.y);
@@ -2400,17 +2907,36 @@ function drawProjectiles(
       ctx.save();
       ctx.translate(p.x, p.y);
       ctx.rotate(angle);
-      ctx.fillStyle = "#5eead4";
-      ctx.strokeStyle = "#ffffff";
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(14.5, 0);
-      ctx.lineTo(-4.5, -7);
-      ctx.lineTo(-1, 0);
-      ctx.lineTo(-4.5, 7);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+      if (isAnchor) {
+        // Heavy 3-pronged terrain grapnel hook
+        ctx.strokeStyle = "#99f6e4";
+        ctx.lineWidth = 2.8;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(-6, 0);
+        ctx.lineTo(13, 0);
+        ctx.moveTo(10, 0);
+        ctx.quadraticCurveTo(8, -8, 1, -10);
+        ctx.moveTo(10, 0);
+        ctx.quadraticCurveTo(8, 8, 1, 10);
+        ctx.stroke();
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(12.5, 0, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = "#5eead4";
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(14.5, 0);
+        ctx.lineTo(-4.5, -7);
+        ctx.lineTo(-1, 0);
+        ctx.lineTo(-4.5, 7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
       ctx.restore();
     } else if (p.kind === "BOMB_GLOB") {
       const pulse = 1 + Math.sin(timeSec * 26 + p.id) * 0.16;
@@ -2666,7 +3192,9 @@ export function renderBlueprintPreviewCanvas(
 
   const planId = blueprint.coreBodyPlan ?? "DRIFTER";
   const plan = CORE_BODY_PLANS[planId];
-  let maxReach: number = plan.radius;
+  let maxReach: number = plan.hasArticulatedTail
+    ? Math.max(plan.radius, (plan.tailOffset ?? 44) + (plan.tailRadius ?? 20) + 12)
+    : plan.radius;
   const fakeOrgans: MountedOrganState[] = blueprint.organs.map((node) => {
     const spec = ORGAN_SPECS[node.organId];
     const reach = Math.hypot(node.localX, node.localY) + spec.radius + 10;
@@ -2692,6 +3220,7 @@ export function renderBlueprintPreviewCanvas(
       synergyCooldownTicks: 0,
       superheated: false,
       tipSpeed: 0,
+      voltaicCharge: node.organId === "VOLTAIC_NODE" ? 65 : 0,
     };
   });
 
@@ -2728,7 +3257,7 @@ export function renderBlueprintPreviewCanvas(
     maxHp: plan.maxHp,
     organs: fakeOrgans,
     mutations: blueprint.mutations ?? [],
-    activeSynergies: computeActiveSynergies(blueprint.organs),
+    activeSynergies: computeActiveSynergies(blueprint.organs, planId),
     chainReactionCooldownTicks: 0,
     mitosisCooldownTicks: 0,
     vampirismSurgeTicks: 0,
@@ -2737,6 +3266,12 @@ export function renderBlueprintPreviewCanvas(
     recentBlastHitTicks: 0,
     turnStaggerTicks: 0,
     slipstreamTicks: 0,
+    hydroDisruptTicks: 0,
+    drifterRegrowTimerTicks: 0,
+    tailAngleOffset: 0,
+    tailAngularVelocity: 0,
+    tailWorldX: plan.hasArticulatedTail ? -(plan.tailOffset ?? 44) : 0,
+    tailWorldY: 0,
     hitFlashTicks: 0,
     wobblePhase: timeSec * 3,
     wobbleAmp: 0.045,

@@ -13,7 +13,7 @@ interface RosterEntry {
 }
 
 function buildUniqueRoster(): RosterEntry[] {
-  // Deduplicate shared archetypes (Scorpion Whip, Manta Ram, Rocket Squid) using their BOT_ARCHETYPES blueprints,
+  // Deduplicate shared archetypes using their BOT_ARCHETYPES blueprints,
   // plus the remaining unique BOT_ARCHETYPES and LAB_PRESETS.
   const entries: RosterEntry[] = [
     { name: "Hunter", shortName: "Hnt", bp: LAB_PRESETS.find((p) => p.label === "Hunter")!.bp },
@@ -23,9 +23,21 @@ function buildUniqueRoster(): RosterEntry[] {
     { name: "Abyssal Angler", shortName: "Ang", bp: BOT_ARCHETYPES[2].blueprint },
     { name: "Rocket Squid", shortName: "Squ", bp: BOT_ARCHETYPES[3].blueprint },
     { name: "Sea-Mine Trawler", shortName: "Trw", bp: BOT_ARCHETYPES[4].blueprint },
+    { name: "Nautilus Bastion", shortName: "Nau", bp: BOT_ARCHETYPES[5].blueprint },
+    { name: "Volt Siphon", shortName: "Vlt", bp: BOT_ARCHETYPES[6].blueprint },
+    { name: "Abyssal Inkmaw", shortName: "Ink", bp: BOT_ARCHETYPES[7].blueprint },
   ];
 
-  const coveredLabels = new Set(["Hunter", "Scorpion Whip", "Spin Blade", "Manta Ram", "Rocket Squid"]);
+  const coveredLabels = new Set([
+    "Hunter",
+    "Scorpion Whip",
+    "Spin Blade",
+    "Manta Ram",
+    "Rocket Squid",
+    "Nautilus Bastion",
+    "Volt Siphon",
+    "Abyssal Inkmaw",
+  ]);
   for (const preset of LAB_PRESETS) {
     if (coveredLabels.has(preset.label)) continue;
     entries.push({
@@ -170,15 +182,15 @@ function main(): void {
   console.log(`\nCompleted in ${elapsedSec}s.`);
 
   const uncountered = standings.filter((s) => s.countersFound === 0);
-  const highOutliers = standings.filter((s) => s.winPct > 78);
+  const highOutliers = standings.filter((s) => s.winPct > 75);
   const lowOutliers = standings.filter((s) => s.winPct < 20);
   if (uncountered.length > 0 || highOutliers.length > 0 || lowOutliers.length > 0) {
     console.log("\n[WARN] Balance flags detected:");
     if (uncountered.length) console.log(`  Uncountered: ${uncountered.map((u) => u.name).join(", ")}`);
-    if (highOutliers.length) console.log(`  >78% overall: ${highOutliers.map((u) => `${u.name}(${Math.round(u.winPct)}%)`).join(", ")}`);
+    if (highOutliers.length) console.log(`  >75% overall: ${highOutliers.map((u) => `${u.name}(${Math.round(u.winPct)}%)`).join(", ")}`);
     if (lowOutliers.length) console.log(`  <20% overall: ${lowOutliers.map((u) => `${u.name}(${Math.round(u.winPct)}%)`).join(", ")}`);
   } else {
-    console.log("\n[OK] All archetypes sit inside healthy balance bounds (20%-78%) with >50% counters.");
+    console.log("\n[OK] All archetypes sit inside healthy balance bounds (20%-75%) with >50% counters.");
   }
 }
 

@@ -119,14 +119,7 @@ function buildSiegeMortarOrgans(): OrganNode[] {
     attachAngleRad: 142 * DEG,
     coreBodyPlan: core,
   });
-  const n7 = buildAttachedNode({
-    nodeId: "n7",
-    parent: n1,
-    organId: "BONE_SPIKE",
-    attachAngleRad: 14 * DEG,
-    coreBodyPlan: core,
-  });
-  return [n1, n2, n3, n4, n5, n6, n7]; // 18 Biomass
+  return [n1, n2, n3, n4, n5, n6]; // 16 Biomass
 }
 
 function buildPlasmaLanceOrgans(): OrganNode[] {
@@ -220,38 +213,31 @@ function buildAbyssalMawOrgans(): OrganNode[] {
     nodeId: "n4",
     parent: n1,
     organId: "BONE_SPIKE",
-    attachAngleRad: 22 * DEG,
+    attachAngleRad: 0,
     coreBodyPlan: core,
   });
   const n5 = buildAttachedNode({
     nodeId: "n5",
-    parent: n1,
-    organId: "BONE_SPIKE",
-    attachAngleRad: -22 * DEG,
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: 102 * DEG,
     coreBodyPlan: core,
   });
   const n6 = buildAttachedNode({
     nodeId: "n6",
     parent: "CORE",
-    organId: "BUMPER_SAC",
-    attachAngleRad: 102 * DEG,
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 150 * DEG,
     coreBodyPlan: core,
   });
   const n7 = buildAttachedNode({
     nodeId: "n7",
     parent: "CORE",
     organId: "JET_FLAGELLA",
-    attachAngleRad: 150 * DEG,
-    coreBodyPlan: core,
-  });
-  const n8 = buildAttachedNode({
-    nodeId: "n8",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
     attachAngleRad: -146 * DEG,
     coreBodyPlan: core,
   });
-  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 21 Biomass
+  return [n1, n2, n3, n4, n5, n6, n7]; // 19 Biomass
 }
 
 function buildPinballRamOrgans(): OrganNode[] {
@@ -460,13 +446,171 @@ function buildVortexTurretOrgans(): OrganNode[] {
     attachAngleRad: 180 * DEG,
     coreBodyPlan: core,
   });
-  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 19 Biomass
+  const n9 = buildAttachedNode({
+    nodeId: "n9",
+    parent: n6,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -60 * DEG,
+    coreBodyPlan: core,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 21 Biomass
+}
+
+function buildReefSwingerOrgans(): OrganNode[] {
+  // DART core: Whipfoil Depth-4 Spine whip + Bio-Anchor Pendulum Scythe + Voltaic Node + twin Jets
+  const core: CoreBodyPlanId = "DART";
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "BIO_ANCHOR",
+    attachAngleRad: 12 * DEG,
+    coreBodyPlan: core,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: n1,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -18 * DEG, // PENDULUM_SCYTHE!
+    coreBodyPlan: core,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 82 * DEG, // Depth 1
+    coreBodyPlan: core,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: n3,
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 74 * DEG, // Depth 2
+    coreBodyPlan: core,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: n4,
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: 64 * DEG, // Depth 3
+    coreBodyPlan: core,
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: n5,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 50 * DEG, // Depth 4 — Dart Whipfoil!
+    coreBodyPlan: core,
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "VOLTAIC_NODE",
+    attachAngleRad: -70 * DEG,
+    coreBodyPlan: core,
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 146 * DEG,
+    coreBodyPlan: core,
+  });
+  const n9 = buildAttachedNode({
+    nodeId: "n9",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -142 * DEG,
+    coreBodyPlan: core,
+  });
+  const n10 = buildAttachedNode({
+    nodeId: "n10",
+    parent: n7,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -48 * DEG,
+    coreBodyPlan: core,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8, n9, n10]; // 18 Biomass
+}
+
+function buildDepthCuttleOrgans(): OrganNode[] {
+  // NAUTILUS core: Ink Vent + Volatile Blister (DEPTH_CHARGE_PLUME) + Maw (WHIRLPOOL_GULLET) + Faraday Bulwark + Twin Voltaic tripwire
+  const core: CoreBodyPlanId = "NAUTILUS";
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "INK_VENT",
+    attachAngleRad: 64 * DEG,
+    mountAngleRad: 135 * DEG,
+    coreBodyPlan: core,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: n1,
+    organId: "VOLATILE_BLISTER",
+    attachAngleRad: 74 * DEG, // DEPTH_CHARGE_PLUME!
+    coreBodyPlan: core,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "CHITIN_PLATE",
+    attachAngleRad: -48 * DEG,
+    coreBodyPlan: core,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: n3,
+    organId: "VOLTAIC_NODE",
+    attachAngleRad: -18 * DEG, // FARADAY_SHELL!
+    coreBodyPlan: core,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: "CORE",
+    organId: "GRINDER_MAW",
+    attachAngleRad: 8 * DEG, // Adjacent to n1 -> WHIRLPOOL_GULLET!
+    coreBodyPlan: core,
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: n5,
+    organId: "VOLTAIC_NODE",
+    attachAngleRad: 24 * DEG, // Live tripwire with n4!
+    coreBodyPlan: core,
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 98 * DEG,
+    mountAngleRad: 180 * DEG,
+    coreBodyPlan: core,
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -98 * DEG,
+    mountAngleRad: 180 * DEG,
+    coreBodyPlan: core,
+  });
+  const n9 = buildAttachedNode({
+    nodeId: "n9",
+    parent: n3,
+    organId: "BONE_SPIKE",
+    attachAngleRad: -70 * DEG,
+    coreBodyPlan: core,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 23 Biomass
 }
 
 function buildLabPresets(): LabPreset[] {
   const whip = BOT_ARCHETYPES[0].blueprint;
   const manta = BOT_ARCHETYPES[1].blueprint;
   const squid = BOT_ARCHETYPES[3].blueprint;
+  const nautilus = BOT_ARCHETYPES[5].blueprint;
+  const siphon = BOT_ARCHETYPES[6].blueprint;
+  const inkmaw = BOT_ARCHETYPES[7].blueprint;
 
   return [
     {
@@ -476,7 +620,7 @@ function buildLabPresets(): LabPreset[] {
     },
     {
       label: "Scorpion Whip",
-      description: "Dart (17 Bio) · Depth-3 Spine whip tail, Pinball Thruster, and Centrifuge Overclock",
+      description: "Dart (15 Bio) · Depth-3 Spine whip tail, Pinball Thruster, and Centrifuge Overclock",
       bp: {
         ...whip,
         id: "player-whip",
@@ -518,7 +662,7 @@ function buildLabPresets(): LabPreset[] {
     },
     {
       label: "Siege Mortar",
-      description: "Drifter (16 Bio) · Bulwark-braced piercing Siege Mortar artillery with Double-Tap Reflex",
+      description: "Drifter (14 Bio) · Bulwark-braced piercing Siege Mortar artillery with Double-Tap Reflex",
       bp: {
         id: "player-siege-mortar",
         name: "Siege Nautilus",
@@ -542,7 +686,7 @@ function buildLabPresets(): LabPreset[] {
     },
     {
       label: "Abyssal Maw",
-      description: "Leviathan (19 Bio) · Harpoon Meat Hook + Serrated Ripper shredder with Gravity Stomach",
+      description: "Leviathan (17 Bio) · Harpoon Meat Hook + Serrated Ripper shredder with Gravity Stomach",
       bp: {
         id: "player-abyssal-maw",
         name: "Abyssal Maw",
@@ -578,7 +722,7 @@ function buildLabPresets(): LabPreset[] {
     },
     {
       label: "Vortex Turret",
-      description: "Drifter (19 Bio) · High-RPM Spin-Jet Bomb Lobber turret with Centrifuge Overclock",
+      description: "Drifter (21 Bio) · High-RPM Spin-Jet Bomb Lobber turret with Centrifuge Overclock",
       bp: {
         id: "player-vortex-turret",
         name: "Vortex Turret",
@@ -586,6 +730,60 @@ function buildLabPresets(): LabPreset[] {
         coreBodyPlan: "DRIFTER",
         organs: buildVortexTurretOrgans(),
         mutations: ["CENTRIFUGE_OVERCLOCK"],
+      },
+    },
+    {
+      label: "Nautilus Bastion",
+      description: "Nautilus (20 Bio) · Rear 150° Pearl Shell, Faraday Bulwark, and Bio-Anchor braced Howitzer",
+      bp: {
+        ...nautilus,
+        id: "player-nautilus-bastion",
+        name: "Nautilus Bastion",
+        color: "#22d3ee",
+      },
+    },
+    {
+      label: "Volt Siphon",
+      description: "Siphonophore (19 Bio) · Articulated tail whip, Tesla Tether harpoon, and live Voltaic tripwire",
+      bp: {
+        ...siphon,
+        id: "player-volt-siphon",
+        name: "Volt Siphon",
+        color: "#22d3ee",
+      },
+    },
+    {
+      label: "Abyssal Inkmaw",
+      description: "Drifter (20 Bio) · Neural Membrane links Ink Vent Whirlpool Gullet, Depth-Charge Plume, and Maw",
+      bp: {
+        ...inkmaw,
+        id: "player-abyssal-inkmaw",
+        name: "Abyssal Inkmaw",
+        color: "#22d3ee",
+      },
+    },
+    {
+      label: "Reef Swinger",
+      description: "Dart (18 Bio) · Depth-4 Whipfoil spine tail + Bio-Anchor Pendulum Scythe rock slingshot",
+      bp: {
+        id: "player-reef-swinger",
+        name: "Reef Swinger",
+        color: "#22d3ee",
+        coreBodyPlan: "DART",
+        organs: buildReefSwingerOrgans(),
+        mutations: ["RIM_WALKER"],
+      },
+    },
+    {
+      label: "Depth Cuttle",
+      description: "Nautilus (23 Bio) · Whirlpool Maw, Depth-Charge Ink Plume, Faraday Shell, and Chain Reaction",
+      bp: {
+        id: "player-depth-cuttle",
+        name: "Depth Cuttle",
+        color: "#22d3ee",
+        coreBodyPlan: "NAUTILUS",
+        organs: buildDepthCuttleOrgans(),
+        mutations: ["CHAIN_REACTION"],
       },
     },
   ];

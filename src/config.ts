@@ -10,6 +10,9 @@ import type {
 export interface CoreBodyPlanSpec {
   id: CoreBodyPlanId;
   name: string;
+  roleTitle: string;
+  traitName: string;
+  traitShort: string;
   tagline: string;
   radius: number;
   mass: number;
@@ -18,6 +21,18 @@ export interface CoreBodyPlanSpec {
   cruiseMult: number;
   startBiomass: number;
   accentColor: string;
+  // Chassis-specific mechanical traits
+  maxSmallDepth: OrganDepth;
+  maxMediumDepth: OrganDepth;
+  lateralGripMult: number;
+  coreIsConduit: boolean;
+  passiveLimbRegrowTicks: number;
+  turnStaggerDurationMult: number;
+  rearArmorArcRad: number;     // Total arc around Math.PI (rear) protected by built-in carapace (0 if none)
+  rearArmorDR: number;         // Damage reduction fraction on rear core shell hits
+  hasArticulatedTail: boolean; // True for Siphonophore coupled pendulum rear lobe
+  tailRadius: number;
+  tailOffset: number;          // Rest distance behind front core center
 }
 
 export interface OrganSpec {
@@ -69,6 +84,24 @@ export interface OrganSpec {
   blisterExplosionDamage?: number;
   blisterRegrowTicks?: number;
   chitinDamageReduction?: number;
+  // Bio-Anchor parameters
+  anchorSpeed?: number;
+  anchorRangeTicks?: number;
+  anchorTetherTicks?: number;
+  anchorRestLength?: number;
+  anchorStiffness?: number;
+  anchorDamping?: number;
+  // Voltaic Node parameters
+  voltaicZapRange?: number;
+  voltaicZapDamage?: number;
+  voltaicZapKnockback?: number;
+  voltaicTripwireDamage?: number;
+  voltaicMinChargeToFire?: number;
+  voltaicHydroDisruptTicks?: number;
+  // Ink Vent parameters
+  inkCloudRadius?: number;
+  inkCloudDurationTicks?: number;
+  inkVentRecoilImpulse?: number;
 }
 
 export interface SynergySpec {
@@ -94,31 +127,65 @@ export const CORE_BODY_PLANS: Record<CoreBodyPlanId, CoreBodyPlanSpec> = {
   DART: {
     id: "DART",
     name: "Dart",
-    tagline: "Razor-fast whip hunter with high turn agility and lean core.",
+    roleTitle: "Agile Whip Hunter",
+    traitName: "Whipfoil",
+    traitShort: "Depth-4 Small tips · +18% turn grip",
+    tagline:
+      "Razor-fast whip hunter with high turn agility, tighter cornering grip, and Depth-4 Spine tips.",
     radius: 22,
     mass: 7,
-    maxHp: 215,
+    maxHp: 205,
     turnTorqueMult: 1.42,
     cruiseMult: 1.24,
     startBiomass: 12,
     accentColor: "#38bdf8",
+    maxSmallDepth: 4,
+    maxMediumDepth: 2,
+    lateralGripMult: 1.12,
+    coreIsConduit: false,
+    passiveLimbRegrowTicks: 0,
+    turnStaggerDurationMult: 1.0,
+    rearArmorArcRad: 0,
+    rearArmorDR: 0,
+    hasArticulatedTail: false,
+    tailRadius: 0,
+    tailOffset: 0,
   },
   DRIFTER: {
     id: "DRIFTER",
     name: "Drifter",
-    tagline: "Balanced abyssal hull built for versatile branching loadouts.",
+    roleTitle: "Synergy Predator",
+    traitName: "Neural Membrane",
+    traitShort: "Core links nearby D1 organs · regrows 1 limb/20s",
+    tagline:
+      "Balanced abyssal hull whose core conducts synergies across adjacent D1 organs and slowly regrows broken limbs.",
     radius: 30,
     mass: 11,
-    maxHp: 260,
+    maxHp: 245,
     turnTorqueMult: 1.0,
     cruiseMult: 1.0,
     startBiomass: 14,
     accentColor: "#22d3ee",
+    maxSmallDepth: 3,
+    maxMediumDepth: 2,
+    lateralGripMult: 1.0,
+    coreIsConduit: true,
+    passiveLimbRegrowTicks: 20 * 60,
+    turnStaggerDurationMult: 1.0,
+    rearArmorArcRad: 0,
+    rearArmorDR: 0,
+    hasArticulatedTail: false,
+    tailRadius: 0,
+    tailOffset: 0,
   },
   LEVIATHAN: {
     id: "LEVIATHAN",
     name: "Leviathan",
-    tagline: "Colossal armored dreadnought with high HP and starting Biomass.",
+    roleTitle: "Armored Dreadnought",
+    traitName: "Fortress Sockets",
+    traitShort: "Depth-3 Mediums · -50% Turn-Stagger",
+    tagline:
+      "Colossal dreadnought that supports Medium organs out to Depth 3 and shrugs off half of armor-crack stagger.",
     radius: 42,
     mass: 19,
     maxHp: 350,
@@ -126,6 +193,71 @@ export const CORE_BODY_PLANS: Record<CoreBodyPlanId, CoreBodyPlanSpec> = {
     cruiseMult: 0.78,
     startBiomass: 17,
     accentColor: "#f59e0b",
+    maxSmallDepth: 3,
+    maxMediumDepth: 3,
+    lateralGripMult: 1.0,
+    coreIsConduit: false,
+    passiveLimbRegrowTicks: 0,
+    turnStaggerDurationMult: 0.5,
+    rearArmorArcRad: 0,
+    rearArmorDR: 0,
+    hasArticulatedTail: false,
+    tailRadius: 0,
+    tailOffset: 0,
+  },
+  NAUTILUS: {
+    id: "NAUTILUS",
+    name: "Nautilus",
+    roleTitle: "Crescent Shell Bastion",
+    traitName: "Pearl Carapace",
+    traitShort: "Rear 150° shell (-55% dmg) · Front/flank mounts",
+    tagline:
+      "Spiral-shelled tactician with an innate armored rear carapace that deflects flank ambushes while focusing weapons forward.",
+    radius: 34,
+    mass: 15,
+    maxHp: 305,
+    turnTorqueMult: 0.86,
+    cruiseMult: 0.9,
+    startBiomass: 15,
+    accentColor: "#fbbf24",
+    maxSmallDepth: 3,
+    maxMediumDepth: 2,
+    lateralGripMult: 1.05,
+    coreIsConduit: false,
+    passiveLimbRegrowTicks: 0,
+    turnStaggerDurationMult: 0.75,
+    rearArmorArcRad: (150 * Math.PI) / 180,
+    rearArmorDR: 0.55,
+    hasArticulatedTail: false,
+    tailRadius: 0,
+    tailOffset: 0,
+  },
+  SIPHONOPHORE: {
+    id: "SIPHONOPHORE",
+    name: "Siphonophore",
+    roleTitle: "Twin-Lobe Whip Colony",
+    traitName: "Pendulum Colony",
+    traitShort: "Articulated rear lobe adds real swing whip speed",
+    tagline:
+      "Segmented dual-core organism whose coupled rear lobe whips through turns like a live double-pendulum.",
+    radius: 23,
+    mass: 9.5,
+    maxHp: 245,
+    turnTorqueMult: 1.18,
+    cruiseMult: 1.08,
+    startBiomass: 14,
+    accentColor: "#c084fc",
+    maxSmallDepth: 3,
+    maxMediumDepth: 2,
+    lateralGripMult: 1.06,
+    coreIsConduit: false,
+    passiveLimbRegrowTicks: 0,
+    turnStaggerDurationMult: 1.0,
+    rearArmorArcRad: 0,
+    rearArmorDR: 0,
+    hasArticulatedTail: true,
+    tailRadius: 17,
+    tailOffset: 44,
   },
 };
 
@@ -133,6 +265,8 @@ export const ALL_CORE_BODY_PLAN_IDS: readonly CoreBodyPlanId[] = [
   "DART",
   "DRIFTER",
   "LEVIATHAN",
+  "NAUTILUS",
+  "SIPHONOPHORE",
 ];
 
 export function getGauntletBiomassBudget(
@@ -157,11 +291,16 @@ export const SIM_CONFIG = {
   contactIterations: 3,
 
   // Freeform Branching Anatomy & Biomass Budget
-  maxBranchDepth: 3,
+  maxBranchDepth: 4,
   maxOrgansPerCreature: 16,
   organOverlapFactor: 0.85,        // Non-overlap threshold: dist >= (rA + rB) * 0.85
   organSnapEmbedFactor: 0.72,      // Organic surface snap distance: rParent + rChild * 0.72
   organProximitySynergyPad: 12,    // Proximity synergy triggers within rA + rB + 12px (or parent-child / 1-hop Spine)
+  drifterCoreConduitMaxAngleRad: (95 * Math.PI) / 180, // Drifter Neural Membrane links D1 organs within 95° around Core
+  siphonophoreTailMaxAngleRad: (58 * Math.PI) / 180,   // Max rear lobe hinge swing deflection
+  siphonophoreTailSpringK: 42,     // Spring stiffness pulling Siphonophore tail toward alignment
+  siphonophoreTailDamping: 6.4,    // Damping ratio preventing wild tail oscillation
+  siphonophoreTailCoupling: 0.85,  // Coupling gain from core turn/lateral accel into tail whip
   gauntletBiomassStart: 14,
   gauntletBiomassPerRound: 5,
   gauntletBiomassMax: 34,
@@ -331,8 +470,8 @@ export const SIM_CONFIG = {
   synergyReactiveCarapaceCooldownTicks: 130,
   synergyReactiveCarapaceImpulse: 9600,
   synergyReactiveCarapaceDamage: 20,
-  synergyMeatHookHealPerSec: 12,
-  synergyMeatHookBonusShred: 3.8,
+  synergyMeatHookHealPerSec: 7.5,
+  synergyMeatHookBonusShred: 2.6,
   synergyPinballTriggerSpeed: 120,
   synergyPinballSpinImpulse: 2200,
   synergyRipperSpinImpulse: 4200,
@@ -342,6 +481,28 @@ export const SIM_CONFIG = {
   synergySiegeRecoilMult: 0.45,
   synergySiegeBonusDamage: 2.5,
   synergySiegeCooldownMult: 1.3,
+  // New Organ Wave & Synergy Constants
+  voltaicHydroDisruptThrustMult: 0.7, // -30% thrust during soft Hydro-Disrupt (never a stun)
+  voltaicHydroDisruptCdMult: 0.78,    // Slows cooldown recovery ~22% while disrupted
+  voltaicTripwireMaxDist: 175,        // Max distance between two own Voltaic Nodes to form live arc wire
+  voltaicTripwireCooldownTicks: 22,   // Per-node tick cadence for tripwire zaps
+  inkCloudProjectileDragRate: 5.2,    // Strong fluid drag slowing enemy projectiles (~45% speed drop)
+  inkCloudProjectileDeflectAccel: 260,// Subtle swirling cross-deflection on enemy projectiles
+  inkCloudEnemyThrustMult: 0.82,      // -18% enemy thrust inside Ink Cloud
+  inkCloudMaxPerCreature: 2,
+  synergyPendulumDamageMult: 1.35,    // +35% spike whip dmg while Bio-Anchor is taut at speed
+  synergyPendulumSpinImpulse: 2100,
+  synergyPendulumMinSpeed: 185,
+  synergyAnchoredRecoilMult: 0.35,    // -65% spitter recoil while anchored
+  synergyAnchoredSpeedMult: 1.2,      // +20% projectile speed while anchored
+  synergyTeslaTetherPulseTicks: 18,   // Periodic shock pulse every 0.3s along electrified Harpoon
+  synergyTeslaTetherDamage: 4.5,
+  synergyFaradayChargeGain: 45,       // Blocking on Bulwark adds +45% charge to linked Voltaic Node
+  synergyFaradayCooldownTicks: 65,
+  synergyDepthChargeFuseTicks: 22,    // 0.36s readable telegraph before ignited Ink Cloud detonates
+  synergyDepthChargeDamage: 18,
+  synergyDepthChargeImpulse: 6200,
+  synergyWhirlpoolPullForce: 2600,    // Soft inward vortex pull on foes/scrap inside Maw-linked Ink Cloud
 
   // Rule-Bender Core Mutation tuning constants
   mutationCentrifugeMaxMult: 3.0,
@@ -567,6 +728,75 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     grinderSnareImpulse: 920,
     grinderTickCooldown: 11,
   },
+  BIO_ANCHOR: {
+    id: "BIO_ANCHOR",
+    name: "Bio-Anchor",
+    shortLabel: "Anchor",
+    sizeClass: "MEDIUM",
+    maxDepth: 2,
+    role: "Terrain Grapple & Brace",
+    keybindHint: "LMB / J / Shift",
+    description:
+      "Launches a barbed terrain hook that latches onto Reef Rocks or the Arena Rim. Orbit rocks for slingshot whips or brace heavy artillery against recoil.",
+    accentColor: "#14b8a6",
+    biomassCost: 3,
+    limbMaxHp: 60,
+    mass: 2.6,
+    radius: 13,
+    restitution: 0.5,
+    cooldownTicks: 76,
+    anchorSpeed: 1020,
+    anchorRangeTicks: 46,
+    anchorTetherTicks: 195,
+    anchorRestLength: 145,
+    anchorStiffness: 98,
+    anchorDamping: 7.2,
+  },
+  VOLTAIC_NODE: {
+    id: "VOLTAIC_NODE",
+    name: "Voltaic Node",
+    shortLabel: "Voltaic",
+    sizeClass: "SMALL",
+    maxDepth: 3,
+    role: "Kinetic Arc & Disrupt",
+    keybindHint: "Passive Wire / LMB",
+    description:
+      "Bio-capacitor that charges from speed, spin, and hits. Links twin nodes with a live electric tripwire or zaps nearby foes to briefly dampen enemy Jets.",
+    accentColor: "#818cf8",
+    biomassCost: 2,
+    limbMaxHp: 48,
+    mass: 1.8,
+    radius: 10.5,
+    restitution: 0.5,
+    cooldownTicks: 54,
+    voltaicZapRange: 175,
+    voltaicZapDamage: 11.5,
+    voltaicZapKnockback: 2200,
+    voltaicTripwireDamage: 8.5,
+    voltaicMinChargeToFire: 55,
+    voltaicHydroDisruptTicks: 54,
+  },
+  INK_VENT: {
+    id: "INK_VENT",
+    name: "Ink Vent",
+    shortLabel: "Ink Vent",
+    sizeClass: "MEDIUM",
+    maxDepth: 2,
+    role: "Fluid Drag Cloud",
+    keybindHint: "RMB / Space",
+    description:
+      "Pressurized siphon that vents a swirling 4.5s Ink Cloud with forward thrust kick. Enemy shots entering the cloud lose 45% speed and veer off-course.",
+    accentColor: "#a855f7",
+    biomassCost: 3,
+    limbMaxHp: 54,
+    mass: 2.3,
+    radius: 13,
+    restitution: 0.55,
+    cooldownTicks: 118,
+    inkCloudRadius: 128,
+    inkCloudDurationTicks: 270,
+    inkVentRecoilImpulse: 3800,
+  },
 };
 
 export const ALL_ORGAN_IDS: readonly OrganId[] = [
@@ -579,6 +809,9 @@ export const ALL_ORGAN_IDS: readonly OrganId[] = [
   "BUMPER_SAC",
   "CHITIN_PLATE",
   "GRINDER_MAW",
+  "BIO_ANCHOR",
+  "VOLTAIC_NODE",
+  "INK_VENT",
 ];
 
 export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
@@ -661,6 +894,66 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     shortRule: "Piercing 1.22x KB slug (1.3x CD); Bulwark braces 55% recoil",
     description:
       "Spitter launches a faster piercing slug with 1.22x knockback (+30% cooldown) while the linked Chitin Bulwark braces 55% of the self-recoil.",
+  },
+  PENDULUM_SCYTHE: {
+    id: "PENDULUM_SCYTHE",
+    name: "Pendulum Scythe",
+    organA: "BIO_ANCHOR",
+    organB: "BONE_SPIKE",
+    color: "#2dd4bf",
+    shortRule: "+35% whip dmg & spin while anchored at speed",
+    description:
+      "While your Bio-Anchor is latched to terrain and swinging past 185 px/s, the linked Bone Spike ignites for +35% damage and extra tangential whip spin.",
+  },
+  ANCHORED_HOWITZER: {
+    id: "ANCHORED_HOWITZER",
+    name: "Anchored Howitzer",
+    organA: "BIO_ANCHOR",
+    organB: "RECOIL_SPITTER",
+    color: "#34d399",
+    shortRule: "-65% recoil & +20% shot velocity while anchored",
+    description:
+      "While Bio-Anchor is braced on terrain, linked Recoil Spitters suffer 65% less recoil and fire 20% faster, longer-range projectiles.",
+  },
+  TESLA_TETHER: {
+    id: "TESLA_TETHER",
+    name: "Tesla Tether",
+    organA: "VOLTAIC_NODE",
+    organB: "HARPOON_TENDRIL",
+    color: "#818cf8",
+    shortRule: "Electrifies Harpoon cable for periodic shock pulses",
+    description:
+      "Linked Voltaic Node energizes your Harpoon cable, pulsing shock damage into tethered foes and disrupting anyone crossing the line.",
+  },
+  FARADAY_SHELL: {
+    id: "FARADAY_SHELL",
+    name: "Faraday Shell",
+    organA: "VOLTAIC_NODE",
+    organB: "CHITIN_PLATE",
+    color: "#60a5fa",
+    shortRule: "Bulwark blocks charge Voltaic +45% & fire arc counter",
+    description:
+      "Blocking an attack on Chitin Bulwark supercharges the linked Voltaic Node by +45% and unleashes a directional arc bolt back at the attacker.",
+  },
+  DEPTH_CHARGE_PLUME: {
+    id: "DEPTH_CHARGE_PLUME",
+    name: "Depth-Charge Plume",
+    organA: "INK_VENT",
+    organB: "VOLATILE_BLISTER",
+    color: "#e879f9",
+    shortRule: "Blister blasts ignite Ink Clouds into delayed shockwaves",
+    description:
+      "Triggering a Volatile Blister blast near an Ink Cloud ignites the entire plume after a brief 0.36s glow for a wide secondary shockwave.",
+  },
+  WHIRLPOOL_GULLET: {
+    id: "WHIRLPOOL_GULLET",
+    name: "Whirlpool Gullet",
+    organA: "INK_VENT",
+    organB: "GRINDER_MAW",
+    color: "#c084fc",
+    shortRule: "Ink Clouds swirl inward, pulling scrap & prey toward Maw",
+    description:
+      "Ink Clouds vented near Leviathan Maw form a gentle hydrodynamic vortex that pulls Edible Scrap and nearby foes toward your jaws.",
   },
 };
 

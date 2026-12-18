@@ -54,6 +54,7 @@ import {
   computeTotalBiomass,
   generateNextNodeId,
   getDescendantNodeIds,
+  getMaxDepthForOrgan,
   snapOrganToSurface,
   validateOrganPlacement,
 } from "../sim/organs.ts";
@@ -268,6 +269,7 @@ function buildMirroredCandidate(
     localY: Math.round(-primary.localY * 10) / 10,
     mountAngleRad: wrapAngleRad(-primary.mountAngleRad),
     depth: mirrorDepth,
+    mountSegment: primary.mountSegment,
   };
 
   const check = validateOrganPlacement(
@@ -315,11 +317,12 @@ function buildMovedSubtree(
 
   for (const child of descendants) {
     const newDepth = child.depth + depthDelta;
-    if (newDepth > SIM_CONFIG.maxBranchDepth) {
+    const childMaxDepth = getMaxDepthForOrgan(child.organId, coreBodyPlan);
+    if (newDepth > childMaxDepth) {
       return {
         shiftedDescendants: shifted,
         valid: false,
-        reason: "Child exceeds max depth 3",
+        reason: `Child exceeds max depth ${childMaxDepth}`,
       };
     }
     const movedChild: OrganNode = {
@@ -327,6 +330,7 @@ function buildMovedSubtree(
       localX: Math.round((child.localX + dx) * 10) / 10,
       localY: Math.round((child.localY + dy) * 10) / 10,
       depth: newDepth as OrganDepth,
+      mountSegment: snappedRoot.mountSegment,
     };
     const res = validateOrganPlacement(
       runningNodes,
@@ -542,6 +546,62 @@ function renderOrganGlyphSvg(organId: OrganId, r: number, accent: string): React
           <circle cx={r * 0.34} cy={r * 0.46} r={1.4} fill="#e2e8f0" />
         </g>
       );
+    case "BIO_ANCHOR":
+      return (
+        <g>
+          <circle cx={-r * 0.14} cy={0} r={r * 0.74} fill="#0f766e" stroke="#5eead4" strokeWidth={1.8} />
+          <circle cx={-r * 0.14} cy={0} r={r * 0.38} fill="none" stroke="#99f6e4" strokeOpacity={0.55} strokeWidth={1.2} />
+          <path
+            d={`M ${r * 0.16} 0 L ${r * 1.48} 0 M ${r * 1.24} 0 Q ${r * 1.05} ${-r * 0.65} ${r * 0.56} ${-r * 0.76} M ${r * 1.24} 0 Q ${r * 1.05} ${r * 0.65} ${r * 0.56} ${r * 0.76}`}
+            fill="none"
+            stroke="#99f6e4"
+            strokeWidth={2.2}
+            strokeLinecap="round"
+          />
+          <circle cx={r * 1.5} cy={0} r={2} fill="#f0fdfa" />
+        </g>
+      );
+    case "VOLTAIC_NODE":
+      return (
+        <g>
+          <path
+            d={`M ${r * 0.15} ${-r * 0.54} Q ${r * 0.85} ${-r * 0.82} ${r * 1.18} ${-r * 0.32} M ${r * 0.15} ${r * 0.54} Q ${r * 0.85} ${r * 0.82} ${r * 1.18} ${r * 0.32}`}
+            fill="none"
+            stroke="#c7d2fe"
+            strokeWidth={1.8}
+            strokeLinecap="round"
+          />
+          <circle cx={0} cy={0} r={r * 0.84} fill="#3730a3" stroke={accent} strokeWidth={1.9} />
+          <path
+            d={`M ${r * 0.1} ${-r * 0.48} L ${-r * 0.2} 0 L ${r * 0.22} 0 L ${-r * 0.1} ${r * 0.48}`}
+            fill="none"
+            stroke="#e0e7ff"
+            strokeWidth={1.7}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </g>
+      );
+    case "INK_VENT":
+      return (
+        <g>
+          <polygon
+            points={`${r * 0.15},${-r * 0.24} ${r * 1.15},${-r * 0.62} ${r * 1.15},${-r * 0.12}`}
+            fill="#3b0764"
+            stroke="#d8b4fe"
+            strokeWidth={1.2}
+          />
+          <polygon
+            points={`${r * 0.15},${r * 0.24} ${r * 1.15},${r * 0.62} ${r * 1.15},${r * 0.12}`}
+            fill="#3b0764"
+            stroke="#d8b4fe"
+            strokeWidth={1.2}
+          />
+          <ellipse cx={-r * 0.08} cy={0} rx={r * 0.84} ry={r * 0.74} fill="#581c87" stroke={accent} strokeWidth={1.8} />
+          <circle cx={-r * 0.24} cy={-r * 0.22} r={r * 0.18} fill="#e9d5ff" fillOpacity={0.75} />
+          <circle cx={r * 0.2} cy={r * 0.22} r={r * 0.13} fill="#e9d5ff" fillOpacity={0.6} />
+        </g>
+      );
   }
 }
 
@@ -667,8 +727,8 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
   }, [blueprint]);
 
   const activeSynergies = useMemo(
-    () => computeActiveSynergies(blueprint.organs),
-    [blueprint.organs]
+    () => computeActiveSynergies(blueprint.organs, corePlanId),
+    [blueprint.organs, corePlanId]
   );
 
   const previewSynergies = useMemo(() => {
@@ -683,8 +743,13 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
         ignore.add(id);
       }
     }
-    return previewSynergiesForCandidate(blueprint.organs, dragPreview.node, ignore);
-  }, [dragPreview, blueprint.organs]);
+    return previewSynergiesForCandidate(
+      blueprint.organs,
+      dragPreview.node,
+      ignore,
+      corePlanId
+    );
+  }, [dragPreview, blueprint.organs, corePlanId]);
 
   // Convert pointer client coords to SVG blueprint local space
   const clientToSvgLocal = useCallback(
@@ -765,7 +830,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
       const ignore = new Set<string>([existing.nodeId, ...descIds]);
       const oldParent =
         existing.parentId === "CORE"
-          ? { localX: 0, localY: 0 }
+          ? existing.mountSegment === "TAIL" && coreSpec.hasArticulatedTail
+            ? { localX: -(coreSpec.tailOffset ?? 44), localY: 0 }
+            : { localX: 0, localY: 0 }
           : blueprint.organs.find((n) => n.nodeId === existing.parentId) ?? {
               localX: 0,
               localY: 0,
@@ -1007,7 +1074,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
       if (!selectedNode) return;
       const parent =
         selectedNode.parentId === "CORE"
-          ? { localX: 0, localY: 0 }
+          ? selectedNode.mountSegment === "TAIL" && coreSpec.hasArticulatedTail
+            ? { localX: -(coreSpec.tailOffset ?? 44), localY: 0 }
+            : { localX: 0, localY: 0 }
           : blueprint.organs.find((n) => n.nodeId === selectedNode.parentId) ?? {
               localX: 0,
               localY: 0,
@@ -1599,6 +1668,10 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 <div className="text-[11px] text-slate-400 px-0.5 pb-1">
                   {mode === "GAUNTLET"
                     ? "Drag onto creature, or Digest unmounted parts for +1 Bio / Reroll."
+                    : corePlanId === "DART"
+                    ? "Drag or click · L: D1 · M: D1–2 · S: D1–4 (Dart)"
+                    : corePlanId === "LEVIATHAN"
+                    ? "Drag or click · L: D1 · M: D1–3 (Leviathan) · S: D1–3"
                     : "Drag or click to mount · L: Depth 1 · M: D1–2 · S: D1–3"}
                 </div>
 
@@ -1719,7 +1792,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                           <span className="font-sans truncate">{spec.role}</span>
                           <span className="shrink-0">
                             {sizeClassShort(spec.sizeClass)} · {spec.limbMaxHp} HP · D1
-                            {spec.maxDepth > 1 ? `–${spec.maxDepth}` : ""}
+                            {getMaxDepthForOrgan(organId, corePlanId) > 1
+                              ? `–${getMaxDepthForOrgan(organId, corePlanId)}`
+                              : ""}
                           </span>
                         </div>
                       </div>
@@ -1819,19 +1894,27 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
             }}
           />
 
-          {/* Top-Left Quiet Physics Readout */}
-          <div className="absolute top-3.5 left-4 z-10 flex items-center gap-3 text-[11px] font-mono tabular-nums text-slate-400 pointer-events-none">
-            <span>
-              HP <strong className="text-slate-200">{coreSpec.maxHp}</strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Mass <strong className="text-slate-200">{physicsStats.mass.toFixed(1)}</strong>
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>
-              Whip <strong className="text-cyan-300">{physicsStats.turnAccelDeg}°/s²</strong>
-            </span>
+          {/* Top-Left Quiet Physics & Core Trait Readout */}
+          <div className="absolute top-3 left-4 z-10 flex flex-col gap-0.5 pointer-events-none">
+            <div className="flex items-center gap-2.5 text-[11px] font-mono tabular-nums text-slate-400">
+              <span>
+                HP <strong className="text-slate-200">{coreSpec.maxHp}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Mass <strong className="text-slate-200">{physicsStats.mass.toFixed(1)}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Whip <strong className="text-cyan-300">{physicsStats.turnAccelDeg}°/s²</strong>
+              </span>
+            </div>
+            <div className="text-[10px] text-slate-400 max-w-sm truncate">
+              <span className="font-semibold" style={{ color: coreSpec.accentColor }}>
+                {coreSpec.traitName}:
+              </span>{" "}
+              {coreSpec.traitShort}
+            </div>
           </div>
 
           {/* Floating Resume Draft Prompt (When user clicked "Inspect Creature First") */}
@@ -1964,10 +2047,20 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 const parentNode =
                   node.parentId === "CORE" ? null : nodeById.get(node.parentId);
                 if (node.parentId !== "CORE" && !parentNode) return null;
-                const px = parentNode ? parentNode.localX : 0;
+                const isTailRoot =
+                  node.parentId === "CORE" &&
+                  node.mountSegment === "TAIL" &&
+                  Boolean(coreSpec.hasArticulatedTail);
+                const px = parentNode
+                  ? parentNode.localX
+                  : isTailRoot
+                  ? -(coreSpec.tailOffset ?? 44)
+                  : 0;
                 const py = parentNode ? parentNode.localY : 0;
                 const pR = parentNode
                   ? ORGAN_SPECS[parentNode.organId].radius
+                  : isTailRoot
+                  ? coreSpec.tailRadius ?? 20
                   : coreSpec.radius;
                 const cSpec = ORGAN_SPECS[node.organId];
                 const collarPath = buildTaperedCollarSvgPath(
@@ -2002,7 +2095,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 );
               })}
 
-              {/* Active Proximity, Graph & 1-Hop Spine Conduit Synergy Arcs */}
+              {/* Active Proximity, Graph, 1-Hop Spine Conduit & Drifter Core Conduit Synergy Arcs */}
               {activeSynergies.map((syn, idx) => {
                 if (
                   hiddenDragIds.has(syn.nodeIdA) ||
@@ -2020,27 +2113,57 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 const pts = viaSpine
                   ? `${a.localX},${a.localY} ${viaSpine.localX},${viaSpine.localY} ${b.localX},${b.localY}`
                   : `${a.localX},${a.localY} ${b.localX},${b.localY}`;
-                const mx = viaSpine ? viaSpine.localX : (a.localX + b.localX) * 0.5;
-                const my = viaSpine ? viaSpine.localY : (a.localY + b.localY) * 0.5;
+                const mx = viaSpine
+                  ? viaSpine.localX
+                  : syn.viaCoreConduit
+                  ? (a.localX + b.localX) * 0.25
+                  : (a.localX + b.localX) * 0.5;
+                const my = viaSpine
+                  ? viaSpine.localY
+                  : syn.viaCoreConduit
+                  ? (a.localY + b.localY) * 0.25
+                  : (a.localY + b.localY) * 0.5;
                 return (
                   <g key={`syn-arc-${idx}`} pointerEvents="none">
-                    <polyline
-                      points={pts}
-                      fill="none"
-                      stroke={spec.color}
-                      strokeOpacity={0.28}
-                      strokeWidth={5.5}
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                    <polyline
-                      points={pts}
-                      fill="none"
-                      stroke={spec.color}
-                      strokeWidth={1.7}
-                      strokeDasharray="4 3"
-                      strokeLinejoin="round"
-                    />
+                    {syn.viaCoreConduit ? (
+                      <>
+                        <path
+                          d={`M ${a.localX} ${a.localY} Q 0 0 ${b.localX} ${b.localY}`}
+                          fill="none"
+                          stroke={spec.color}
+                          strokeOpacity={0.28}
+                          strokeWidth={5.5}
+                          strokeLinecap="round"
+                        />
+                        <path
+                          d={`M ${a.localX} ${a.localY} Q 0 0 ${b.localX} ${b.localY}`}
+                          fill="none"
+                          stroke={spec.color}
+                          strokeWidth={1.7}
+                          strokeDasharray="4 3"
+                        />
+                      </>
+                    ) : (
+                      <>
+                        <polyline
+                          points={pts}
+                          fill="none"
+                          stroke={spec.color}
+                          strokeOpacity={0.28}
+                          strokeWidth={5.5}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                        <polyline
+                          points={pts}
+                          fill="none"
+                          stroke={spec.color}
+                          strokeWidth={1.7}
+                          strokeDasharray="4 3"
+                          strokeLinejoin="round"
+                        />
+                      </>
+                    )}
                     <circle
                       cx={mx}
                       cy={my}
@@ -2055,6 +2178,44 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
 
               {/* Core Organism Body */}
               <g pointerEvents="none">
+                {/* SIPHONOPHORE Articulated Nerve Bridge + Rear Pendulum Lobe */}
+                {coreSpec.hasArticulatedTail && coreSpec.tailRadius && (
+                  <g>
+                    <path
+                      d={`M 0 -7 Q ${-(coreSpec.tailOffset ?? 44) * 0.5} -4.5 ${-(coreSpec.tailOffset ?? 44)} -6.5 L ${-(coreSpec.tailOffset ?? 44)} 6.5 Q ${-(coreSpec.tailOffset ?? 44) * 0.5} 4.5 0 7 Z`}
+                      fill="#2e1065"
+                      stroke="#e879f9"
+                      strokeOpacity={0.65}
+                      strokeWidth={1.4}
+                    />
+                    <line
+                      x1={0}
+                      y1={0}
+                      x2={-(coreSpec.tailOffset ?? 44)}
+                      y2={0}
+                      stroke="#f0abfc"
+                      strokeWidth={1.8}
+                      strokeOpacity={0.85}
+                    />
+                    <ellipse
+                      cx={-(coreSpec.tailOffset ?? 44)}
+                      cy={0}
+                      rx={(coreSpec.tailRadius ?? 20) * 1.08}
+                      ry={(coreSpec.tailRadius ?? 20) * 0.92}
+                      fill="#2e1065"
+                      stroke="#e879f9"
+                      strokeWidth={2}
+                    />
+                    <circle
+                      cx={-(coreSpec.tailOffset ?? 44)}
+                      cy={0}
+                      r={(coreSpec.tailRadius ?? 20) * 0.36}
+                      fill="#f0abfc"
+                      fillOpacity={0.5}
+                    />
+                  </g>
+                )}
+
                 {corePlanId === "DART" && (
                   <>
                     <path
@@ -2080,9 +2241,51 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   cy={0}
                   r={coreSpec.radius}
                   fill="url(#labCoreGrad)"
-                  stroke="#a5f3fc"
+                  stroke={corePlanId === "SIPHONOPHORE" ? "#f0abfc" : corePlanId === "NAUTILUS" ? "#fde68a" : "#a5f3fc"}
                   strokeWidth={2}
                 />
+                {/* NAUTILUS 150-degree Chambered Rear Armor Shell (Mount-Locked Zone) */}
+                {corePlanId === "NAUTILUS" && (() => {
+                  const halfArc = (coreSpec.rearArmorArcRad || (150 * Math.PI) / 180) * 0.5;
+                  const outerR = coreSpec.radius + 7;
+                  const innerR = coreSpec.radius * 0.72;
+                  const a1 = Math.PI - halfArc;
+                  const a2 = Math.PI + halfArc;
+                  const x1 = Math.cos(a1) * outerR;
+                  const y1 = Math.sin(a1) * outerR;
+                  const x2 = Math.cos(a2) * outerR;
+                  const y2 = Math.sin(a2) * outerR;
+                  const ix2 = Math.cos(a2) * innerR;
+                  const iy2 = Math.sin(a2) * innerR;
+                  const ix1 = Math.cos(a1) * innerR;
+                  const iy1 = Math.sin(a1) * innerR;
+                  return (
+                    <g>
+                      <path
+                        d={`M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${outerR} ${outerR} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)} L ${ix2.toFixed(1)} ${iy2.toFixed(1)} A ${innerR} ${innerR} 0 0 0 ${ix1.toFixed(1)} ${iy1.toFixed(1)} Z`}
+                        fill="#92400e"
+                        fillOpacity={0.9}
+                        stroke="#fde68a"
+                        strokeWidth={2}
+                      />
+                      {[-2, -1, 0, 1, 2].map((s) => {
+                        const sa = Math.PI + s * (halfArc * 0.36);
+                        return (
+                          <line
+                            key={`rib-${s}`}
+                            x1={Math.cos(sa) * innerR}
+                            y1={Math.sin(sa) * innerR}
+                            x2={Math.cos(sa) * outerR}
+                            y2={Math.sin(sa) * outerR}
+                            stroke="#fef3c7"
+                            strokeOpacity={0.55}
+                            strokeWidth={1.2}
+                          />
+                        );
+                      })}
+                    </g>
+                  );
+                })()}
                 <circle
                   cx={0}
                   cy={0}
@@ -2282,7 +2485,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   {(() => {
                     const p =
                       dragPreview.node.parentId === "CORE"
-                        ? { localX: 0, localY: 0 }
+                        ? dragPreview.node.mountSegment === "TAIL" && coreSpec.hasArticulatedTail
+                          ? { localX: -(coreSpec.tailOffset ?? 44), localY: 0 }
+                          : { localX: 0, localY: 0 }
                         : nodeById.get(dragPreview.node.parentId);
                     if (!p) return null;
                     return (
@@ -2438,10 +2643,10 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
               </div>
             )}
 
-            {/* Quick Sandbox Presets (Compact bottom-left strip above inspector) */}
+            {/* Quick Sandbox Presets (Compact scrollable bottom-left strip above inspector) */}
             {mode !== "GAUNTLET" && (
-              <div className="absolute bottom-[74px] left-4 right-4 max-w-[calc(100%-2rem)] flex flex-wrap items-center gap-1 bg-[#07121c]/88 border border-slate-800/90 rounded-lg p-1">
-                <span className="text-[10px] text-slate-500 px-1.5 font-medium">
+              <div className="absolute bottom-[74px] left-4 right-4 max-w-[calc(100%-2rem)] flex items-center gap-1 overflow-x-auto bg-[#07121c]/88 border border-slate-800/90 rounded-lg p-1">
+                <span className="text-[10px] text-slate-500 px-1.5 font-medium shrink-0">
                   Presets
                 </span>
                 {LAB_PRESETS.map((preset) => (
@@ -2457,7 +2662,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                       onUpdateBlueprint(next);
                       setSelectedNodeId(next.organs[0]?.nodeId ?? null);
                     }}
-                    className="px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-cyan-200 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+                    className="px-2 py-1 rounded text-[11px] font-medium text-slate-300 hover:text-cyan-200 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     {preset.label}
                   </button>
@@ -2482,7 +2687,8 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                         </span>
                         <span className="text-[10px] font-mono tabular-nums text-slate-400 whitespace-nowrap">
                           {sizeClassShort(ORGAN_SPECS[selectedNode.organId].sizeClass)} · D
-                          {selectedNode.depth}/{ORGAN_SPECS[selectedNode.organId].maxDepth}{" "}
+                          {selectedNode.depth}/
+                          {getMaxDepthForOrgan(selectedNode.organId, corePlanId)}{" "}
                           · {ORGAN_SPECS[selectedNode.organId].biomassCost} Bio ·{" "}
                           {ORGAN_SPECS[selectedNode.organId].limbMaxHp} HP
                         </span>

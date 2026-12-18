@@ -15,7 +15,10 @@ export function hasMutation(
  * Combined cooldown tick multiplier from CENTRIFUGE_OVERCLOCK and Bloom Supercharge!
  */
 export function getCooldownSpeedMultiplier(
-  creature: Pick<CreatureEntity, "mutations" | "angularVelocity" | "superchargeTicks">
+  creature: Pick<
+    CreatureEntity,
+    "mutations" | "angularVelocity" | "superchargeTicks" | "hydroDisruptTicks"
+  >
 ): number {
   let mult = 1;
   if (hasMutation(creature, "CENTRIFUGE_OVERCLOCK")) {
@@ -27,6 +30,9 @@ export function getCooldownSpeedMultiplier(
   }
   if (creature.superchargeTicks > 0) {
     mult *= SIM_CONFIG.bloomSuperchargeCdMult;
+  }
+  if (creature.hydroDisruptTicks > 0) {
+    mult *= SIM_CONFIG.voltaicHydroDisruptCdMult;
   }
   return mult;
 }
@@ -66,6 +72,9 @@ export function getCreatureThrustMultiplier(creature: CreatureEntity): number {
   }
   if (creature.slipstreamTicks > 0) {
     mult *= SIM_CONFIG.wakeSlipstreamThrustMult;
+  }
+  if (creature.hydroDisruptTicks > 0) {
+    mult *= SIM_CONFIG.voltaicHydroDisruptThrustMult;
   }
   return mult;
 }

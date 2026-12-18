@@ -148,12 +148,19 @@ export function createCreatureEntity(params: {
         synergyCooldownTicks: 0,
         superheated: false,
         tipSpeed: 0,
+        voltaicCharge: node.organId === "VOLTAIC_NODE" ? 35 : undefined,
       };
     });
 
   const activeSynergies = isClone
     ? []
-    : computeActiveSynergies(organs.map((o) => o.node));
+    : computeActiveSynergies(
+        organs.map((o) => o.node),
+        planId
+      );
+
+  const tailOffset = !isClone && plan.hasArticulatedTail ? plan.tailOffset : 0;
+  const tailAng = params.angle + Math.PI;
 
   const creature: CreatureEntity = {
     id: params.id,
@@ -199,6 +206,12 @@ export function createCreatureEntity(params: {
     recentBlastHitTicks: 0,
     turnStaggerTicks: 0,
     slipstreamTicks: 0,
+    hydroDisruptTicks: 0,
+    drifterRegrowTimerTicks: 0,
+    tailAngleOffset: 0,
+    tailAngularVelocity: 0,
+    tailWorldX: tailOffset > 0 ? params.x + Math.cos(tailAng) * tailOffset : params.x,
+    tailWorldY: tailOffset > 0 ? params.y + Math.sin(tailAng) * tailOffset : params.y,
     hitFlashTicks: 0,
     wobblePhase: (params.id * 1.37) % (Math.PI * 2),
     wobbleAmp: 0.04,
@@ -321,12 +334,19 @@ export function respawnArenaToy(toy: ArenaToyEntity, x: number, y: number): void
  * across the Core + all active (non-severed, non-disabled) branching organs.
  */
 export function recomputeMassProperties(body: CreatureEntity): void {
+  const plan = CORE_BODY_PLANS[body.coreBodyPlan];
   const baseMass = body.isClone
     ? SIM_CONFIG.mutationMitosisCloneMass
     : body.coreMass;
   let totalMass = baseMass;
   let inertia = 0.5 * baseMass * body.coreRadius * body.coreRadius;
   let maxReach = body.coreRadius;
+
+  if (!body.isClone && plan.hasArticulatedTail) {
+    const tailReach = plan.tailOffset + plan.tailRadius;
+    if (tailReach > maxReach) maxReach = tailReach;
+    inertia += baseMass * 0.28 * (plan.tailOffset * plan.tailOffset * 0.35);
+  }
 
   for (let i = 0; i < body.organs.length; i++) {
     const organ = body.organs[i];
@@ -359,24 +379,49 @@ export function recomputeCreatureSynergies(body: CreatureEntity): void {
       activeNodes.push(body.organs[i].node);
     }
   }
-  body.activeSynergies = computeActiveSynergies(activeNodes);
+  body.activeSynergies = computeActiveSynergies(activeNodes, body.coreBodyPlan);
 }
 
 /**
- * Updates every mounted organ's world position, orientation, and tangential+linear tip speed.
+ * Updates every mounted organ's world position, orientation, and tangential+linear tip speed
+ * (including Siphonophore articulated rear pendulum lobe kinematics).
  */
 export function syncOrganWorldTransforms(body: CreatureEntity): void {
+  const plan = CORE_BODY_PLANS[body.coreBodyPlan];
+  const hasTail = !body.isClone && plan.hasArticulatedTail;
   const cos = Math.cos(body.angle);
   const sin = Math.sin(body.angle);
+
+  let tailCos = cos;
+  let tailSin = sin;
+  if (hasTail) {
+    const segAngle = body.angle + body.tailAngleOffset;
+    tailCos = Math.cos(segAngle);
+    tailSin = Math.sin(segAngle);
+    const rearAngle = segAngle + Math.PI;
+    body.tailWorldX = body.x + Math.cos(rearAngle) * plan.tailOffset;
+    body.tailWorldY = body.y + Math.sin(rearAngle) * plan.tailOffset;
+  } else {
+    body.tailWorldX = body.x;
+    body.tailWorldY = body.y;
+  }
+
   for (let i = 0; i < body.organs.length; i++) {
     const organ = body.organs[i];
-    const rx = organ.localX * cos - organ.localY * sin;
-    const ry = organ.localX * sin + organ.localY * cos;
+    const onTail = hasTail && organ.node.mountSegment === "TAIL";
+    const c = onTail ? tailCos : cos;
+    const s = onTail ? tailSin : sin;
+    const segAngle = onTail ? body.angle + body.tailAngleOffset : body.angle;
+    const omega = onTail
+      ? body.angularVelocity + body.tailAngularVelocity
+      : body.angularVelocity;
+    const rx = organ.localX * c - organ.localY * s;
+    const ry = organ.localX * s + organ.localY * c;
     organ.worldX = body.x + rx;
     organ.worldY = body.y + ry;
-    organ.worldAngle = body.angle + organ.node.mountAngleRad;
-    const vxPart = body.vx - body.angularVelocity * ry;
-    const vyPart = body.vy + body.angularVelocity * rx;
+    organ.worldAngle = segAngle + organ.node.mountAngleRad;
+    const vxPart = body.vx - omega * ry;
+    const vyPart = body.vy + omega * rx;
     organ.tipSpeed = Math.hypot(vxPart, vyPart);
   }
 }
@@ -485,6 +530,30 @@ export function applyForceToProjectile(
     proj.vx *= s;
     proj.vy *= s;
   }
+}
+
+/**
+ * Applies fluid drag & subtle swirling trajectory bend to a projectile inside an Ink Cloud.
+ */
+export function applyFluidDragToProjectile(
+  proj: ProjectileEntity,
+  dragRate: number,
+  deflectAccel: number,
+  cloudX: number,
+  cloudY: number,
+  dt: number
+): void {
+  const damp = Math.exp(-dragRate * dt);
+  proj.vx *= damp;
+  proj.vy *= damp;
+  const dx = proj.x - cloudX;
+  const dy = proj.y - cloudY;
+  const dist = Math.hypot(dx, dy) || 1;
+  // Swirling tangent deflection
+  const tx = -dy / dist;
+  const ty = dx / dist;
+  proj.vx += tx * deflectAccel * dt;
+  proj.vy += ty * deflectAccel * dt;
 }
 
 /**
@@ -613,10 +682,12 @@ export function applyCoreControlForces(
       const latX = -uy;
       const latY = ux;
       const vLat = body.vx * latX + body.vy * latY;
+      const gripMult = CORE_BODY_PLANS[body.coreBodyPlan]?.lateralGripMult ?? 1;
       const latForce =
         -vLat *
         body.totalMass *
         SIM_CONFIG.directionalLateralTractionRate *
+        gripMult *
         tractionWeight *
         clampedMag;
       applyForceAtWorldPoint(body, latX * latForce, latY * latForce, body.x, body.y);
@@ -773,28 +844,41 @@ function applyTetherSpringDamperForces(
 
     let targetCreature: CreatureEntity | undefined;
     let targetToy: ArenaToyEntity | undefined;
-    if (tether.targetToyId && tether.targetToyId > 0) {
-      for (let t = 0; t < arenaToys.length; t++) {
-        if (arenaToys[t].id === tether.targetToyId) {
-          targetToy = arenaToys[t];
-          break;
+    const isTerrainAnchor =
+      tether.anchorWorldX !== undefined && tether.anchorWorldY !== undefined;
+
+    if (!isTerrainAnchor) {
+      if (tether.targetToyId && tether.targetToyId > 0) {
+        for (let t = 0; t < arenaToys.length; t++) {
+          if (arenaToys[t].id === tether.targetToyId) {
+            targetToy = arenaToys[t];
+            break;
+          }
         }
-      }
-      if (!targetToy || targetToy.disabledTicks > 0) continue;
-    } else {
-      for (let c = 0; c < creatures.length; c++) {
-        if (creatures[c].id === tether.targetCreatureId) {
-          targetCreature = creatures[c];
-          break;
+        if (!targetToy || targetToy.disabledTicks > 0) continue;
+      } else {
+        for (let c = 0; c < creatures.length; c++) {
+          if (creatures[c].id === tether.targetCreatureId) {
+            targetCreature = creatures[c];
+            break;
+          }
         }
+        if (!targetCreature || !targetCreature.alive) continue;
       }
-      if (!targetCreature || !targetCreature.alive) continue;
     }
 
-    const bx = targetToy ? targetToy.x : targetCreature!.x;
-    const by = targetToy ? targetToy.y : targetCreature!.y;
-    const targetVx = targetToy ? targetToy.vx : targetCreature!.vx;
-    const targetVy = targetToy ? targetToy.vy : targetCreature!.vy;
+    const bx = isTerrainAnchor
+      ? tether.anchorWorldX!
+      : targetToy
+        ? targetToy.x
+        : targetCreature!.x;
+    const by = isTerrainAnchor
+      ? tether.anchorWorldY!
+      : targetToy
+        ? targetToy.y
+        : targetCreature!.y;
+    const targetVx = isTerrainAnchor ? 0 : targetToy ? targetToy.vx : targetCreature!.vx;
+    const targetVy = isTerrainAnchor ? 0 : targetToy ? targetToy.vy : targetCreature!.vy;
 
     const dx = bx - ax;
     const dy = by - ay;
@@ -823,10 +907,12 @@ function applyTetherSpringDamperForces(
     const fy = ny * forceMag;
 
     applyForceAtWorldPoint(source, fx, fy, ax, ay);
-    if (targetToy) {
-      applyForceToToy(targetToy, -fx, -fy);
-    } else if (targetCreature) {
-      applyForceAtWorldPoint(targetCreature, -fx, -fy, bx, by);
+    if (!isTerrainAnchor) {
+      if (targetToy) {
+        applyForceToToy(targetToy, -fx, -fy);
+      } else if (targetCreature) {
+        applyForceAtWorldPoint(targetCreature, -fx, -fy, bx, by);
+      }
     }
   }
 }
@@ -890,6 +976,7 @@ function applyScrapAbyssalCurrent(
 }
 
 function buildColliders(body: CreatureEntity): CircleCollider[] {
+  const plan = CORE_BODY_PLANS[body.coreBodyPlan];
   const list: CircleCollider[] = [
     {
       part: { kind: "CORE", organIndex: null, organId: null, nodeId: null },
@@ -899,6 +986,15 @@ function buildColliders(body: CreatureEntity): CircleCollider[] {
       restitution: body.coreRestitution,
     },
   ];
+  if (!body.isClone && plan.hasArticulatedTail) {
+    list.push({
+      part: { kind: "CORE", organIndex: null, organId: null, nodeId: null },
+      wx: body.tailWorldX,
+      wy: body.tailWorldY,
+      radius: plan.tailRadius,
+      restitution: body.coreRestitution,
+    });
+  }
   for (let i = 0; i < body.organs.length; i++) {
     const organ = body.organs[i];
     if (organ.severed || organ.disabledTicks > 0) continue;
@@ -1031,9 +1127,10 @@ export function stepPhysicsSubsteps(
       const body = creatures[i];
       if (!body.alive) continue;
 
+      const coreAlpha = body.torque * body.invInertia;
       body.vx += body.forceX * body.invMass * subDt;
       body.vy += body.forceY * body.invMass * subDt;
-      body.angularVelocity += body.torque * body.invInertia * subDt;
+      body.angularVelocity += coreAlpha * subDt;
 
       body.vx *= linearDragFactor;
       body.vy *= linearDragFactor;
@@ -1047,6 +1144,28 @@ export function stepPhysicsSubsteps(
 
       if (body.angle > Math.PI) body.angle -= Math.PI * 2;
       else if (body.angle < -Math.PI) body.angle += Math.PI * 2;
+
+      // Siphonophore articulated rear pendulum lobe spring-damper integration
+      const plan = CORE_BODY_PLANS[body.coreBodyPlan];
+      if (!body.isClone && plan.hasArticulatedTail) {
+        const tailAlpha =
+          -SIM_CONFIG.siphonophoreTailSpringK * body.tailAngleOffset -
+          SIM_CONFIG.siphonophoreTailDamping * body.tailAngularVelocity -
+          SIM_CONFIG.siphonophoreTailCoupling * coreAlpha;
+        body.tailAngularVelocity += tailAlpha * subDt;
+        const maxTailOmega = 14;
+        if (body.tailAngularVelocity > maxTailOmega) body.tailAngularVelocity = maxTailOmega;
+        else if (body.tailAngularVelocity < -maxTailOmega) body.tailAngularVelocity = -maxTailOmega;
+        body.tailAngleOffset += body.tailAngularVelocity * subDt;
+        const maxTailAngle = SIM_CONFIG.siphonophoreTailMaxAngleRad;
+        if (body.tailAngleOffset > maxTailAngle) {
+          body.tailAngleOffset = maxTailAngle;
+          if (body.tailAngularVelocity > 0) body.tailAngularVelocity *= -0.25;
+        } else if (body.tailAngleOffset < -maxTailAngle) {
+          body.tailAngleOffset = -maxTailAngle;
+          if (body.tailAngularVelocity < 0) body.tailAngularVelocity *= -0.25;
+        }
+      }
 
       body.forceX = 0;
       body.forceY = 0;

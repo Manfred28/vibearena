@@ -138,6 +138,49 @@ export const OrganIcon: React.FC<OrganIconProps> = ({
           <circle cx="16.6" cy="18.4" r="1.2" fill="#e2e8f0" />
         </svg>
       );
+    case "BIO_ANCHOR":
+      return (
+        <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className}>
+          <circle cx="9" cy="14" r="5.5" fill="#0f766e" stroke="#5eead4" strokeWidth="1.6" />
+          <circle cx="9" cy="14" r="2.6" stroke="#99f6e4" strokeWidth="1.1" opacity="0.7" />
+          <path
+            d="M12.5 14H24M21.5 14Q19.5 8.5 14.5 7.5M21.5 14Q19.5 19.5 14.5 20.5"
+            stroke="#99f6e4"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+          />
+          <circle cx="24" cy="14" r="1.8" fill="#f0fdfa" />
+        </svg>
+      );
+    case "VOLTAIC_NODE":
+      return (
+        <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className}>
+          <path
+            d="M14 8.5Q20 7 23.5 10.5M14 19.5Q20 21 23.5 17.5"
+            stroke="#c7d2fe"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+          />
+          <circle cx="13" cy="14" r="7.2" fill="#3730a3" stroke={color} strokeWidth="1.8" />
+          <path
+            d="M14 9.5L11.2 14.2H14.6L12 18.5"
+            stroke="#e0e7ff"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    case "INK_VENT":
+      return (
+        <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className}>
+          <path d="M14 11.5L23.5 8V12.5L14 13.5Z" fill="#3b0764" stroke="#d8b4fe" strokeWidth="1.2" />
+          <path d="M14 16.5L23.5 20V15.5L14 14.5Z" fill="#3b0764" stroke="#d8b4fe" strokeWidth="1.2" />
+          <ellipse cx="11.5" cy="14" rx="7.2" ry="6.2" fill="#581c87" stroke={color} strokeWidth="1.7" />
+          <circle cx="9.5" cy="12" r="1.8" fill="#e9d5ff" opacity="0.75" />
+          <circle cx="13.5" cy="16" r="1.3" fill="#e9d5ff" opacity="0.6" />
+        </svg>
+      );
   }
 };
 
@@ -215,6 +258,59 @@ export const CoreBodyPlanIcon: React.FC<CoreBodyPlanIconProps> = ({
         <circle cx="43.8" cy="25.5" r="2.1" fill="#bae6fd" />
         <circle cx="43" cy="38.5" r="3.8" fill="#020617" />
         <circle cx="43.8" cy="38.5" r="2.1" fill="#bae6fd" />
+      </svg>
+    );
+  }
+
+  if (planId === "NAUTILUS") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
+        {/* Chambered pearl-amber 150-degree rear armor shell */}
+        <path
+          d="M27 11A22 22 0 0 0 27 53L31 44A13 13 0 0 1 31 20Z"
+          fill="#92400e"
+          stroke="#fde68a"
+          strokeWidth="2.1"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M17 20L24 24M12 32H21M17 44L24 40"
+          stroke="#fef3c7"
+          strokeWidth="1.4"
+          strokeOpacity="0.65"
+        />
+        {/* Soft armored interior core */}
+        <circle cx="34" cy="32" r="17" fill="#182230" stroke={color} strokeWidth="2.1" />
+        <circle cx="31" cy="32" r="5.5" fill={color} fillOpacity="0.32" />
+        <circle cx="42" cy="26.5" r="3.2" fill="#020617" />
+        <circle cx="42.6" cy="26.5" r="1.8" fill="#fef3c7" />
+        <circle cx="42" cy="37.5" r="3.2" fill="#020617" />
+        <circle cx="42.6" cy="37.5" r="1.8" fill="#fef3c7" />
+      </svg>
+    );
+  }
+
+  if (planId === "SIPHONOPHORE") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" fill="none" className={className}>
+        {/* Flexible articulated nerve bridge */}
+        <path
+          d="M21 28Q30 29.5 38 27L38 37Q30 34.5 21 36Z"
+          fill="#3b0764"
+          stroke={color}
+          strokeWidth="1.5"
+        />
+        <line x1="18" y1="32" x2="42" y2="32" stroke="#f0abfc" strokeWidth="1.8" />
+        {/* Articulated rear pendulum lobe */}
+        <ellipse cx="16" cy="32" rx="10" ry="8.5" fill="#2e1065" stroke={color} strokeWidth="2" />
+        <circle cx="16" cy="32" r="3.4" fill="#f0abfc" fillOpacity="0.55" />
+        {/* Forward hydrozoan head lobe */}
+        <circle cx="44" cy="32" r="13.5" fill="#1e1b4b" stroke={color} strokeWidth="2.2" />
+        <circle cx="41" cy="32" r="4.5" fill={color} fillOpacity="0.38" />
+        <circle cx="49" cy="27.5" r="2.6" fill="#020617" />
+        <circle cx="49.5" cy="27.5" r="1.5" fill="#f5d0fe" />
+        <circle cx="49" cy="36.5" r="2.6" fill="#020617" />
+        <circle cx="49.5" cy="36.5" r="1.5" fill="#f5d0fe" />
       </svg>
     );
   }

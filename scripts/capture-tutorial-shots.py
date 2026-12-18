@@ -24,6 +24,9 @@ SCENES = [
     "telegraph",
     "billiard-mine",
     "maps-sudden-death",
+    "core-hulls",
+    "bio-anchor",
+    "voltaic-ink",
 ]
 
 

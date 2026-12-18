@@ -1,6 +1,14 @@
-import { ALL_SYNERGY_IDS, ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS, type SynergySpec } from "../config.ts";
+import {
+  ALL_SYNERGY_IDS,
+  CORE_BODY_PLANS,
+  ORGAN_SPECS,
+  SIM_CONFIG,
+  SYNERGY_SPECS,
+  type SynergySpec,
+} from "../config.ts";
 import type {
   ActiveSynergy,
+  CoreBodyPlanId,
   OrganId,
   OrganNode,
   SynergyId,
@@ -59,7 +67,29 @@ export function findSharedSpineConduit(
 }
 
 /**
- * Checks whether two organs form one of the 8 Proximity/Graph/Conduit Synergies.
+ * Drifter Neural Membrane check:
+ * Returns true if the core plan acts as a neural conduit and both nodes are Depth-1
+ * core-mounted organs within `SIM_CONFIG.drifterCoreConduitMaxAngleRad` of each other.
+ */
+export function areNodesCoreConduitLinked(
+  a: OrganNode,
+  b: OrganNode,
+  coreBodyPlan: CoreBodyPlanId = "DRIFTER"
+): boolean {
+  if (!CORE_BODY_PLANS[coreBodyPlan]?.coreIsConduit) return false;
+  if (a.nodeId === b.nodeId) return false;
+  if (a.parentId !== "CORE" || b.parentId !== "CORE") return false;
+  if (a.organId === "CALCIFIED_SPINE" || b.organId === "CALCIFIED_SPINE") return false;
+  const angA = Math.atan2(a.localY, a.localX);
+  const angB = Math.atan2(b.localY, b.localX);
+  let diff = angA - angB;
+  while (diff > Math.PI) diff -= Math.PI * 2;
+  while (diff < -Math.PI) diff += Math.PI * 2;
+  return Math.abs(diff) <= SIM_CONFIG.drifterCoreConduitMaxAngleRad;
+}
+
+/**
+ * Checks whether two organs form one of the Proximity/Graph/Conduit Synergies.
  */
 export function matchSynergyPair(a: OrganId, b: OrganId): SynergySpec | null {
   for (let i = 0; i < ALL_SYNERGY_IDS.length; i++) {
@@ -72,10 +102,13 @@ export function matchSynergyPair(a: OrganId, b: OrganId): SynergySpec | null {
 }
 
 /**
- * Computes all active Proximity, Parent-Child & 1-Hop Calcified Spine Conduit Synergies
- * across active OrganNodes (strictly deduplicated per undirected pair).
+ * Computes all active Proximity, Parent-Child, 1-Hop Calcified Spine Conduit,
+ * and Drifter Core Neural Membrane Synergies across active OrganNodes.
  */
-export function computeActiveSynergies(organs: readonly OrganNode[]): ActiveSynergy[] {
+export function computeActiveSynergies(
+  organs: readonly OrganNode[],
+  coreBodyPlan: CoreBodyPlanId = "DRIFTER"
+): ActiveSynergy[] {
   const active: ActiveSynergy[] = [];
   for (let i = 0; i < organs.length; i++) {
     const nodeA = organs[i];
@@ -89,8 +122,10 @@ export function computeActiveSynergies(organs: readonly OrganNode[]): ActiveSyne
 
       const direct = areNodesAdjacent(nodeA, nodeB);
       const viaSpine = direct ? null : findSharedSpineConduit(nodeA, nodeB, organs);
+      const viaCore =
+        !direct && viaSpine === null && areNodesCoreConduitLinked(nodeA, nodeB, coreBodyPlan);
 
-      if (direct || viaSpine !== null) {
+      if (direct || viaSpine !== null || viaCore) {
         active.push({
           id: match.id,
           nodeIdA: nodeA.nodeId,
@@ -98,6 +133,7 @@ export function computeActiveSynergies(organs: readonly OrganNode[]): ActiveSyne
           organA: nodeA.organId,
           organB: nodeB.organId,
           viaSpineNodeId: viaSpine ?? undefined,
+          viaCoreConduit: viaCore || undefined,
         });
       }
     }
@@ -166,11 +202,13 @@ export function getPossibleSynergiesForOrgan(organId: OrganId): Array<{
 export function previewSynergiesForCandidate(
   existingNodes: readonly OrganNode[],
   candidate: OrganNode,
-  ignoreNodeIds?: ReadonlySet<string>
+  ignoreNodeIds?: ReadonlySet<string>,
+  coreBodyPlan: CoreBodyPlanId = "DRIFTER"
 ): Array<{
   neighborNode: OrganNode;
   synergy: SynergySpec;
   viaSpineNodeId?: string;
+  viaCoreConduit?: boolean;
 }> {
   const filteredExisting = existingNodes.filter(
     (n) => n.nodeId !== candidate.nodeId && !ignoreNodeIds?.has(n.nodeId)
@@ -180,6 +218,7 @@ export function previewSynergiesForCandidate(
     neighborNode: OrganNode;
     synergy: SynergySpec;
     viaSpineNodeId?: string;
+    viaCoreConduit?: boolean;
   }> = [];
 
   for (let i = 0; i < filteredExisting.length; i++) {
@@ -188,11 +227,14 @@ export function previewSynergiesForCandidate(
     if (!match) continue;
     const direct = areNodesAdjacent(candidate, other);
     const viaSpine = direct ? null : findSharedSpineConduit(candidate, other, combined);
-    if (direct || viaSpine !== null) {
+    const viaCore =
+      !direct && viaSpine === null && areNodesCoreConduitLinked(candidate, other, coreBodyPlan);
+    if (direct || viaSpine !== null || viaCore) {
       results.push({
         neighborNode: other,
         synergy: match,
         viaSpineNodeId: viaSpine ?? undefined,
+        viaCoreConduit: viaCore || undefined,
       });
     }
   }

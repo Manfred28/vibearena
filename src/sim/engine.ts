@@ -1,4 +1,4 @@
-import { ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
+import { CORE_BODY_PLANS, ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
 import {
   getCooldownSpeedMultiplier,
   getCreatureDamageMultiplier,
@@ -12,11 +12,13 @@ import {
   fireBumperBlast,
   getAdjacentOrganIndices,
   getDescendantNodeIds,
+  isAngleInNautilusRearArc,
   type OrganHookContext,
 } from "./organs.ts";
 import {
   advanceProjectilePositions,
   applyCoreControlForces,
+  applyFluidDragToProjectile,
   applyForceAtWorldPoint,
   applyForceToProjectile,
   applyForceToScrap,
@@ -46,6 +48,8 @@ import type {
   CreatureBlueprint,
   CreatureEntity,
   EdibleScrapEntity,
+  ElectricArcVisual,
+  InkCloudEntity,
   MountedOrganState,
   OrganId,
   PhysicsStepOptions,
@@ -118,6 +122,8 @@ export class ArenaSimulation {
   arenaToys: ArenaToyEntity[] = [];
   edibleScrap: EdibleScrapEntity[] = [];
   biomassBlooms: BiomassBloomEntity[] = [];
+  inkClouds: InkCloudEntity[] = [];
+  electricArcs: ElectricArcVisual[] = [];
   projectiles: ProjectileEntity[] = [];
   tethers: TetherConstraint[] = [];
   winnerId: string | null = null;
@@ -397,11 +403,12 @@ export class ArenaSimulation {
    * Regrows 1 severed organ on `target`: picks the lowest-depth severed node whose
    * parent is CORE or currently alive (non-severed), restores to 70% limb HP, and updates mass/synergies.
    */
-  private regrowOneSeveredLimb(target: CreatureEntity): boolean {
+  private regrowOneSeveredLimb(target: CreatureEntity, nonLargeOnly = false): boolean {
     let bestOrgan: MountedOrganState | null = null;
     for (let i = 0; i < target.organs.length; i++) {
       const org = target.organs[i];
       if (!org.severed) continue;
+      if (nonLargeOnly && ORGAN_SPECS[org.node.organId].sizeClass === "LARGE") continue;
 
       let parentAlive = org.node.parentId === "CORE";
       if (!parentAlive) {
@@ -666,10 +673,11 @@ export class ArenaSimulation {
             blockedByChitin = true;
             if (preMitigationDamage >= SIM_CONFIG.chitinCrackRawDamageThreshold) {
               armorCracked = true;
-              target.turnStaggerTicks = Math.max(
-                target.turnStaggerTicks,
-                SIM_CONFIG.chitinCrackTurnStaggerTicks
+              const staggerDur = Math.round(
+                SIM_CONFIG.chitinCrackTurnStaggerTicks *
+                  (CORE_BODY_PLANS[target.coreBodyPlan]?.turnStaggerDurationMult ?? 1)
               );
+              target.turnStaggerTicks = Math.max(target.turnStaggerTicks, staggerDur);
               // Wrench the struck Bulwark aside tangentially to physically pry open a flank window
               const rx = organ.worldX - target.x;
               const ry = organ.worldY - target.y;
@@ -714,6 +722,28 @@ export class ArenaSimulation {
             }
           }
           finalDamage = reduced;
+        }
+      }
+    } else if (hitPart.kind === "CORE") {
+      // Nautilus innate rear 150° Pearl Carapace damage deflection
+      const targetPlan = CORE_BODY_PLANS[target.coreBodyPlan];
+      if (targetPlan && targetPlan.rearArmorArcRad > 0 && targetPlan.rearArmorDR > 0) {
+        const worldInAng = Math.atan2(sourceY - target.y, sourceX - target.x);
+        const localInAng = wrapAngleRad(worldInAng - target.angle);
+        if (isAngleInNautilusRearArc(localInAng, target.coreBodyPlan)) {
+          finalDamage *= 1 - targetPlan.rearArmorDR;
+          blockedByChitin = true;
+          const rimX = target.x + Math.cos(worldInAng) * target.coreRadius;
+          const rimY = target.y + Math.sin(worldInAng) * target.coreRadius;
+          this.emitCue(
+            "SHELL_DEFLECT",
+            rimX,
+            rimY,
+            Math.min(1.05, preMitigationDamage / 24),
+            24,
+            targetPlan.accentColor,
+            preMitigationDamage >= 8 ? "SHELL!" : undefined
+          );
         }
       }
     }
@@ -948,6 +978,233 @@ export class ArenaSimulation {
     this.emitCue("BOMB_EXPLODE", proj.x, proj.y, 1.15, radius, "#f97316");
   }
 
+  private spawnInkCloud(
+    owner: CreatureEntity,
+    x: number,
+    y: number,
+    radius: number,
+    durationTicks: number,
+    hasWhirlpool: boolean
+  ): void {
+    const owned = this.inkClouds.filter((c) => c.ownerCreatureId === owner.id);
+    if (owned.length >= SIM_CONFIG.inkCloudMaxPerCreature) {
+      const oldestId = owned[0].id;
+      this.inkClouds = this.inkClouds.filter((c) => c.id !== oldestId);
+    }
+    this.inkClouds.push({
+      id: this.nextEntityId++,
+      ownerCreatureId: owner.id,
+      x,
+      y,
+      radius,
+      ticksRemaining: durationTicks,
+      maxTicks: durationTicks,
+      ignitedTicks: 0,
+      hasWhirlpool,
+    });
+  }
+
+  private igniteNearbyInkClouds(
+    owner: CreatureEntity,
+    x: number,
+    y: number,
+    searchRadius: number
+  ): boolean {
+    let ignitedAny = false;
+    for (let i = 0; i < this.inkClouds.length; i++) {
+      const cloud = this.inkClouds[i];
+      if (cloud.ignitedTicks > 0) continue;
+      if (cloud.ownerCreatureId !== owner.id) continue;
+      const d = Math.hypot(cloud.x - x, cloud.y - y);
+      if (d <= searchRadius + cloud.radius) {
+        cloud.ignitedTicks = SIM_CONFIG.synergyDepthChargeFuseTicks;
+        ignitedAny = true;
+        this.emitCue(
+          "INK_IGNITE",
+          cloud.x,
+          cloud.y,
+          1.05,
+          cloud.radius,
+          "#e879f9",
+          "IGNITED!"
+        );
+      }
+    }
+    return ignitedAny;
+  }
+
+  private detonateInkCloud(cloud: InkCloudEntity): void {
+    const owner = this.creatures.find((c) => c.id === cloud.ownerCreatureId);
+    const radius = cloud.radius * 1.15;
+    const damage = SIM_CONFIG.synergyDepthChargeDamage;
+    const impulse = SIM_CONFIG.synergyDepthChargeImpulse;
+
+    for (let i = 0; i < this.creatures.length; i++) {
+      const target = this.creatures[i];
+      if (!target.alive || target.id === cloud.ownerCreatureId) continue;
+      if (target.isClone && target.ownerCreatureId === cloud.ownerCreatureId) continue;
+
+      const dx = target.x - cloud.x;
+      const dy = target.y - cloud.y;
+      const dist = Math.hypot(dx, dy);
+      const effDist = Math.max(0, dist - target.coreRadius);
+      if (effDist > radius) continue;
+
+      const falloff = Math.max(0.4, 1 - effDist / (radius * 1.15));
+      const nx = dist > 1e-5 ? dx / dist : 1;
+      const ny = dist > 1e-5 ? dy / dist : 0;
+
+      this.applyScaledKnockback(
+        target,
+        nx * impulse * falloff,
+        ny * impulse * falloff,
+        cloud.x,
+        cloud.y
+      );
+      const part = findFacingPart(target, cloud.x, cloud.y);
+      this.applyDamage(
+        target,
+        damage * falloff,
+        part,
+        cloud.x,
+        cloud.y,
+        owner,
+        true,
+        "INK_VENT"
+      );
+    }
+
+    for (let i = 0; i < this.arenaToys.length; i++) {
+      const toy = this.arenaToys[i];
+      if (toy.isStatic || toy.disabledTicks > 0) continue;
+      const d = Math.hypot(toy.x - cloud.x, toy.y - cloud.y);
+      if (d - toy.radius <= radius) {
+        this.detonateSporeMine(toy);
+      }
+    }
+
+    this.emitCue("BOMB_EXPLODE", cloud.x, cloud.y, 1.25, radius, "#e879f9", "DEPTH CHARGE!");
+    if (!this.testDriveMode) {
+      this.hitStopTicks = Math.max(this.hitStopTicks, 2);
+    }
+  }
+
+  private triggerVoltaicDischarge(
+    owner: CreatureEntity,
+    organ: MountedOrganState,
+    opts?: {
+      free?: boolean;
+      targetX?: number;
+      targetY?: number;
+      fromFaraday?: boolean;
+    }
+  ): boolean {
+    const spec = ORGAN_SPECS.VOLTAIC_NODE;
+    const maxRange = (spec.voltaicZapRange ?? 175) * (opts?.fromFaraday ? 1.25 : 1);
+
+    let bestTarget: CreatureEntity | null = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < this.creatures.length; i++) {
+      const c = this.creatures[i];
+      if (!c.alive || c.id === owner.id) continue;
+      if (c.isClone && c.ownerCreatureId === owner.id) continue;
+      const d = Math.hypot(c.x - organ.worldX, c.y - organ.worldY) - c.coreRadius;
+      if (d > maxRange) continue;
+      const aimBias =
+        opts?.targetX !== undefined && opts?.targetY !== undefined
+          ? Math.hypot(c.x - opts.targetX, c.y - opts.targetY) * 0.5
+          : 0;
+      const score = d + aimBias;
+      if (score < bestScore) {
+        bestScore = score;
+        bestTarget = c;
+      }
+    }
+
+    if (!bestTarget) return false;
+
+    const chargeFrac = opts?.free
+      ? 0.85
+      : Math.min(1, Math.max(0.55, (organ.voltaicCharge ?? 55) / 100));
+    const damage = (spec.voltaicZapDamage ?? 11.5) * (0.65 + 0.5 * chargeFrac);
+    const kb = (spec.voltaicZapKnockback ?? 2200) * chargeFrac;
+
+    const dx = bestTarget.x - organ.worldX;
+    const dy = bestTarget.y - organ.worldY;
+    const dist = Math.hypot(dx, dy) || 1;
+    this.applyScaledKnockback(
+      bestTarget,
+      (dx / dist) * kb,
+      (dy / dist) * kb,
+      bestTarget.x,
+      bestTarget.y
+    );
+
+    const part = findFacingPart(bestTarget, organ.worldX, organ.worldY);
+    this.applyDamage(
+      bestTarget,
+      damage,
+      part,
+      organ.worldX,
+      organ.worldY,
+      owner,
+      false,
+      "VOLTAIC_NODE"
+    );
+
+    bestTarget.hydroDisruptTicks = Math.max(
+      bestTarget.hydroDisruptTicks,
+      spec.voltaicHydroDisruptTicks ?? 54
+    );
+
+    if (!opts?.free) {
+      organ.voltaicCharge = Math.max(0, (organ.voltaicCharge ?? 0) - 65);
+      organ.cooldownTicks = spec.cooldownTicks;
+      organ.maxCooldownTicks = spec.cooldownTicks;
+    }
+    organ.flashTicks = 14;
+
+    this.electricArcs.push({
+      id: this.nextEntityId++,
+      sourceCreatureId: owner.id,
+      x1: organ.worldX,
+      y1: organ.worldY,
+      x2: bestTarget.x,
+      y2: bestTarget.y,
+      kind: "DISCHARGE",
+      ticksRemaining: 11,
+      color: opts?.fromFaraday ? "#60a5fa" : spec.accentColor,
+    });
+
+    this.emitCue(
+      "VOLTAIC_ZAP",
+      bestTarget.x,
+      bestTarget.y,
+      0.95,
+      36,
+      opts?.fromFaraday ? "#60a5fa" : spec.accentColor,
+      opts?.fromFaraday ? "FARADAY!" : "DISRUPT!"
+    );
+    return true;
+  }
+
+  private hasActiveTerrainAnchor(creatureId: number): boolean {
+    return this.tethers.some(
+      (t) =>
+        t.sourceCreatureId === creatureId &&
+        t.anchorWorldX !== undefined &&
+        t.ticksRemaining > 0
+    );
+  }
+
+  private releaseTerrainAnchors(creatureId: number): boolean {
+    const before = this.tethers.length;
+    this.tethers = this.tethers.filter(
+      (t) => !(t.sourceCreatureId === creatureId && t.anchorWorldX !== undefined)
+    );
+    return this.tethers.length < before;
+  }
+
   private createHookContext(): OrganHookContext {
     return {
       creatures: this.creatures,
@@ -1002,6 +1259,14 @@ export class ArenaSimulation {
           this.hitStopTicks = Math.max(this.hitStopTicks, ticks);
         }
       },
+      spawnInkCloud: (owner, x, y, radius, durationTicks, hasWhirlpool) =>
+        this.spawnInkCloud(owner, x, y, radius, durationTicks, hasWhirlpool),
+      igniteNearbyInkClouds: (owner, x, y, searchRadius) =>
+        this.igniteNearbyInkClouds(owner, x, y, searchRadius),
+      triggerVoltaicDischarge: (owner, organ, opts) =>
+        this.triggerVoltaicDischarge(owner, organ, opts),
+      hasActiveTerrainAnchor: (creatureId) => this.hasActiveTerrainAnchor(creatureId),
+      releaseTerrainAnchors: (creatureId) => this.releaseTerrainAnchors(creatureId),
     };
   }
 
@@ -1010,6 +1275,10 @@ export class ArenaSimulation {
     sourceNodeId: string;
     targetCreatureId: number;
     targetToyId?: number;
+    anchorWorldX?: number;
+    anchorWorldY?: number;
+    anchorKind?: "ROCK" | "RIM";
+    electrified?: boolean;
     restLength?: number;
     stiffness?: number;
     damping?: number;
@@ -1029,6 +1298,10 @@ export class ArenaSimulation {
       sourceNodeId: params.sourceNodeId,
       targetCreatureId: params.targetCreatureId,
       targetToyId: params.targetToyId,
+      anchorWorldX: params.anchorWorldX,
+      anchorWorldY: params.anchorWorldY,
+      anchorKind: params.anchorKind,
+      electrified: params.electrified,
       restLength: params.restLength ?? spec.harpoonRestLength ?? 92,
       stiffness: params.stiffness ?? spec.harpoonStiffness ?? 36,
       damping: params.damping ?? spec.harpoonDamping ?? 3.6,
@@ -1305,6 +1578,36 @@ export class ArenaSimulation {
       this.wakeNodes.length = writeIdx;
     }
 
+    // 2c. Age & detonate ignited Ink Clouds, and decay transient Electric Arcs
+    if (this.inkClouds.length > 0) {
+      const nextClouds: InkCloudEntity[] = [];
+      for (let i = 0; i < this.inkClouds.length; i++) {
+        const cloud = this.inkClouds[i];
+        cloud.ticksRemaining--;
+        if (cloud.ignitedTicks > 0) {
+          cloud.ignitedTicks--;
+          if (cloud.ignitedTicks === 0) {
+            this.detonateInkCloud(cloud);
+            continue;
+          }
+        }
+        if (cloud.ticksRemaining > 0) {
+          nextClouds.push(cloud);
+        }
+      }
+      this.inkClouds = nextClouds;
+    }
+
+    if (this.electricArcs.length > 0) {
+      const nextArcs: ElectricArcVisual[] = [];
+      for (let i = 0; i < this.electricArcs.length; i++) {
+        const arc = this.electricArcs[i];
+        arc.ticksRemaining--;
+        if (arc.ticksRemaining > 0) nextArcs.push(arc);
+      }
+      this.electricArcs = nextArcs;
+    }
+
     // 3. Tick creature timers, buffs, Mitosis clones, & active organ triggers
     const hookCtx = this.createHookContext();
 
@@ -1330,6 +1633,24 @@ export class ArenaSimulation {
       if (c.recentBlastHitTicks > 0) c.recentBlastHitTicks--;
       if (c.turnStaggerTicks > 0) c.turnStaggerTicks--;
       if (c.slipstreamTicks > 0) c.slipstreamTicks--;
+      if (c.hydroDisruptTicks > 0) c.hydroDisruptTicks--;
+
+      // Drifter Core Neural Membrane passive severed-limb regrow (Small/Medium limbs)
+      const passiveRegrowTicks = CORE_BODY_PLANS[c.coreBodyPlan]?.passiveLimbRegrowTicks ?? 0;
+      if (!c.isClone && passiveRegrowTicks > 0) {
+        const hasRegrowableLimb = c.organs.some(
+          (o) => o.severed && ORGAN_SPECS[o.node.organId].sizeClass !== "LARGE"
+        );
+        if (hasRegrowableLimb) {
+          c.drifterRegrowTimerTicks++;
+          if (c.drifterRegrowTimerTicks >= passiveRegrowTicks) {
+            c.drifterRegrowTimerTicks = 0;
+            this.regrowOneSeveredLimb(c, true);
+          }
+        } else {
+          c.drifterRegrowTimerTicks = 0;
+        }
+      }
 
       const speed = Math.hypot(c.vx, c.vy);
       if (
@@ -1433,6 +1754,12 @@ export class ArenaSimulation {
           }
         }
 
+        if (organ.node.organId === "VOLTAIC_NODE") {
+          const chargeGain =
+            0.16 + Math.min(0.68, speed * 0.0014 + Math.abs(c.angularVelocity) * 0.085);
+          organ.voltaicCharge = Math.min(100, (organ.voltaicCharge ?? 0) + chargeGain);
+        }
+
         const plugin = ORGAN_PLUGINS[organ.node.organId];
         if (plugin.onTickActive) {
           plugin.onTickActive(hookCtx, c, organ, o, input, false, telegraphReleased);
@@ -1499,6 +1826,9 @@ export class ArenaSimulation {
       }
     }
 
+    // 3d. Voltaic Node twin-node Tripwire arcs & Tesla Tether periodic shock pulses
+    this.stepVoltaicTripwiresAndTeslaTethers();
+
     // 4. Step 240 Hz rigid-body physics substeps
     const physicsResult = stepPhysicsSubsteps(
       this.creatures,
@@ -1548,6 +1878,10 @@ export class ArenaSimulation {
 
         if (input.boost && hasMutation(creature, "GRAVITY_STOMACH")) {
           this.applyGravityStomachForces(creature, subDt);
+        }
+
+        if (this.inkClouds.length > 0) {
+          this.applyInkCloudSubstepForces(creature);
         }
       },
       this.physicsOptions
@@ -1744,7 +2078,14 @@ export class ArenaSimulation {
       const srcOrgan = src.organs.find((o) => o.node.nodeId === t.sourceNodeId);
       if (!srcOrgan || srcOrgan.severed) continue;
 
-      if (t.targetToyId && t.targetToyId > 0) {
+      if (t.anchorWorldX !== undefined && t.anchorWorldY !== undefined) {
+        if (t.targetToyId && t.targetToyId > 0) {
+          const toy = this.arenaToys.find((at) => at.id === t.targetToyId);
+          if (toy && toy.disabledTicks === 0) activeTethers.push(t);
+        } else {
+          activeTethers.push(t);
+        }
+      } else if (t.targetToyId && t.targetToyId > 0) {
         const toy = this.arenaToys.find((at) => at.id === t.targetToyId);
         if (toy && toy.disabledTicks === 0) activeTethers.push(t);
       } else {
@@ -1854,6 +2195,190 @@ export class ArenaSimulation {
     }
   }
 
+  private applyInkCloudSubstepForces(creature: CreatureEntity): void {
+    for (let i = 0; i < this.inkClouds.length; i++) {
+      const cloud = this.inkClouds[i];
+      if (cloud.ownerCreatureId === creature.id) continue;
+      if (creature.isClone && creature.ownerCreatureId === cloud.ownerCreatureId) continue;
+
+      const dx = cloud.x - creature.x;
+      const dy = cloud.y - creature.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist > cloud.radius + creature.coreRadius * 0.55) continue;
+
+      // Viscous fluid drag dampens enemy speed inside the ink plume
+      const dragForceScale = (1 - SIM_CONFIG.inkCloudEnemyThrustMult) * 14.5 * creature.totalMass;
+      applyForceAtWorldPoint(
+        creature,
+        -creature.vx * dragForceScale,
+        -creature.vy * dragForceScale,
+        creature.x,
+        creature.y
+      );
+
+      // WHIRLPOOL_GULLET soft inward vortex pull toward cloud center / Maw
+      if (cloud.hasWhirlpool && dist > 26) {
+        const pull = SIM_CONFIG.synergyWhirlpoolPullForce * (1 - dist / (cloud.radius * 1.45));
+        applyForceAtWorldPoint(
+          creature,
+          (dx / dist) * pull,
+          (dy / dist) * pull,
+          creature.x,
+          creature.y
+        );
+      }
+    }
+
+    // Pull Edible Scrap gently into WHIRLPOOL_GULLET clouds (run once per creature pass only for cloud owner)
+    for (let i = 0; i < this.inkClouds.length; i++) {
+      const cloud = this.inkClouds[i];
+      if (!cloud.hasWhirlpool || cloud.ownerCreatureId !== creature.id) continue;
+      for (let s = 0; s < this.edibleScrap.length; s++) {
+        const scrap = this.edibleScrap[s];
+        const dx = cloud.x - scrap.x;
+        const dy = cloud.y - scrap.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 14 && dist <= cloud.radius * 1.35) {
+          applyForceToScrap(
+            scrap,
+            (dx / dist) * SIM_CONFIG.synergyWhirlpoolPullForce * 0.9,
+            (dy / dist) * SIM_CONFIG.synergyWhirlpoolPullForce * 0.9
+          );
+        }
+      }
+    }
+  }
+
+  private stepVoltaicTripwiresAndTeslaTethers(): void {
+    const voltSpec = ORGAN_SPECS.VOLTAIC_NODE;
+    const maxTripDist = SIM_CONFIG.voltaicTripwireMaxDist;
+
+    // 1. Twin Voltaic Node live Tripwires
+    for (let c = 0; c < this.creatures.length; c++) {
+      const owner = this.creatures[c];
+      if (!owner.alive) continue;
+      const volts: MountedOrganState[] = [];
+      for (let o = 0; o < owner.organs.length; o++) {
+        const org = owner.organs[o];
+        if (!org.severed && org.disabledTicks === 0 && org.node.organId === "VOLTAIC_NODE") {
+          volts.push(org);
+        }
+      }
+      if (volts.length < 2) continue;
+
+      for (let a = 0; a < volts.length; a++) {
+        for (let b = a + 1; b < volts.length; b++) {
+          const va = volts[a];
+          const vb = volts[b];
+          const wireLen = Math.hypot(vb.worldX - va.worldX, vb.worldY - va.worldY);
+          if (wireLen < 18 || wireLen > maxTripDist) continue;
+
+          this.electricArcs.push({
+            id: this.nextEntityId++,
+            sourceCreatureId: owner.id,
+            x1: va.worldX,
+            y1: va.worldY,
+            x2: vb.worldX,
+            y2: vb.worldY,
+            kind: "TRIPWIRE",
+            ticksRemaining: 2,
+            color: voltSpec.accentColor,
+          });
+
+          if (va.synergyCooldownTicks > 0) continue;
+
+          const segDx = vb.worldX - va.worldX;
+          const segDy = vb.worldY - va.worldY;
+          const segLenSq = segDx * segDx + segDy * segDy;
+
+          for (let e = 0; e < this.creatures.length; e++) {
+            const enemy = this.creatures[e];
+            if (!enemy.alive || enemy.id === owner.id) continue;
+            if (enemy.isClone && enemy.ownerCreatureId === owner.id) continue;
+
+            const tProj = Math.max(
+              0,
+              Math.min(
+                1,
+                ((enemy.x - va.worldX) * segDx + (enemy.y - va.worldY) * segDy) / segLenSq
+              )
+            );
+            const closestX = va.worldX + segDx * tProj;
+            const closestY = va.worldY + segDy * tProj;
+            const dist = Math.hypot(enemy.x - closestX, enemy.y - closestY);
+            if (dist <= enemy.coreRadius + 10) {
+              va.synergyCooldownTicks = SIM_CONFIG.voltaicTripwireCooldownTicks;
+              const part = findFacingPart(enemy, closestX, closestY);
+              this.applyDamage(
+                enemy,
+                voltSpec.voltaicTripwireDamage ?? 8.5,
+                part,
+                closestX,
+                closestY,
+                owner,
+                false,
+                "VOLTAIC_NODE"
+              );
+              enemy.hydroDisruptTicks = Math.max(enemy.hydroDisruptTicks, 38);
+              const nx = dist > 1e-4 ? (enemy.x - closestX) / dist : 0;
+              const ny = dist > 1e-4 ? (enemy.y - closestY) / dist : -1;
+              this.applyScaledKnockback(enemy, nx * 1600, ny * 1600, closestX, closestY);
+              this.emitCue(
+                "VOLTAIC_ZAP",
+                closestX,
+                closestY,
+                0.85,
+                28,
+                voltSpec.accentColor,
+                "TRIPWIRE!"
+              );
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Tesla Tether electrified Harpoon cables
+    for (let i = 0; i < this.tethers.length; i++) {
+      const t = this.tethers[i];
+      if (!t.electrified || t.ticksRemaining <= 0) continue;
+      const src = this.creatures.find((c) => c.id === t.sourceCreatureId);
+      const tgt = this.creatures.find((c) => c.id === t.targetCreatureId);
+      if (!src || !tgt || !src.alive || !tgt.alive) continue;
+      const org = src.organs.find((o) => !o.severed && o.node.nodeId === t.sourceNodeId);
+      if (!org) continue;
+
+      this.electricArcs.push({
+        id: this.nextEntityId++,
+        sourceCreatureId: src.id,
+        x1: org.worldX,
+        y1: org.worldY,
+        x2: tgt.x,
+        y2: tgt.y,
+        kind: "TETHER",
+        ticksRemaining: 2,
+        color: "#818cf8",
+      });
+
+      if (t.ticksRemaining % SIM_CONFIG.synergyTeslaTetherPulseTicks === 0) {
+        const part = findFacingPart(tgt, org.worldX, org.worldY);
+        this.applyDamage(
+          tgt,
+          SIM_CONFIG.synergyTeslaTetherDamage,
+          part,
+          org.worldX,
+          org.worldY,
+          src,
+          false,
+          "VOLTAIC_NODE"
+        );
+        tgt.hydroDisruptTicks = Math.max(tgt.hydroDisruptTicks, 32);
+        this.emitCue("VOLTAIC_ZAP", tgt.x, tgt.y, 0.7, 24, "#818cf8", "TESLA!");
+      }
+    }
+  }
+
   private computeCloneInput(clone: CreatureEntity): ControlInput {
     let target: CreatureEntity | null = null;
     let bestD = Infinity;
@@ -1888,6 +2413,30 @@ export class ArenaSimulation {
   }
 
   private stepProjectilesAndCollisions(): void {
+    // Apply Ink Cloud fluid drag & swirl deflection to enemy projectiles before advancing
+    if (this.inkClouds.length > 0 && this.projectiles.length > 0) {
+      for (let i = 0; i < this.projectiles.length; i++) {
+        const p = this.projectiles[i];
+        if (p.kind === "ANCHOR_HOOK") continue;
+        for (let c = 0; c < this.inkClouds.length; c++) {
+          const cloud = this.inkClouds[c];
+          if (cloud.ownerCreatureId === p.ownerCreatureId) continue;
+          const d = Math.hypot(p.x - cloud.x, p.y - cloud.y);
+          if (d <= cloud.radius + p.radius) {
+            applyFluidDragToProjectile(
+              p,
+              SIM_CONFIG.inkCloudProjectileDragRate,
+              SIM_CONFIG.inkCloudProjectileDeflectAccel,
+              cloud.x,
+              cloud.y,
+              SIM_CONFIG.dt
+            );
+            break;
+          }
+        }
+      }
+    }
+
     advanceProjectilePositions(this.projectiles, SIM_CONFIG.dt);
 
     const surviving: ProjectileEntity[] = [];
@@ -1916,7 +2465,31 @@ export class ArenaSimulation {
           const ny = dy / dist;
 
           if (toy.kind === "REEF_ROCK") {
-            if (p.kind === "BOMB_GLOB") {
+            if (p.kind === "ANCHOR_HOOK" && p.sourceNodeId !== undefined) {
+              const anchorSpec = ORGAN_SPECS.BIO_ANCHOR;
+              const ax = toy.x + nx * toy.radius;
+              const ay = toy.y + ny * toy.radius;
+              const owner = this.creatures.find((c) => c.id === p.ownerCreatureId);
+              const latchDist = owner
+                ? Math.max(70, Math.min(220, Math.hypot(owner.x - ax, owner.y - ay) * 0.85))
+                : anchorSpec.anchorRestLength ?? 145;
+              this.addTetherConstraint({
+                sourceCreatureId: p.ownerCreatureId,
+                sourceNodeId: p.sourceNodeId,
+                targetCreatureId: 0,
+                targetToyId: toy.id,
+                anchorWorldX: ax,
+                anchorWorldY: ay,
+                anchorKind: "ROCK",
+                restLength: latchDist,
+                stiffness: anchorSpec.anchorStiffness ?? 98,
+                damping: anchorSpec.anchorDamping ?? 7.2,
+                ticksRemaining: anchorSpec.anchorTetherTicks ?? 195,
+              });
+              toy.flashTicks = 10;
+              this.emitCue("ANCHOR_LATCH", ax, ay, 1.0, 30, anchorSpec.accentColor, "ANCHORED!");
+              consumed = true;
+            } else if (p.kind === "BOMB_GLOB") {
               this.detonateBombGlob(p);
               consumed = true;
             } else {
@@ -1954,6 +2527,34 @@ export class ArenaSimulation {
 
       if (consumed) continue;
 
+      // 1b. Bio-Anchor Rim Latch when reaching outer current boundary
+      if (p.kind === "ANCHOR_HOOK" && p.sourceNodeId !== undefined) {
+        const distFromCenter = Math.hypot(p.x, p.y);
+        if (distFromCenter >= this.currentStartRadius) {
+          const anchorSpec = ORGAN_SPECS.BIO_ANCHOR;
+          const ax = (p.x / distFromCenter) * this.currentStartRadius;
+          const ay = (p.y / distFromCenter) * this.currentStartRadius;
+          const owner = this.creatures.find((c) => c.id === p.ownerCreatureId);
+          const latchDist = owner
+            ? Math.max(85, Math.min(240, Math.hypot(owner.x - ax, owner.y - ay) * 0.86))
+            : anchorSpec.anchorRestLength ?? 145;
+          this.addTetherConstraint({
+            sourceCreatureId: p.ownerCreatureId,
+            sourceNodeId: p.sourceNodeId,
+            targetCreatureId: 0,
+            anchorWorldX: ax,
+            anchorWorldY: ay,
+            anchorKind: "RIM",
+            restLength: latchDist,
+            stiffness: anchorSpec.anchorStiffness ?? 98,
+            damping: anchorSpec.anchorDamping ?? 7.2,
+            ticksRemaining: anchorSpec.anchorTetherTicks ?? 195,
+          });
+          this.emitCue("ANCHOR_LATCH", ax, ay, 0.95, 28, anchorSpec.accentColor, "RIM ANCHOR!");
+          continue;
+        }
+      }
+
       // 2. Check collision against enemy Creatures (with broad-phase boundingRadius!)
       const owner = this.creatures.find((c) => c.id === p.ownerCreatureId);
       for (let c = 0; c < this.creatures.length; c++) {
@@ -1986,6 +2587,11 @@ export class ArenaSimulation {
           const dCore = Math.hypot(p.x - target.x, p.y - target.y);
           if (dCore <= p.radius + target.coreRadius) {
             hitPart = { kind: "CORE", organIndex: null, organId: null, nodeId: null };
+          } else if (CORE_BODY_PLANS[target.coreBodyPlan]?.hasArticulatedTail) {
+            const dTail = Math.hypot(p.x - target.tailWorldX, p.y - target.tailWorldY);
+            if (dTail <= p.radius + CORE_BODY_PLANS[target.coreBodyPlan].tailRadius) {
+              hitPart = { kind: "CORE", organIndex: null, organId: null, nodeId: null };
+            }
           }
         }
 
@@ -2004,7 +2610,11 @@ export class ArenaSimulation {
             );
           }
           const projSourceOrgan: OrganId =
-            p.kind === "HARPOON" ? "HARPOON_TENDRIL" : "RECOIL_SPITTER";
+            p.kind === "HARPOON"
+              ? "HARPOON_TENDRIL"
+              : p.kind === "ANCHOR_HOOK"
+                ? "BIO_ANCHOR"
+                : "RECOIL_SPITTER";
           this.applyDamage(
             target,
             p.damage,
@@ -2037,11 +2647,19 @@ export class ArenaSimulation {
               ORGAN_SPECS.RECOIL_SPITTER.accentColor
             );
             consumed = true;
+          } else if (p.kind === "ANCHOR_HOOK") {
+            this.emitCue("COLLISION_THUD", p.x, p.y, 0.7, 20, ORGAN_SPECS.BIO_ANCHOR.accentColor);
+            consumed = true;
           } else if (p.kind === "HARPOON" && p.sourceNodeId !== undefined) {
+            const electrified = Boolean(
+              owner &&
+                nodeHasSynergy(owner.activeSynergies, p.sourceNodeId, "TESLA_TETHER")
+            );
             this.addTetherConstraint({
               sourceCreatureId: p.ownerCreatureId,
               sourceNodeId: p.sourceNodeId,
               targetCreatureId: target.id,
+              electrified,
             });
             this.emitCue(
               "HARPOON_LATCH",
@@ -2049,8 +2667,8 @@ export class ArenaSimulation {
               p.y,
               1.0,
               28,
-              ORGAN_SPECS.HARPOON_TENDRIL.accentColor,
-              "WHIP!"
+              electrified ? "#818cf8" : ORGAN_SPECS.HARPOON_TENDRIL.accentColor,
+              electrified ? "TESLA HOOK!" : "WHIP!"
             );
             consumed = true;
           }
@@ -2121,6 +2739,8 @@ export class ArenaSimulation {
       arenaToys: this.arenaToys.map((t) => ({ ...t })),
       edibleScrap: this.edibleScrap.map((s) => ({ ...s })),
       biomassBlooms: this.biomassBlooms.map((b) => ({ ...b })),
+      inkClouds: this.inkClouds.map((ic) => ({ ...ic })),
+      electricArcs: this.electricArcs.map((ea) => ({ ...ea })),
       projectiles: this.projectiles.map((p) => ({
         ...p,
         hitCreatureIds: p.hitCreatureIds?.slice(),

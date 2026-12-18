@@ -13,7 +13,10 @@ export type TutorialShotId =
   | "melee-whip"
   | "telegraph"
   | "billiard-mine"
-  | "maps-sudden-death";
+  | "maps-sudden-death"
+  | "core-hulls"
+  | "bio-anchor"
+  | "voltaic-ink";
 
 function findPreset(id: string): CreatureBlueprint {
   const fromLab = LAB_PRESETS.find((p) => p.bp.id === id);
@@ -278,6 +281,126 @@ function renderTutorialScene(
     return;
   }
 
+  if (scene === "core-hulls") {
+    const naut = findPreset("player-nautilus-bastion");
+    const siphon = findPreset("player-volt-siphon");
+    const sim = new ArenaSimulation(
+      [
+        { blueprint: naut, isPlayer: true, x: -120, y: 12, angle: 0.25, vx: 110, vy: 20 },
+        { blueprint: siphon, isPlayer: false, x: 115, y: -12, angle: Math.PI + 0.65, vx: -160, vy: 55, angularVelocity: 4.5 },
+      ],
+      { seed: 9107, mapId: "OPEN_ABYSS", enableArenaToys: false, enableBlooms: false }
+    );
+    const id0 = sim.creatures[0].id;
+    const id1 = sim.creatures[1].id;
+    for (let t = 0; t < 28; t++) {
+      const c0 = sim.creatures[0];
+      const c1 = sim.creatures[1];
+      const snap = sim.step({
+        [id0]: makeInput({ moveX: 0.5, moveY: 0.2, throttle: 0.6, ...aimAt(c0.x, c0.y, 0.35) }),
+        [id1]: makeInput({ moveX: -0.8, moveY: 0.5, throttle: 1, boost: t < 12, ...aimAt(c1.x, c1.y, -1.2) }),
+      });
+      particles.ingestSnapshot(snap, id0);
+      particles.update(SIM_CONFIG.dt);
+    }
+    const snap = sim.getSnapshot();
+    const midX = (snap.creatures[0].x + snap.creatures[1].x) * 0.5;
+    const midY = (snap.creatures[0].y + snap.creatures[1].y) * 0.5;
+    renderArenaSnapshot(ctx, snap, particles, {
+      width,
+      height,
+      timeSec: 1.5,
+      showCallouts: true,
+      localCreatureId: id0,
+      camera: { x: midX, y: midY, zoom: 2.3 },
+    });
+    return;
+  }
+
+  if (scene === "bio-anchor") {
+    const swinger = findPreset("player-reef-swinger");
+    const rival = findPreset("bot-manta-juggernaut");
+    const sim = new ArenaSimulation(
+      [
+        { blueprint: swinger, isPlayer: true, x: -135, y: 65, angle: -0.45, vx: 210, vy: -90 },
+        { blueprint: rival, isPlayer: false, x: 145, y: 20, angle: Math.PI, vx: -60, vy: 10 },
+      ],
+      { seed: 9108, mapId: "OPEN_ABYSS", enableArenaToys: false, enableBlooms: false }
+    );
+    sim.addArenaToy("REEF_ROCK", -15, -55);
+    const id0 = sim.creatures[0].id;
+    const id1 = sim.creatures[1].id;
+    for (let t = 0; t < 34; t++) {
+      const c0 = sim.creatures[0];
+      const c1 = sim.creatures[1];
+      const aimToRock = Math.atan2(-55 - c0.y, -15 - c0.x);
+      const snap = sim.step({
+        [id0]: makeInput({
+          moveX: 0.9,
+          moveY: 0.25,
+          throttle: 1,
+          firePrimary: t < 8,
+          ...aimAt(c0.x, c0.y, t < 8 ? aimToRock : 0.1),
+        }),
+        [id1]: makeInput({ moveX: -0.4, throttle: 0.4, ...aimAt(c1.x, c1.y, Math.PI) }),
+      });
+      particles.ingestSnapshot(snap, id0);
+      particles.update(SIM_CONFIG.dt);
+    }
+    const snap = sim.getSnapshot();
+    renderArenaSnapshot(ctx, snap, particles, {
+      width,
+      height,
+      timeSec: 1.3,
+      showCallouts: true,
+      localCreatureId: id0,
+      camera: { x: 10, y: -5, zoom: 2.0 },
+    });
+    return;
+  }
+
+  if (scene === "voltaic-ink") {
+    const inkmaw = findPreset("player-abyssal-inkmaw");
+    const volt = findPreset("player-volt-siphon");
+    const sim = new ArenaSimulation(
+      [
+        { blueprint: inkmaw, isPlayer: true, x: -95, y: 15, angle: 0.1, vx: 150, vy: -20 },
+        { blueprint: volt, isPlayer: false, x: 110, y: -15, angle: Math.PI + 0.15, vx: -170, vy: 45, angularVelocity: 4.2 },
+      ],
+      { seed: 9109, mapId: "OPEN_ABYSS", enableArenaToys: false, enableBlooms: false }
+    );
+    // Pre-charge Voltaic Nodes so an electric arc discharges crisply for the shot
+    for (const org of sim.creatures[1].organs) {
+      if (org.node.organId === "VOLTAIC_NODE") {
+        org.voltaicCharge = 92;
+      }
+    }
+    const id0 = sim.creatures[0].id;
+    const id1 = sim.creatures[1].id;
+    for (let t = 0; t < 24; t++) {
+      const c0 = sim.creatures[0];
+      const c1 = sim.creatures[1];
+      const snap = sim.step({
+        [id0]: makeInput({ moveX: 0.7, throttle: 0.9, firePrimary: t === 1, ...aimAt(c0.x, c0.y, 0) }),
+        [id1]: makeInput({ moveX: -0.7, moveY: 0.3, throttle: 0.9, firePrimary: t >= 12 && t <= 16, ...aimAt(c1.x, c1.y, Math.PI) }),
+      });
+      particles.ingestSnapshot(snap, id0);
+      particles.update(SIM_CONFIG.dt);
+    }
+    const snap = sim.getSnapshot();
+    const midX = (snap.creatures[0].x + snap.creatures[1].x) * 0.5;
+    const midY = (snap.creatures[0].y + snap.creatures[1].y) * 0.5;
+    renderArenaSnapshot(ctx, snap, particles, {
+      width,
+      height,
+      timeSec: 1.6,
+      showCallouts: true,
+      localCreatureId: id0,
+      camera: { x: midX, y: midY, zoom: 2.1 },
+    });
+    return;
+  }
+
   // scene === "maps-sudden-death"
   const a = findPreset("bot-scorpion-whip");
   const b = findPreset("bot-manta-juggernaut");
@@ -311,6 +434,35 @@ function renderTutorialScene(
     camera: { x: 0, y: 0, zoom: 0.76 },
   });
 }
+
+export const TutorialShotCanvas: React.FC<{
+  scene: TutorialShotId;
+  className?: string;
+}> = ({ scene, className }) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const width = 960;
+    const height = 540;
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    renderTutorialScene(ctx, scene, width, height);
+    canvas.dataset.ready = "true";
+  }, [scene]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      width={960}
+      height={540}
+      className={className ?? "w-full h-full object-cover block"}
+    />
+  );
+};
 
 export const TutorialShotStage: React.FC<{ scene: TutorialShotId }> = ({ scene }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);

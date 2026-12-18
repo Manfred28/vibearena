@@ -8,7 +8,13 @@ import {
   SIM_CONFIG,
   SYNERGY_SPECS,
 } from "../config.ts";
-import { BOT_ARCHETYPES, PLAYER_STARTER_BLUEPRINT, computeBotInput } from "../sim/botAI.ts";
+import {
+  BOT_ARCHETYPES,
+  PLAYER_STARTER_BLUEPRINT,
+  computeBotInput,
+  createMultiplayerDraftStarterBlueprint,
+  createStarterBlueprint,
+} from "../sim/botAI.ts";
 import { ArenaSimulation, EMPTY_INPUT } from "../sim/engine.ts";
 import { LAB_PRESETS } from "../sim/labPresets.ts";
 import { ALL_ARENA_MAP_IDS } from "../sim/maps.ts";
@@ -1099,27 +1105,40 @@ function checkInvariant9MatchHealthAndPenetration(): {
   result: InvariantResult;
   anyNonFinite: boolean;
   outOfBoundsCount: number;
-  allFiveWon: boolean;
+  allBotsWon: boolean;
   winCounts: Record<string, number>;
+  gamesPlayed: Record<string, number>;
+  winRates: Record<string, number>;
   avgDurationSec: number;
 } {
-  const totalMatches = 100;
+  // Exact balanced round-robin: every ordered pair (A vs B) runs twice (8*7*2 = 112 matches, 28 games per bot)
+  const pairs: Array<[number, number]> = [];
+  for (let i = 0; i < BOT_ARCHETYPES.length; i++) {
+    for (let j = 0; j < BOT_ARCHETYPES.length; j++) {
+      if (i !== j) {
+        pairs.push([i, j]);
+        pairs.push([i, j]);
+      }
+    }
+  }
+  const totalMatches = pairs.length;
   let totalDurationSec = 0;
   let maxPenOverall = 0;
   let outOfBoundsCount = 0;
   let nonFiniteCount = 0;
   const winCounts: Record<string, number> = {};
+  const gamesPlayed: Record<string, number> = {};
   for (const arch of BOT_ARCHETYPES) {
     winCounts[arch.blueprint.id] = 0;
+    gamesPlayed[arch.blueprint.id] = 0;
   }
 
   for (let m = 0; m < totalMatches; m++) {
-    const idxA = m % BOT_ARCHETYPES.length;
-    const idxB =
-      (idxA + 1 + (Math.floor(m / BOT_ARCHETYPES.length) % (BOT_ARCHETYPES.length - 1))) %
-      BOT_ARCHETYPES.length;
+    const [idxA, idxB] = pairs[m];
     const bpA = BOT_ARCHETYPES[idxA].blueprint;
     const bpB = BOT_ARCHETYPES[idxB].blueprint;
+    gamesPlayed[bpA.id] = (gamesPlayed[bpA.id] ?? 0) + 1;
+    gamesPlayed[bpB.id] = (gamesPlayed[bpB.id] ?? 0) + 1;
 
     const { snapshot, nonFinite, outOfBounds } = runHeadlessDuel(
       bpA,
@@ -1135,12 +1154,21 @@ function checkInvariant9MatchHealthAndPenetration(): {
     }
     totalDurationSec += snapshot.tick / SIM_CONFIG.tickRate;
     const w = snapshot.winnerId ?? "NONE";
-    winCounts[w] = (winCounts[w] ?? 0) + 1;
+    if (w !== "NONE") {
+      winCounts[w] = (winCounts[w] ?? 0) + 1;
+    }
+  }
+
+  const winRates: Record<string, number> = {};
+  for (const arch of BOT_ARCHETYPES) {
+    const id = arch.blueprint.id;
+    const g = Math.max(1, gamesPlayed[id] ?? 1);
+    winRates[id] = Math.round(((winCounts[id] ?? 0) / g) * 100);
   }
 
   const avgDurationSec = totalDurationSec / totalMatches;
   const maxPenBound = 14.0;
-  const allFiveWon = BOT_ARCHETYPES.every((a) => (winCounts[a.blueprint.id] ?? 0) > 0);
+  const allBotsWon = BOT_ARCHETYPES.every((a) => (winCounts[a.blueprint.id] ?? 0) > 0);
 
   const passed =
     nonFiniteCount === 0 &&
@@ -1149,27 +1177,28 @@ function checkInvariant9MatchHealthAndPenetration(): {
     avgDurationSec >= 12 &&
     avgDurationSec <= 40;
 
-  const winSummary = Object.entries(winCounts)
-    .filter(([, v]) => v > 0)
-    .map(([k, v]) => `${k.replace("bot-", "")}:${v}`)
-    .join(", ");
+  const winSummary = BOT_ARCHETYPES.map(
+    (a) => `${a.blueprint.id.replace("bot-", "")}:${winRates[a.blueprint.id]}%`
+  ).join(", ");
 
   return {
     anyNonFinite: nonFiniteCount > 0,
     outOfBoundsCount,
-    allFiveWon,
+    allBotsWon,
     winCounts,
+    gamesPlayed,
+    winRates,
     avgDurationSec,
     result: {
-      name: "9. 100-Match Open-Water Health & Max Penetration",
+      name: `9. ${totalMatches}-Match Open-Water Health & Max Penetration`,
       passed,
-      detail: `avgDur=${avgDurationSec.toFixed(2)}s (12-40s), maxPen=${maxPenOverall.toFixed(2)}px (<=${maxPenBound}px), oob=${outOfBoundsCount}, wins=[${winSummary}]`,
+      detail: `avgDur=${avgDurationSec.toFixed(2)}s (12-40s), maxPen=${maxPenOverall.toFixed(2)}px (<=${maxPenBound}px), oob=${outOfBoundsCount}, winRates=[${winSummary}]`,
     },
   };
 }
 
 function checkInvariant15BloomScrapRegrowAndBotParity(matchHealth: {
-  winCounts: Record<string, number>;
+  winRates: Record<string, number>;
   avgDurationSec: number;
   anyNonFinite: boolean;
   outOfBoundsCount: number;
@@ -1225,12 +1254,12 @@ function checkInvariant15BloomScrapRegrowAndBotParity(matchHealth: {
   const scrapHealed = sc.hp > hpAfterScrapSever + 12;
   const scrapRegrew = !sc.organs[0].severed;
 
-  // Part C: 100-match open-water bot parity across all 5 branching archetypes (8%..38%, avgDur 12..40s)
+  // Part C: Round-robin open-water bot parity across all 8 branching archetypes (20%..75%, avgDur 12..40s)
   const winPcts = BOT_ARCHETYPES.map((a) => ({
     id: a.blueprint.id.replace("bot-", ""),
-    wins: matchHealth.winCounts[a.blueprint.id] ?? 0,
+    winRate: matchHealth.winRates[a.blueprint.id] ?? 0,
   }));
-  const allInBand = winPcts.every((w) => w.wins >= 8 && w.wins <= 38);
+  const allInBand = winPcts.every((w) => w.winRate >= 20 && w.winRate <= 75);
   const durOk = matchHealth.avgDurationSec >= 12 && matchHealth.avgDurationSec <= 40;
 
   const passed =
@@ -1244,11 +1273,11 @@ function checkInvariant15BloomScrapRegrowAndBotParity(matchHealth: {
     !matchHealth.anyNonFinite &&
     matchHealth.outOfBoundsCount === 0;
 
-  const bandStr = winPcts.map((w) => `${w.id}:${w.wins}%`).join(", ");
+  const bandStr = winPcts.map((w) => `${w.id}:${w.winRate}%`).join(", ");
   return {
     name: "15. Biomass Bloom, Scrap Regrow & Open-Water Bot Parity Proof",
     passed,
-    detail: `bloom(heal=${bloomHealed}, regrow=${bloomRegrew}, super=${bloomSupercharged}), scrap(heal=${scrapHealed}, regrow=${scrapRegrew}), avgDur=${matchHealth.avgDurationSec.toFixed(1)}s, wins=[${bandStr}]`,
+    detail: `bloom(heal=${bloomHealed}, regrow=${bloomRegrew}, super=${bloomSupercharged}), scrap(heal=${scrapHealed}, regrow=${scrapRegrew}), avgDur=${matchHealth.avgDurationSec.toFixed(1)}s, winRates=[${bandStr}]`,
   };
 }
 
@@ -1413,7 +1442,7 @@ function checkInvariant16AnatomicalSizeDepthAndSpineConduit(): InvariantResult {
 }
 
 function checkInvariant17CoreBodyPlanAndBotParity(matchHealth: {
-  winCounts: Record<string, number>;
+  winRates: Record<string, number>;
   avgDurationSec: number;
   anyNonFinite: boolean;
   outOfBoundsCount: number;
@@ -1424,6 +1453,9 @@ function checkInvariant17CoreBodyPlanAndBotParity(matchHealth: {
     "bot-abyssal-angler": "DRIFTER",
     "bot-rocket-squid": "DART",
     "bot-mine-trawler": "LEVIATHAN",
+    "bot-nautilus-bastion": "NAUTILUS",
+    "bot-volt-siphon": "SIPHONOPHORE",
+    "bot-abyssal-inkmaw": "DRIFTER",
   };
 
   let allPlansMatch = true;
@@ -1462,12 +1494,33 @@ function checkInvariant17CoreBodyPlanAndBotParity(matchHealth: {
     }
   }
 
+  // Validate starter & draft starter blueprints for all 5 core body plans
+  for (const planId of Object.keys(CORE_BODY_PLANS) as CoreBodyPlanId[]) {
+    for (const bp of [createStarterBlueprint(planId), createMultiplayerDraftStarterBlueprint(planId)]) {
+      const mounted: typeof bp.organs = [];
+      for (const node of bp.organs) {
+        const check = validateOrganPlacement(
+          mounted,
+          node,
+          CORE_BODY_PLANS[planId].startBiomass,
+          undefined,
+          planId
+        );
+        if (!check.valid) {
+          allOrgansValid = false;
+          invalidReasons.push(`starter:${bp.id}/${node.nodeId}:${check.reason}`);
+        }
+        mounted.push(node);
+      }
+    }
+  }
+
   const winPcts = BOT_ARCHETYPES.map((a) => ({
     id: a.blueprint.id.replace("bot-", ""),
     plan: CORE_BODY_PLANS[a.blueprint.coreBodyPlan ?? "DRIFTER"].name,
-    wins: matchHealth.winCounts[a.blueprint.id] ?? 0,
+    winRate: matchHealth.winRates[a.blueprint.id] ?? 0,
   }));
-  const allInBand = winPcts.every((w) => w.wins >= 8 && w.wins <= 38);
+  const allInBand = winPcts.every((w) => w.winRate >= 20 && w.winRate <= 75);
   const noStalemates = matchHealth.avgDurationSec >= 12 && matchHealth.avgDurationSec <= 40;
 
   const passed =
@@ -1478,11 +1531,11 @@ function checkInvariant17CoreBodyPlanAndBotParity(matchHealth: {
     !matchHealth.anyNonFinite &&
     matchHealth.outOfBoundsCount === 0;
 
-  const summary = winPcts.map((w) => `${w.id}(${w.plan[0]}):${w.wins}%`).join(", ");
+  const summary = winPcts.map((w) => `${w.id}(${w.plan[0]}):${w.winRate}%`).join(", ");
   return {
     name: "17. Core Body-Plan & Gauntlet Parity Proof",
     passed,
-    detail: `plansMatch=${allPlansMatch}, geometryValid=${allOrgansValid}${invalidReasons.length ? ` [${invalidReasons.join("; ")}]` : ""}, wins=[${summary}]`,
+    detail: `plansMatch=${allPlansMatch}, geometryValid=${allOrgansValid}${invalidReasons.length ? ` [${invalidReasons.join("; ")}]` : ""}, winRates=[${summary}]`,
   };
 }
 
@@ -2086,8 +2139,255 @@ function checkInvariant23HeavyWeaponTelegraphs(): InvariantResult {
   };
 }
 
+function checkInvariant24AsymmetricCoreBodyPlans(): InvariantResult {
+  // Part A: DART Whipfoil accepts Depth-4 Small organ; DRIFTER rejects Depth-4 Small organ
+  const d1 = buildAttachedNode({ nodeId: "d1", parent: "CORE", organId: "CALCIFIED_SPINE", attachAngleRad: 0, coreBodyPlan: "DART" });
+  const d2 = buildAttachedNode({ nodeId: "d2", parent: d1, organId: "CALCIFIED_SPINE", attachAngleRad: 0, coreBodyPlan: "DART" });
+  const d3 = buildAttachedNode({ nodeId: "d3", parent: d2, organId: "CALCIFIED_SPINE", attachAngleRad: 0, coreBodyPlan: "DART" });
+  const d4 = buildAttachedNode({ nodeId: "d4", parent: d3, organId: "BONE_SPIKE", attachAngleRad: 0, coreBodyPlan: "DART" });
+  const dartDepth4Ok = validateOrganPlacement([d1, d2, d3], d4, 40, undefined, "DART").valid;
+  const drifterDepth4Rejected = !validateOrganPlacement([d1, d2, d3], d4, 40, undefined, "DRIFTER").valid;
+
+  // Part B: LEVIATHAN Fortress Sockets accepts Depth-3 Medium organ; DRIFTER rejects Depth-3 Medium organ
+  const l1 = buildAttachedNode({ nodeId: "l1", parent: "CORE", organId: "CALCIFIED_SPINE", attachAngleRad: 0, coreBodyPlan: "LEVIATHAN" });
+  const l2 = buildAttachedNode({ nodeId: "l2", parent: l1, organId: "CALCIFIED_SPINE", attachAngleRad: 0, coreBodyPlan: "LEVIATHAN" });
+  const l3 = buildAttachedNode({ nodeId: "l3", parent: l2, organId: "VOLATILE_BLISTER", attachAngleRad: 0, coreBodyPlan: "LEVIATHAN" });
+  const levDepth3MedOk = validateOrganPlacement([l1, l2], l3, 40, undefined, "LEVIATHAN").valid;
+  const drifterDepth3MedRejected = !validateOrganPlacement([l1, l2], l3, 40, undefined, "DRIFTER").valid;
+
+  // Part C: DRIFTER Neural Membrane core conduit links D1 organs within 95° (and NOT on LEVIATHAN) + passive limb regrow
+  const maw = buildAttachedNode({ nodeId: "m1", parent: "CORE", organId: "GRINDER_MAW", attachAngleRad: 0, coreBodyPlan: "DRIFTER" });
+  const ink = buildAttachedNode({ nodeId: "i1", parent: "CORE", organId: "INK_VENT", attachAngleRad: 74 * DEG, coreBodyPlan: "DRIFTER" });
+  const drifterConduitOk = computeActiveSynergies([maw, ink], "DRIFTER").some(
+    (s) => s.id === "WHIRLPOOL_GULLET" && s.viaCoreConduit
+  );
+  const nonDrifterNoConduit = !computeActiveSynergies([maw, ink], "LEVIATHAN").some(
+    (s) => s.id === "WHIRLPOOL_GULLET"
+  );
+
+  // Part D: NAUTILUS Pearl Carapace rejects rear-arc mount & cuts rear core damage by 55% with SHELL_DEFLECT
+  const badRearMount = buildAttachedNode({ nodeId: "bad", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: Math.PI, coreBodyPlan: "NAUTILUS" });
+  const nautilusRearLocked = !validateOrganPlacement([], badRearMount, 40, undefined, "NAUTILUS").valid;
+
+  const nautBp: CreatureBlueprint = {
+    id: "test-naut",
+    name: "Nautilus",
+    color: "#fbbf24",
+    coreBodyPlan: "NAUTILUS",
+    organs: [],
+  };
+  const spitterBp: CreatureBlueprint = {
+    id: "test-shooter",
+    name: "Shooter",
+    color: "#22d3ee",
+    coreBodyPlan: "DRIFTER",
+    organs: [buildAttachedNode({ nodeId: "s1", parent: "CORE", organId: "RECOIL_SPITTER", attachAngleRad: 0 })],
+  };
+
+  function shootNautilus(nautAngle: number): { dmg: number; sawDeflect: boolean } {
+    const sim = new ArenaSimulation(
+      [
+        { blueprint: spitterBp, isPlayer: false, x: -120, y: 0, angle: 0 },
+        { blueprint: nautBp, isPlayer: false, x: 20, y: 0, angle: nautAngle },
+      ],
+      { seed: 2401, enableArenaToys: false, enableBlooms: false }
+    );
+    const startHp = sim.creatures[1].hp;
+    let sawDeflect = false;
+    for (let t = 0; t < 25; t++) {
+      const snap = sim.step({
+        [sim.creatures[0].id]: { ...EMPTY_INPUT, firePrimary: t === 0 },
+        [sim.creatures[1].id]: EMPTY_INPUT,
+      });
+      if (snap.cues.some((c) => c.kind === "SHELL_DEFLECT")) sawDeflect = true;
+    }
+    return { dmg: startHp - sim.creatures[1].hp, sawDeflect };
+  }
+  const rearShot = shootNautilus(0); // Nautilus faces +X; shot comes from -X (rear shell!)
+  const frontShot = shootNautilus(Math.PI); // Nautilus faces -X; shot hits exposed front!
+  const nautilusShellDrWorks = rearShot.sawDeflect && frontShot.dmg > 5 && rearShot.dmg < frontShot.dmg * 0.6;
+
+  // Part E: SIPHONOPHORE articulated rear tail swings dynamically under mouse turn
+  const siphonBp = createStarterBlueprint("SIPHONOPHORE");
+  const siphSim = new ArenaSimulation(
+    [{ blueprint: siphonBp, isPlayer: true, x: 0, y: 0, angle: 0 }],
+    { seed: 2402, enableArenaToys: false, enableBlooms: false, testDriveMode: true }
+  );
+  let peakTailOffset = 0;
+  let peakTailOmega = 0;
+  for (let t = 0; t < 35; t++) {
+    siphSim.step({
+      [siphSim.creatures[0].id]: {
+        moveX: 0,
+        moveY: 1,
+        throttle: 0,
+        turn: 0,
+        boost: false,
+        firePrimary: false,
+        aimWorldX: 0,
+        aimWorldY: 420,
+        hasAimTarget: true,
+        scheme: "MOUSE_AIM",
+      },
+    });
+    const sc = siphSim.creatures[0];
+    peakTailOffset = Math.max(peakTailOffset, Math.abs(sc.tailAngleOffset ?? 0));
+    peakTailOmega = Math.max(peakTailOmega, Math.abs(sc.tailAngularVelocity ?? 0));
+  }
+  const siphonPendulumWorks = peakTailOffset > 0.14 && peakTailOmega > 0.8;
+
+  const passed =
+    dartDepth4Ok &&
+    drifterDepth4Rejected &&
+    levDepth3MedOk &&
+    drifterDepth3MedRejected &&
+    drifterConduitOk &&
+    nonDrifterNoConduit &&
+    nautilusRearLocked &&
+    nautilusShellDrWorks &&
+    siphonPendulumWorks;
+
+  return {
+    name: "24. Asymmetric Core Body Plans Proof (5 Hulls)",
+    passed,
+    detail: `dartD4=${dartDepth4Ok}/${drifterDepth4Rejected}, levMedD3=${levDepth3MedOk}/${drifterDepth3MedRejected}, drifterConduit=${drifterConduitOk}/${nonDrifterNoConduit}, nautLock=${nautilusRearLocked}, nautDR=${rearShot.dmg.toFixed(1)}vs${frontShot.dmg.toFixed(1)}(deflect=${rearShot.sawDeflect}), siphTail=(Δθ=${peakTailOffset.toFixed(2)}, ω=${peakTailOmega.toFixed(2)})`,
+  };
+}
+
+function checkInvariant25NewOrgansAndSynergies(): InvariantResult {
+  // Part A: BIO_ANCHOR latches onto a REEF_ROCK creating a terrain tether and releases on Boost
+  const anchorBp: CreatureBlueprint = {
+    id: "test-anchor",
+    name: "Anchor",
+    color: "#14b8a6",
+    coreBodyPlan: "DRIFTER",
+    organs: [
+      buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "BIO_ANCHOR", attachAngleRad: 0 }),
+    ],
+  };
+  const anchorSim = new ArenaSimulation(
+    [{ blueprint: anchorBp, isPlayer: true, x: -160, y: 0, angle: 0 }],
+    { seed: 2501, enableArenaToys: false, enableBlooms: false, testDriveMode: true }
+  );
+  anchorSim.addArenaToy("REEF_ROCK", 30, 0);
+  let latchedRock = false;
+  let releasedAnchor = false;
+  for (let t = 0; t < 45; t++) {
+    const snap = anchorSim.step({
+      [anchorSim.creatures[0].id]: {
+        ...EMPTY_INPUT,
+        firePrimary: t === 0,
+        boost: t === 32,
+      },
+    });
+    if (snap.tethers.some((th) => th.anchorWorldX !== undefined)) {
+      latchedRock = true;
+    }
+    if (latchedRock && t >= 33 && snap.tethers.length === 0) {
+      releasedAnchor = true;
+    }
+  }
+
+  // Part B: VOLTAIC_NODE charges kinetically, discharges VOLTAIC_ARC, and applies soft Hydro-Disrupt (never stun)
+  const voltBp: CreatureBlueprint = {
+    id: "test-volt",
+    name: "Volt",
+    color: "#818cf8",
+    coreBodyPlan: "DART",
+    organs: [
+      buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "VOLTAIC_NODE", attachAngleRad: 0, coreBodyPlan: "DART" }),
+      buildAttachedNode({ nodeId: "n2", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: Math.PI, coreBodyPlan: "DART" }),
+    ],
+  };
+  const voltSim = new ArenaSimulation(
+    [
+      { blueprint: voltBp, isPlayer: true, x: -195, y: 0, angle: 0, vx: 360, vy: 0 },
+      { blueprint: PLAYER_STARTER_BLUEPRINT, isPlayer: false, x: 115, y: 0, angle: Math.PI },
+    ],
+    { seed: 2502, enableArenaToys: false, enableBlooms: false }
+  );
+  let peakCharge = 0;
+  let sawArcCue = false;
+  let sawDisrupt = false;
+  let disruptedMoved = false;
+  for (let t = 0; t < 85; t++) {
+    const c0 = voltSim.creatures[0];
+    const charge = c0.organs[0].voltaicCharge ?? 0;
+    peakCharge = Math.max(peakCharge, charge);
+    const snap = voltSim.step({
+      [c0.id]: { ...EMPTY_INPUT, moveX: 1, boost: t % 20 === 0, firePrimary: charge >= 55 },
+      [voltSim.creatures[1].id]: { ...EMPTY_INPUT, moveX: 0, moveY: 1 },
+    });
+    if (snap.cues.some((c) => c.kind === "VOLTAIC_ZAP")) sawArcCue = true;
+    const foe = voltSim.creatures[1];
+    if ((foe.hydroDisruptTicks ?? 0) > 0) {
+      sawDisrupt = true;
+      if (Math.hypot(foe.vx, foe.vy) > 10) disruptedMoved = true;
+    }
+  }
+  const voltaicWorked = peakCharge >= 55 && sawArcCue && sawDisrupt && disruptedMoved;
+
+  // Part C: INK_VENT spawns Ink Cloud slowing enemy projectiles + DEPTH_CHARGE_PLUME ignites & detonates
+  const inkBp: CreatureBlueprint = {
+    id: "test-ink",
+    name: "Inker",
+    color: "#a855f7",
+    coreBodyPlan: "DRIFTER",
+    organs: [
+      buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "INK_VENT", attachAngleRad: 0 }),
+      buildAttachedNode({ nodeId: "n2", parent: "CORE", organId: "VOLATILE_BLISTER", attachAngleRad: 48 * DEG }),
+    ],
+  };
+  const shooterBp: CreatureBlueprint = {
+    id: "test-ink-foe",
+    name: "Shooter",
+    color: "#38bdf8",
+    coreBodyPlan: "DRIFTER",
+    organs: [buildAttachedNode({ nodeId: "s1", parent: "CORE", organId: "RECOIL_SPITTER", attachAngleRad: 0 })],
+  };
+  const inkSim = new ArenaSimulation(
+    [
+      { blueprint: inkBp, isPlayer: true, x: -10, y: 0, angle: 0 },
+      { blueprint: shooterBp, isPlayer: false, x: 185, y: 0, angle: Math.PI },
+    ],
+    { seed: 2503, enableArenaToys: false, enableBlooms: false }
+  );
+  let spawnedCloud = false;
+  let initialProjSpeed = 0;
+  let slowedProjSpeed = Infinity;
+  let sawDepthCharge = false;
+  for (let t = 0; t < 55; t++) {
+    const snap = inkSim.step({
+      [inkSim.creatures[0].id]: {
+        ...EMPTY_INPUT,
+        boost: t === 0,
+        firePrimary: t === 16, // Detonate linked Volatile Blister to ignite the Ink Cloud!
+      },
+      [inkSim.creatures[1].id]: { ...EMPTY_INPUT, firePrimary: t === 2 },
+    });
+    if (snap.inkClouds.length > 0) spawnedCloud = true;
+    if (snap.cues.some((c) => c.kind === "INK_IGNITE" || (c.kind === "BOMB_EXPLODE" && c.label === "DEPTH CHARGE!"))) sawDepthCharge = true;
+    for (const p of snap.projectiles) {
+      if (p.ownerCreatureId === inkSim.creatures[1].id) {
+        const sp = Math.hypot(p.vx, p.vy);
+        if (initialProjSpeed === 0) initialProjSpeed = sp;
+        if (sp < slowedProjSpeed) slowedProjSpeed = sp;
+      }
+    }
+  }
+  const projSlowedInInk = initialProjSpeed > 100 && slowedProjSpeed < initialProjSpeed * 0.78;
+  const inkWorked = spawnedCloud && projSlowedInInk && sawDepthCharge;
+
+  const passed = latchedRock && releasedAnchor && voltaicWorked && inkWorked;
+  return {
+    name: "25. New Organ Wave & Synergies Proof (Bio-Anchor, Voltaic, Ink Vent)",
+    passed,
+    detail: `anchor=(latch:${latchedRock}, rel:${releasedAnchor}), voltaic=(chg:${Math.round(peakCharge)}, arc:${sawArcCue}, disrupt:${sawDisrupt}, movable:${disruptedMoved}), ink=(cloud:${spawnedCloud}, slow:${Math.round(initialProjSpeed)}->${Math.round(slowedProjSpeed)}, depthCharge:${sawDepthCharge})`,
+  };
+}
+
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (23 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (25 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -2111,6 +2411,8 @@ function main(): void {
   const r21 = checkInvariant21ArmorCrackAndWakeSlipstream();
   const r22 = checkInvariant22MapsBilliardMinesAndSuddenDeath();
   const r23 = checkInvariant23HeavyWeaponTelegraphs();
+  const r24 = checkInvariant24AsymmetricCoreBodyPlans();
+  const r25 = checkInvariant25NewOrgansAndSynergies();
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
@@ -2126,9 +2428,11 @@ function main(): void {
       r20.passed &&
       r21.passed &&
       r22.passed &&
-      r23.passed,
+      r23.passed &&
+      r24.passed &&
+      r25.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 23 unit proofs and 100+ open-water matches"
+      ? "0 NaN/Infinity values across all 25 unit proofs and 112+ open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -2156,6 +2460,8 @@ function main(): void {
     r21,
     r22,
     r23,
+    r24,
+    r25,
   ];
 
   let allPassed = true;
@@ -2168,7 +2474,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 23 PHYSICS, MAP, TELEGRAPH, MODULE, ARCHETYPE, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 25 PHYSICS, CORE-HULL, ORGAN-WAVE, MAP, TELEGRAPH, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

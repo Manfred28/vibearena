@@ -10,6 +10,9 @@ const VALID_SHOTS = new Set<TutorialShotId>([
   "telegraph",
   "billiard-mine",
   "maps-sudden-death",
+  "core-hulls",
+  "bio-anchor",
+  "voltaic-ink",
 ]);
 
 const shotParam = new URLSearchParams(window.location.search).get("tutorialShot") as TutorialShotId | null;

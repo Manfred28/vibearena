@@ -22,17 +22,27 @@ export const CorePlanOverlay: React.FC<CorePlanOverlayProps> = ({
 }) => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Digit1") onSelectCorePlan(ALL_CORE_BODY_PLAN_IDS[0]);
-      if (e.code === "Digit2") onSelectCorePlan(ALL_CORE_BODY_PLAN_IDS[1]);
-      if (e.code === "Digit3") onSelectCorePlan(ALL_CORE_BODY_PLAN_IDS[2]);
+      if (e.code === "Digit1" && ALL_CORE_BODY_PLAN_IDS[0]) onSelectCorePlan(ALL_CORE_BODY_PLAN_IDS[0]);
+      if (e.code === "Digit2" && ALL_CORE_BODY_PLAN_IDS[1]) onSelectCorePlan(ALL_CORE_BODY_PLAN_IDS[1]);
+      if (e.code === "Digit3" && ALL_CORE_BODY_PLAN_IDS[2]) onSelectCorePlan(ALL_CORE_BODY_PLAN_IDS[2]);
+      if (e.code === "Digit4" && ALL_CORE_BODY_PLAN_IDS[3]) onSelectCorePlan(ALL_CORE_BODY_PLAN_IDS[3]);
+      if (e.code === "Digit5" && ALL_CORE_BODY_PLAN_IDS[4]) onSelectCorePlan(ALL_CORE_BODY_PLAN_IDS[4]);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onSelectCorePlan]);
 
+  const roleByPlan: Record<CoreBodyPlanId, string> = {
+    DART: "Agile Whip Hunter",
+    DRIFTER: "Symbiotic Generalist",
+    LEVIATHAN: "Armored Dreadnought",
+    NAUTILUS: "Rear-Shelled Bastion",
+    SIPHONOPHORE: "Twin-Lobe Pendulum",
+  };
+
   return (
-    <div className="absolute inset-0 z-30 bg-[#030910]/82 backdrop-blur-xs flex items-center justify-center p-6 animate-overlay-in">
-      <div className="w-full max-w-4xl flex flex-col gap-6">
+    <div className="absolute inset-0 z-30 bg-[#030910]/84 backdrop-blur-xs flex items-center justify-center p-4 md:p-6 overflow-y-auto animate-overlay-in">
+      <div className="w-full max-w-6xl flex flex-col gap-5 my-auto">
         <div className="text-center animate-game-in">
           <div className="text-xs font-mono text-cyan-300/90 tracking-wider">
             {subtitle ?? "5-Round Gauntlet · 3 Hearts"}
@@ -40,12 +50,12 @@ export const CorePlanOverlay: React.FC<CorePlanOverlayProps> = ({
           <h2 className="mt-1.5 text-3xl md:text-4xl font-display font-extrabold text-slate-50">
             Choose Your Core Hull
           </h2>
-          <p className="mt-1.5 text-sm text-slate-400 max-w-xl mx-auto">
-            Your body plan defines hull integrity, whip torque, swim speed, and starting Biomass.
+          <p className="mt-1.5 text-sm text-slate-400 max-w-2xl mx-auto">
+            Each chassis brings a signature physics trait, mounting anatomy, hull integrity, and starting Biomass.
           </p>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           {ALL_CORE_BODY_PLAN_IDS.map((planId, idx) => {
             const plan = CORE_BODY_PLANS[planId];
             const isBalanced = planId === "DRIFTER";
@@ -57,73 +67,78 @@ export const CorePlanOverlay: React.FC<CorePlanOverlayProps> = ({
               <button
                 key={planId}
                 onClick={() => onSelectCorePlan(planId)}
-                style={{ animationDelay: `${idx * 55}ms` }}
-                className={`group animate-card-rise p-5 rounded-2xl border text-left transition-all duration-150 cursor-pointer flex flex-col justify-between gap-4 hover:-translate-y-1 active:scale-[0.985] ${
+                style={{ animationDelay: `${idx * 45}ms` }}
+                className={`group animate-card-rise p-4 rounded-2xl border text-left transition-all duration-150 cursor-pointer flex flex-col justify-between gap-3.5 hover:-translate-y-1 active:scale-[0.985] ${
                   isBalanced
                     ? "bg-[#0b1c2b] border-cyan-400/65 hover:border-cyan-300 shadow-[0_12px_36px_rgba(34,211,238,0.12)]"
                     : "bg-[#081521] border-slate-800 hover:border-cyan-400/65 hover:bg-[#0b1c2b]"
                 }`}
               >
                 <div>
-                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 mb-3">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 mb-2.5">
                     <span>[{idx + 1}]</span>
                     <span className="text-cyan-300 font-semibold">
-                      {plan.startBiomass} Bio Start
+                      {plan.startBiomass} Bio
                     </span>
                   </div>
 
-                  <div className="mb-4 h-28 flex items-center justify-center rounded-xl bg-[#050d15] border border-slate-800/80 group-hover:border-cyan-500/35 transition-colors">
-                    <CoreBodyPlanIcon planId={planId} size={78} />
+                  <div className="mb-3 h-24 flex items-center justify-center rounded-xl bg-[#050d15] border border-slate-800/80 group-hover:border-cyan-500/35 transition-colors">
+                    <CoreBodyPlanIcon planId={planId} size={68} />
                   </div>
 
-                  <h3 className="text-xl font-display font-bold text-slate-50 group-hover:text-cyan-200 transition-colors">
+                  <h3 className="text-lg font-display font-bold text-slate-50 group-hover:text-cyan-200 transition-colors">
                     {plan.name}
                   </h3>
-                  <div className="text-xs text-slate-400 mt-0.5">
-                    {planId === "DART"
-                      ? "Agile Whip Hunter"
-                      : planId === "DRIFTER"
-                      ? "Balanced Predator"
-                      : "Armored Dreadnought"}
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    {roleByPlan[planId]}
                   </div>
-                  <p className="mt-2.5 text-xs text-slate-300/90 leading-relaxed">
-                    {plan.tagline}
-                  </p>
+
+                  <div className="mt-2.5 pt-2 border-t border-slate-800/80">
+                    <div
+                      className="text-[11px] font-display font-bold"
+                      style={{ color: plan.accentColor }}
+                    >
+                      {plan.traitName}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-slate-300/90 leading-snug">
+                      {plan.traitShort}
+                    </p>
+                  </div>
                 </div>
 
                 {/* Tactile Stat Bars */}
-                <div className="pt-3 border-t border-slate-800/90 flex flex-col gap-2 text-[11px] font-mono tabular-nums">
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-14 text-slate-400">Hull HP</span>
+                <div className="pt-2.5 border-t border-slate-800/90 flex flex-col gap-1.5 text-[10px] font-mono tabular-nums">
+                  <div className="flex items-center gap-2">
+                    <span className="w-10 text-slate-400">Hull</span>
                     <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
                       <div
                         className="h-full bg-emerald-400/90 rounded-full"
                         style={{ width: `${hpPct}%` }}
                       />
                     </div>
-                    <span className="w-8 text-right text-slate-100">{plan.maxHp}</span>
+                    <span className="w-7 text-right text-slate-100">{plan.maxHp}</span>
                   </div>
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-14 text-slate-400">Whip</span>
+                  <div className="flex items-center gap-2">
+                    <span className="w-10 text-slate-400">Whip</span>
                     <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
                       <div
                         className="h-full bg-cyan-400/90 rounded-full"
                         style={{ width: `${turnPct}%` }}
                       />
                     </div>
-                    <span className="w-8 text-right text-cyan-300">
+                    <span className="w-7 text-right text-cyan-300">
                       {Math.round(plan.turnTorqueMult * 100)}%
                     </span>
                   </div>
-                  <div className="flex items-center gap-2.5">
-                    <span className="w-14 text-slate-400">Swim</span>
+                  <div className="flex items-center gap-2">
+                    <span className="w-10 text-slate-400">Swim</span>
                     <div className="flex-1 h-1.5 rounded-full bg-slate-900 overflow-hidden">
                       <div
                         className="h-full bg-sky-400/90 rounded-full"
                         style={{ width: `${speedPct}%` }}
                       />
                     </div>
-                    <span className="w-8 text-right text-slate-200">
+                    <span className="w-7 text-right text-slate-200">
                       {Math.round(plan.cruiseMult * 100)}%
                     </span>
                   </div>

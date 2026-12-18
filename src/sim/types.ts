@@ -1,4 +1,9 @@
-export type CoreBodyPlanId = "DART" | "DRIFTER" | "LEVIATHAN";
+export type CoreBodyPlanId =
+  | "DART"
+  | "DRIFTER"
+  | "LEVIATHAN"
+  | "NAUTILUS"
+  | "SIPHONOPHORE";
 
 export type OrganSizeClass = "SMALL" | "MEDIUM" | "LARGE";
 
@@ -11,7 +16,10 @@ export type OrganId =
   | "RECOIL_SPITTER"   // Fires heavy acid globs + real Newton's 3rd law recoil
   | "GRINDER_MAW"      // Large Depth-1 jaw: continuous shred + 1.35x limb damage + snare
   | "VOLATILE_BLISTER" // Explodes with massive knockback on hard hit or manual trigger (6s regrow)
-  | "CHITIN_PLATE";    // Large Depth-1 Bulwark: dense 135-HP armor shield, 75% dmg reduction
+  | "CHITIN_PLATE"     // Large Depth-1 Bulwark: dense 135-HP armor shield, 75% dmg reduction
+  | "BIO_ANCHOR"       // Medium Depth-1/2 terrain hook: latches Reef Rocks or Rim for slingshot swings or bracing
+  | "VOLTAIC_NODE"     // Small Depth-1/3 bio-capacitor: charges from motion/hits, forms tripwires & soft-disrupt arcs
+  | "INK_VENT";        // Medium Depth-1/2 fluid nozzle: emits lingering ink drag cloud slowing enemy shots
 
 export type SynergyId =
   | "BOMB_LOBBER"       // VOLATILE_BLISTER + RECOIL_SPITTER
@@ -21,7 +29,13 @@ export type SynergyId =
   | "MEAT_HOOK"         // GRINDER_MAW + HARPOON_TENDRIL
   | "PINBALL_THRUSTER"  // JET_FLAGELLA + BUMPER_SAC
   | "SERRATED_RIPPER"   // BONE_SPIKE + GRINDER_MAW
-  | "SIEGE_MORTAR";     // RECOIL_SPITTER + CHITIN_PLATE
+  | "SIEGE_MORTAR"      // RECOIL_SPITTER + CHITIN_PLATE
+  | "PENDULUM_SCYTHE"   // BIO_ANCHOR + BONE_SPIKE
+  | "ANCHORED_HOWITZER" // BIO_ANCHOR + RECOIL_SPITTER
+  | "TESLA_TETHER"      // VOLTAIC_NODE + HARPOON_TENDRIL
+  | "FARADAY_SHELL"     // VOLTAIC_NODE + CHITIN_PLATE
+  | "DEPTH_CHARGE_PLUME"// INK_VENT + VOLATILE_BLISTER
+  | "WHIRLPOOL_GULLET"; // INK_VENT + GRINDER_MAW
 
 export type MutationId =
   | "CENTRIFUGE_OVERCLOCK" // High |ω| accelerates all organ cooldowns up to 3x
@@ -33,7 +47,7 @@ export type MutationId =
   | "RIM_WALKER"           // Current Rider: +50% thrust in Abyssal Current & +14% open-water speed
   | "MITOSIS_BUD";         // Every 10s on heavy hit / <50% HP, buds a fast mini-clone for 5s
 
-export type OrganDepth = 1 | 2 | 3;
+export type OrganDepth = 1 | 2 | 3 | 4;
 
 export interface OrganNode {
   nodeId: string;           // Stable deterministic ID (e.g. "n1", "n2")
@@ -42,7 +56,8 @@ export interface OrganNode {
   localX: number;           // Position in creature local space (relative to Core center)
   localY: number;
   mountAngleRad: number;    // Outward/aim orientation in creature local space
-  depth: OrganDepth;        // 1 = on Core, 2 = on depth-1 organ, 3 = max branch depth
+  depth: OrganDepth;        // 1 = on Core, 2..3 = branches (4 for Dart small tips)
+  mountSegment?: "CORE" | "TAIL"; // Siphonophore rear pendulum lobe mount
 }
 
 export interface ActiveSynergy {
@@ -52,6 +67,7 @@ export interface ActiveSynergy {
   organA: OrganId;
   organB: OrganId;
   viaSpineNodeId?: string;  // Present when bridged via a 1-hop Calcified Spine conduit
+  viaCoreConduit?: boolean; // Present when bridged via Drifter's Core Neural Membrane
 }
 
 export interface CreatureBlueprint {
@@ -101,6 +117,7 @@ export interface MountedOrganState {
   tipSpeed: number;             // Tangential + linear world speed of organ (px/s) for whip trails
   telegraphTicks?: number;      // Active heavy weapon charge countdown (>0 while winding up)
   telegraphMaxTicks?: number;   // Total charge duration for visual sightline progress
+  voltaicCharge?: number;       // 0..100 kinetic/impact charge level on VOLTAIC_NODE
 }
 
 export interface ContactPartRef {
@@ -211,6 +228,30 @@ export interface BiomassBloomEntity {
   pulsePhase: number;
 }
 
+export interface InkCloudEntity {
+  id: number;
+  ownerCreatureId: number;
+  x: number;
+  y: number;
+  radius: number;
+  ticksRemaining: number;
+  maxTicks: number;
+  ignitedTicks: number;
+  hasWhirlpool: boolean;
+}
+
+export interface ElectricArcVisual {
+  id: number;
+  sourceCreatureId: number;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  kind: "TRIPWIRE" | "DISCHARGE" | "TETHER";
+  ticksRemaining: number;
+  color?: string;
+}
+
 export interface CreatureEntity {
   id: number;
   blueprintId: string;
@@ -255,6 +296,12 @@ export interface CreatureEntity {
   recentBlastHitTicks: number;  // Tracks 20-tick AoE blast dampening window
   turnStaggerTicks: number;     // Brief turn-torque stagger after a heavy Chitin Armor Crack
   slipstreamTicks: number;      // Active hydrodynamic wake-drafting boost window
+  hydroDisruptTicks: number;    // Soft thrust/cooldown disruption from Voltaic Node arcs
+  drifterRegrowTimerTicks: number; // Drifter Core Neural Membrane passive severed-limb regrow timer
+  tailAngleOffset: number;      // Siphonophore articulated rear lobe angle offset (rad)
+  tailAngularVelocity: number;  // Siphonophore articulated rear lobe angular velocity (rad/s)
+  tailWorldX: number;           // Siphonophore rear lobe world X (equals x for single-core plans)
+  tailWorldY: number;           // Siphonophore rear lobe world Y (equals y for single-core plans)
   hitFlashTicks: number;
   wobblePhase: number;
   wobbleAmp: number;
@@ -268,15 +315,24 @@ export interface TetherConstraint {
   id: number;
   sourceCreatureId: number;
   sourceNodeId: string;
-  targetCreatureId: number; // >0 if latched onto creature, 0 if latched onto arena toy
-  targetToyId?: number;     // >0 if latched onto drifting Spore Mine
+  targetCreatureId: number; // >0 if latched onto creature, 0 if latched onto arena toy or terrain
+  targetToyId?: number;     // >0 if latched onto drifting Spore Mine or Reef Rock
+  anchorWorldX?: number;    // World anchor X when latched onto static terrain (Bio-Anchor)
+  anchorWorldY?: number;    // World anchor Y when latched onto static terrain (Bio-Anchor)
+  anchorKind?: "ROCK" | "RIM";
+  electrified?: boolean;    // True when linked to Voltaic Node (Tesla Tether synergy)
   restLength: number;
   stiffness: number;
   damping: number;
   ticksRemaining: number;
 }
 
-export type ProjectileKind = "ACID_GLOB" | "HARPOON" | "BOMB_GLOB" | "SIEGE_SLUG";
+export type ProjectileKind =
+  | "ACID_GLOB"
+  | "HARPOON"
+  | "BOMB_GLOB"
+  | "SIEGE_SLUG"
+  | "ANCHOR_HOOK";
 
 export interface ProjectileEntity {
   id: number;
@@ -329,6 +385,12 @@ export type SimEventCueKind =
   | "SCRAP_EAT"
   | "BLOOM_SPAWN"
   | "BLOOM_CONSUME"
+  | "SHELL_DEFLECT"
+  | "ANCHOR_FIRE"
+  | "ANCHOR_LATCH"
+  | "VOLTAIC_ZAP"
+  | "INK_VENT"
+  | "INK_IGNITE"
   | "CREATURE_KO"
   | "CALLOUT";
 
@@ -356,6 +418,8 @@ export interface SimSnapshot {
   arenaToys: ArenaToyEntity[];
   edibleScrap: EdibleScrapEntity[];
   biomassBlooms: BiomassBloomEntity[];
+  inkClouds: InkCloudEntity[];
+  electricArcs: ElectricArcVisual[];
   projectiles: ProjectileEntity[];
   tethers: TetherConstraint[];
   winnerId: string | null;
