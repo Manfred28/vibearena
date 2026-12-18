@@ -236,14 +236,24 @@ export const SIM_CONFIG = {
   abyssalCurrentStart: 1040,       // Soft inward current starts at r = 1040
   abyssalCurrentStiffness: 58,     // Smooth inward pushback force
   abyssalHardWallStiffness: 185,   // Strong containment outside r = 1150 (zero OOB)
-  maxMatchTicks: 70 * 60,          // 70s safety timeout
+  suddenDeathStartTick: 58 * 60,   // At 58s, safe ring smoothly shrinks inward until KO
+  suddenDeathMinRadius: 280,       // Tight 560px climax brawl pit
+  suddenDeathShrinkPerSec: 28,     // Smooth 28 px/s inward shrink
+  suddenDeathBurnDps: 24,          // Thermal crush damage/sec outside shrinking Sudden Death rim
+  lavaRimBurnDps: 28,              // Volcanic Caldera magma rim burn damage/sec from t = 0
+  maxMatchTicks: 85 * 60,          // 85s safety ceiling (Sudden Death forces KOs well before ceiling)
 
-  // Decluttered Arena Toys (2 Spore Mines + 3 sparse Abyssal Reef Rocks)
+  // Decluttered Arena Toys (Billiard Depth-Charge Spore Mines + Hand-Crafted Reef Rocks)
   sporeMineCount: 2,
   sporeMineRadius: 18,
   sporeMineMass: 5.5,
   sporeMineRestitution: 0.95,
   sporeMineTriggerSpeed: 185,
+  sporeMineInstantTriggerSpeed: 340, // Full-speed crash detonates immediately; controlled hits bat & arm!
+  sporeMineBatMinSpeed: 72,          // Moderate hits / Bumpers / Spikes bat mine as live depth-charge
+  sporeMineBatSpeedBoost: 310,       // Extra launch speed when batted like a billiard ball
+  sporeMineArmFuseTicks: 78,         // 1.3s live fuse before auto-detonation
+  sporeMineArmGraceTicks: 22,        // 0.36s immunity for the creature that batted the mine
   sporeMineExplosionRadius: 195,
   sporeMineExplosionImpulse: 9600,
   sporeMineExplosionDamage: 24,

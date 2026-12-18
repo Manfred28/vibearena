@@ -11,6 +11,7 @@ import {
 import { BOT_ARCHETYPES, PLAYER_STARTER_BLUEPRINT, computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation, EMPTY_INPUT } from "../sim/engine.ts";
 import { LAB_PRESETS } from "../sim/labPresets.ts";
+import { ALL_ARENA_MAP_IDS } from "../sim/maps.ts";
 import { buildAttachedNode, ORGAN_PLUGINS, validateOrganPlacement } from "../sim/organs.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type { ControlInput, CoreBodyPlanId, CreatureBlueprint, SimSnapshot } from "../sim/types.ts";
@@ -1875,8 +1876,102 @@ function checkInvariant21ArmorCrackAndWakeSlipstream(): InvariantResult {
   };
 }
 
+function checkInvariant22MapsBilliardMinesAndSuddenDeath(): InvariantResult {
+  const maxBound = SIM_CONFIG.arenaRadius + 320;
+  let allMapsClean = true;
+
+  // Part A: Smoke-test all 4 hand-crafted maps for zero NaN/OOB
+  for (let i = 0; i < ALL_ARENA_MAP_IDS.length; i++) {
+    const mapId = ALL_ARENA_MAP_IDS[i];
+    const sim = new ArenaSimulation(
+      [
+        { blueprint: BOT_ARCHETYPES[0].blueprint, isPlayer: false },
+        { blueprint: BOT_ARCHETYPES[1].blueprint, isPlayer: false },
+      ],
+      { seed: 2200 + i, mapId, enableArenaToys: true, enableBlooms: true }
+    );
+    for (let t = 0; t < 120 && sim.winnerId === null; t++) {
+      const snap = sim.getSnapshot();
+      const inputs: Record<number, ControlInput> = {};
+      for (const c of sim.creatures) {
+        if (!c.isClone) inputs[c.id] = computeBotInput(c, snap);
+      }
+      const next = sim.step(inputs);
+      if (hasAnyNonFinite(next) || next.creatures.some((c) => Math.hypot(c.x, c.y) > maxBound)) {
+        allMapsClean = false;
+        break;
+      }
+    }
+  }
+
+  // Part B: Volcanic Caldera lava rim burns creatures outside currentStartRadius
+  const lavaSim = new ArenaSimulation(
+    [{ blueprint: PLAYER_STARTER_BLUEPRINT, isPlayer: false, x: SIM_CONFIG.abyssalCurrentStart + 45, y: 0, angle: 0 }],
+    { seed: 2210, mapId: "VOLCANIC_CALDERA", enableArenaToys: false, enableBlooms: false }
+  );
+  const startHpLava = lavaSim.creatures[0].hp;
+  for (let t = 0; t < 30; t++) lavaSim.step({});
+  const lavaBurned = lavaSim.creatures[0].hp < startHpLava - 5;
+
+  // Part C: Thermal Trench jetstream accelerates a creature along +X at y = -260
+  const trenchSim = new ArenaSimulation(
+    [{ blueprint: PLAYER_STARTER_BLUEPRINT, isPlayer: false, x: -120, y: -260, angle: 0 }],
+    { seed: 2211, mapId: "THERMAL_TRENCH", enableArenaToys: false, enableBlooms: false }
+  );
+  for (let t = 0; t < 30; t++) trenchSim.step({});
+  const trenchPushed = trenchSim.creatures[0].vx > 45;
+
+  // Part D: Billiard Spore Mine batting — Bumper Sac bats mine into armed depth-charge without self-detonating
+  const batterBp: CreatureBlueprint = {
+    id: "mine-batter",
+    name: "Mine Batter",
+    color: "#f59e0b",
+    coreBodyPlan: "DRIFTER",
+    organs: [
+      buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "BUMPER_SAC", attachAngleRad: 0, coreBodyPlan: "DRIFTER" }),
+    ],
+    mutations: [],
+  };
+  const mineSim = new ArenaSimulation(
+    [{ blueprint: batterBp, isPlayer: false, x: -72, y: 0, angle: 0 }],
+    { seed: 2212, mapId: "OPEN_ABYSS", enableArenaToys: false, enableBlooms: false }
+  );
+  const mine = mineSim.addArenaToy("SPORE_MINE", 0, 0);
+  mineSim.creatures[0].vx = 230;
+  let mineArmed = false;
+  let mineLaunchedVx = 0;
+  for (let t = 0; t < 25; t++) {
+    mineSim.step({ [mineSim.creatures[0].id]: { ...EMPTY_INPUT, moveX: 1 } });
+    if (mine.armedTicks && mine.armedTicks > 0) {
+      mineArmed = true;
+      mineLaunchedVx = Math.max(mineLaunchedVx, mine.vx);
+    }
+  }
+  const billiardWorked = mineArmed && mineLaunchedVx > 180 && mine.disabledTicks === 0;
+
+  // Part E: Closing Sudden Death activates at suddenDeathStartTick and shrinks currentStartRadius
+  const sdSim = new ArenaSimulation(
+    [
+      { blueprint: PLAYER_STARTER_BLUEPRINT, isPlayer: false, x: -100, y: 0, angle: 0 },
+      { blueprint: PLAYER_STARTER_BLUEPRINT, isPlayer: false, x: 100, y: 0, angle: Math.PI },
+    ],
+    { seed: 2213, mapId: "OPEN_ABYSS", enableArenaToys: false, enableBlooms: false }
+  );
+  const initialR = sdSim.currentStartRadius;
+  sdSim.tick = SIM_CONFIG.suddenDeathStartTick - 1;
+  for (let t = 0; t < 60; t++) sdSim.step({});
+  const suddenDeathShrunk = sdSim.suddenDeathActive && sdSim.currentStartRadius < initialR - 20;
+
+  const passed = allMapsClean && lavaBurned && trenchPushed && billiardWorked && suddenDeathShrunk;
+  return {
+    name: "22. Hand-Crafted Maps, Billiard Mines & Closing Sudden Death Proof",
+    passed,
+    detail: `maps(${ALL_ARENA_MAP_IDS.length})=${allMapsClean}, lavaBurn=${lavaBurned}, trenchVx=${trenchSim.creatures[0].vx.toFixed(1)}, billiard=(armed:${mineArmed},vx:${mineLaunchedVx.toFixed(0)}), sdShrink=${suddenDeathShrunk}(${Math.round(initialR)}->${Math.round(sdSim.currentStartRadius)})`,
+  };
+}
+
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (21 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (22 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -1898,6 +1993,7 @@ function main(): void {
   const r19 = checkInvariant19ModuleRegistryAndSmoke();
   const r20 = checkInvariant20ArchetypeCounterplayCoverage();
   const r21 = checkInvariant21ArmorCrackAndWakeSlipstream();
+  const r22 = checkInvariant22MapsBilliardMinesAndSuddenDeath();
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
@@ -1911,9 +2007,10 @@ function main(): void {
       r18.passed &&
       r19.passed &&
       r20.passed &&
-      r21.passed,
+      r21.passed &&
+      r22.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 21 unit proofs and 100+ open-water matches"
+      ? "0 NaN/Infinity values across all 22 unit proofs and 100+ open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -1939,6 +2036,7 @@ function main(): void {
     r19,
     r20,
     r21,
+    r22,
   ];
 
   let allPassed = true;
@@ -1951,7 +2049,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 21 PHYSICS, MODULE, ARCHETYPE, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 22 PHYSICS, MAP, MODULE, ARCHETYPE, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

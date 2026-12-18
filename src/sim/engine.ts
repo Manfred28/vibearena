@@ -33,9 +33,11 @@ import {
   stepPhysicsSubsteps,
   wrapAngleRad,
 } from "./physics.ts";
+import { ARENA_MAPS, type ArenaMapSpec } from "./maps.ts";
 import { SeededPRNG } from "./prng.ts";
 import { getSynergyPartnerNodeId, nodeHasSynergy } from "./synergies.ts";
 import type {
+  ArenaMapId,
   ArenaToyEntity,
   BiomassBloomEntity,
   ContactEvent,
@@ -69,6 +71,7 @@ export interface CreatureSpawnSpec {
 
 export interface ArenaInitOptions {
   seed: number;
+  mapId?: ArenaMapId;
   arenaRadius?: number;
   currentStartRadius?: number;
   enableArenaToys?: boolean;
@@ -100,8 +103,11 @@ export const EMPTY_INPUT: ControlInput = {
 export class ArenaSimulation {
   readonly seed: number;
   readonly prng: SeededPRNG;
+  readonly mapId: ArenaMapId;
+  readonly mapSpec: ArenaMapSpec;
   readonly arenaRadius: number;
-  readonly currentStartRadius: number;
+  currentStartRadius: number;
+  suddenDeathActive = false;
   readonly enableArenaToys: boolean;
   readonly enableBlooms: boolean;
   readonly testDriveMode: boolean;
@@ -139,6 +145,8 @@ export class ArenaSimulation {
   constructor(spawns: CreatureSpawnSpec[], options: ArenaInitOptions) {
     this.seed = (options.seed >>> 0) || 1;
     this.prng = new SeededPRNG(this.seed);
+    this.mapId = options.mapId ?? "OPEN_ABYSS";
+    this.mapSpec = ARENA_MAPS[this.mapId] ?? ARENA_MAPS.OPEN_ABYSS;
     this.arenaRadius = options.arenaRadius ?? SIM_CONFIG.arenaRadius;
     this.currentStartRadius =
       options.currentStartRadius ??
@@ -149,7 +157,12 @@ export class ArenaSimulation {
     this.testDriveMode = options.testDriveMode ?? false;
     this.enableArenaToys = options.enableArenaToys ?? !this.testDriveMode;
     this.enableBlooms = options.enableBlooms ?? !this.testDriveMode;
-    this.physicsOptions = { ...options.physicsOptions };
+    this.physicsOptions = {
+      ...options.physicsOptions,
+      currentLanes:
+        options.physicsOptions?.currentLanes ??
+        (this.testDriveMode ? [] : this.mapSpec.currents),
+    };
     if (
       this.testDriveMode &&
       this.physicsOptions.testDriveContainmentRadius === undefined
@@ -207,38 +220,27 @@ export class ArenaSimulation {
   }
 
   private spawnDefaultArenaToys(): void {
-    // 3 tactical mid-water Abyssal Reef Rocks (solid cover that invites flanking & orbiting right away)
-    const rockPositions: Array<[number, number, number]> = [
-      [-65, -175, SIM_CONFIG.reefRockRadius],
-      [185, 175, SIM_CONFIG.reefRockRadius * 1.12],
-      [-285, 220, SIM_CONFIG.reefRockRadius * 0.94],
-    ];
-    for (let i = 0; i < SIM_CONFIG.reefRockCount; i++) {
-      const [rx, ry, rad] = rockPositions[i % rockPositions.length];
+    for (let i = 0; i < this.mapSpec.rocks.length; i++) {
+      const rock = this.mapSpec.rocks[i];
       this.arenaToys.push(
         createArenaToyEntity({
           id: this.nextEntityId++,
           kind: "REEF_ROCK",
-          x: rx,
-          y: ry,
-          radius: rad,
+          x: rock.x,
+          y: rock.y,
+          radius: rock.radius,
         })
       );
     }
 
-    // 2 Drifting Explosive Spore Mines across the spacious open water
-    const minePositions: Array<[number, number]> = [
-      [0, 215],
-      [0, -215],
-    ];
-    for (let i = 0; i < SIM_CONFIG.sporeMineCount; i++) {
-      const [mx, my] = minePositions[i % minePositions.length];
+    for (let i = 0; i < this.mapSpec.mines.length; i++) {
+      const mine = this.mapSpec.mines[i];
       this.arenaToys.push(
         createArenaToyEntity({
           id: this.nextEntityId++,
           kind: "SPORE_MINE",
-          x: mx,
-          y: my,
+          x: mine.x,
+          y: mine.y,
           vx: this.prng.range(-22, 22),
           vy: this.prng.range(-22, 22),
         })
@@ -835,6 +837,9 @@ export class ArenaSimulation {
 
     mine.disabledTicks = SIM_CONFIG.sporeMineRespawnTicks;
     mine.flashTicks = 16;
+    mine.armedTicks = 0;
+    mine.armedByCreatureId = undefined;
+    mine.armGraceTicks = 0;
 
     const radius = SIM_CONFIG.sporeMineExplosionRadius;
     const impulse = SIM_CONFIG.sporeMineExplosionImpulse;
@@ -1226,6 +1231,50 @@ export class ArenaSimulation {
           const dist = this.prng.range(120, maxR * 0.72);
           respawnArenaToy(toy, Math.cos(ang) * dist, Math.sin(ang) * dist);
         }
+      } else if (toy.kind === "SPORE_MINE" && toy.armedTicks && toy.armedTicks > 0) {
+        toy.armedTicks--;
+        if (toy.armGraceTicks && toy.armGraceTicks > 0) toy.armGraceTicks--;
+        if (toy.armedTicks <= 0) {
+          this.detonateSporeMine(toy);
+        }
+      }
+    }
+
+    // 2a. Closing Sudden Death ring (starts at 50s) + Lava / Sudden-Death rim burn
+    if (!this.testDriveMode && this.tick >= SIM_CONFIG.suddenDeathStartTick) {
+      if (!this.suddenDeathActive) {
+        this.suddenDeathActive = true;
+        this.emitCue("CALLOUT", 0, -40, 1.35, 0, "#f97316", "SUDDEN DEATH!");
+      }
+      this.currentStartRadius = Math.max(
+        SIM_CONFIG.suddenDeathMinRadius,
+        this.currentStartRadius - SIM_CONFIG.suddenDeathShrinkPerSec * SIM_CONFIG.dt
+      );
+    }
+
+    if (!this.testDriveMode && (this.mapSpec.hasLavaRim || this.suddenDeathActive)) {
+      const burnDps =
+        this.mapSpec.hasLavaRim && this.suddenDeathActive
+          ? SIM_CONFIG.lavaRimBurnDps + 10
+          : this.mapSpec.hasLavaRim
+            ? SIM_CONFIG.lavaRimBurnDps
+            : SIM_CONFIG.suddenDeathBurnDps;
+      const burnPerTick = burnDps * SIM_CONFIG.dt;
+      for (let i = 0; i < this.creatures.length; i++) {
+        const c = this.creatures[i];
+        if (!c.alive) continue;
+        if (Math.hypot(c.x, c.y) > this.currentStartRadius) {
+          c.hp = Math.max(0, c.hp - burnPerTick);
+          if (this.tick % 12 === 0) {
+            c.hitFlashTicks = Math.max(c.hitFlashTicks, 5);
+            this.emitCue("ACID_HIT", c.x, c.y, 0.75, 22, "#f97316");
+          }
+          if (c.hp <= 0 && c.alive) {
+            c.alive = false;
+            this.emitCue("CREATURE_KO", c.x, c.y, 1.35, 85, "#f97316", "SCORCHED!");
+            if (!c.isClone) this.hitStopTicks = Math.max(this.hitStopTicks, 5);
+          }
+        }
       }
     }
 
@@ -1613,11 +1662,41 @@ export class ArenaSimulation {
           );
         }
       } else if (toy.kind === "SPORE_MINE") {
-        toy.flashTicks = 8;
-        if (tc.closingSpeed >= SIM_CONFIG.sporeMineTriggerSpeed) {
-          this.detonateSporeMine(toy);
-        } else if (tc.closingSpeed > 55) {
-          this.emitCue("BUMPER_BOING", tc.worldX, tc.worldY, 0.65, 24, "#fb923c");
+        toy.flashTicks = 10;
+        const isArmed = Boolean(toy.armedTicks && toy.armedTicks > 0);
+        if (isArmed) {
+          const isSelfGrace =
+            toy.armedByCreatureId === tc.creatureId && (toy.armGraceTicks ?? 0) > 0;
+          if (!isSelfGrace) {
+            this.detonateSporeMine(toy);
+          }
+        } else {
+          const isBatOrgan =
+            tc.creaturePart.organId === "BUMPER_SAC" || tc.creaturePart.organId === "BONE_SPIKE";
+          if (tc.closingSpeed >= SIM_CONFIG.sporeMineInstantTriggerSpeed) {
+            this.detonateSporeMine(toy);
+          } else if (tc.closingSpeed >= SIM_CONFIG.sporeMineBatMinSpeed) {
+            // Bat the Spore Mine like a billiard depth-charge away from the hitter!
+            const dx = toy.x - tc.worldX;
+            const dy = toy.y - tc.worldY;
+            const d = Math.hypot(dx, dy) || 1;
+            const boost = SIM_CONFIG.sporeMineBatSpeedBoost * (isBatOrgan ? 1.18 : 0.92);
+            applyImpulseToToy(toy, (dx / d) * toy.mass * boost, (dy / d) * toy.mass * boost);
+            toy.armedTicks = SIM_CONFIG.sporeMineArmFuseTicks;
+            toy.armedByCreatureId = tc.creatureId;
+            toy.armGraceTicks = SIM_CONFIG.sporeMineArmGraceTicks;
+            this.emitCue(
+              "BUMPER_BOING",
+              tc.worldX,
+              tc.worldY,
+              0.95,
+              30,
+              "#f97316",
+              isBatOrgan ? "BATTED!" : "ARMED!"
+            );
+          } else if (tc.closingSpeed > 55) {
+            this.emitCue("BUMPER_BOING", tc.worldX, tc.worldY, 0.65, 24, "#fb923c");
+          }
         }
       }
     }
@@ -1981,6 +2060,9 @@ export class ArenaSimulation {
     return {
       tick: this.tick,
       seed: this.seed,
+      mapId: this.mapId,
+      hasLavaRim: this.mapSpec.hasLavaRim,
+      suddenDeathActive: this.suddenDeathActive,
       arenaRadius: this.arenaRadius,
       currentStartRadius: this.currentStartRadius,
       creatures: this.creatures.map((c) => ({

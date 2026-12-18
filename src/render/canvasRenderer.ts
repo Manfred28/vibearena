@@ -1,4 +1,5 @@
 import { CORE_BODY_PLANS, ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS } from "../config.ts";
+import { ARENA_MAPS } from "../sim/maps.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type {
   ArenaToyEntity,
@@ -416,24 +417,78 @@ function drawAbyssalStage(
     return;
   }
 
-  // Soft Inward Abyssal Current band (between currentR = 1040 and arenaR = 1150)
-  const currentBand = ctx.createRadialGradient(0, 0, currentR - 18, 0, 0, arenaR + 48);
-  currentBand.addColorStop(0, "rgba(20, 184, 166, 0)");
-  currentBand.addColorStop(0.5, "rgba(20, 184, 166, 0.12)");
-  currentBand.addColorStop(0.85, "rgba(13, 148, 136, 0.25)");
-  currentBand.addColorStop(1, "rgba(6, 78, 92, 0.38)");
+  // Thermal Trench directional jetstream current lanes
+  const mapSpec = ARENA_MAPS[snapshot.mapId];
+  if (mapSpec && mapSpec.currents.length > 0) {
+    for (let i = 0; i < mapSpec.currents.length; i++) {
+      const lane = mapSpec.currents[i];
+      ctx.save();
+      ctx.translate(lane.x, lane.y);
+      ctx.rotate(Math.atan2(lane.dirY, lane.dirX));
+      const laneGrad = ctx.createLinearGradient(0, -lane.halfWidth, 0, lane.halfWidth);
+      laneGrad.addColorStop(0, "rgba(45, 212, 191, 0)");
+      laneGrad.addColorStop(0.5, "rgba(45, 212, 191, 0.13)");
+      laneGrad.addColorStop(1, "rgba(45, 212, 191, 0)");
+      ctx.fillStyle = laneGrad;
+      ctx.fillRect(-lane.halfLength, -lane.halfWidth, lane.halfLength * 2, lane.halfWidth * 2);
+
+      // Animated flowing current chevrons inside the jetstream lane
+      ctx.strokeStyle = "rgba(94, 234, 212, 0.34)";
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = "round";
+      const spacing = 110;
+      const offset = (timeSec * 160) % spacing;
+      for (let x = -lane.halfLength + offset; x < lane.halfLength - 24; x += spacing) {
+        for (const yOff of [-lane.halfWidth * 0.42, 0, lane.halfWidth * 0.42]) {
+          ctx.beginPath();
+          ctx.moveTo(x - 10, yOff - 8);
+          ctx.lineTo(x + 4, yOff);
+          ctx.lineTo(x - 10, yOff + 8);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+  }
+
+  // Soft Inward Abyssal Current OR Searing Lava / Sudden-Death Rim band
+  const isHazardRim = snapshot.hasLavaRim || snapshot.suddenDeathActive;
+  const currentBand = ctx.createRadialGradient(0, 0, Math.max(20, currentR - 18), 0, 0, arenaR + 48);
+  if (isHazardRim) {
+    currentBand.addColorStop(0, "rgba(249, 115, 22, 0)");
+    currentBand.addColorStop(0.18, "rgba(249, 115, 22, 0.24)");
+    currentBand.addColorStop(0.6, "rgba(220, 38, 38, 0.36)");
+    currentBand.addColorStop(1, "rgba(127, 29, 29, 0.56)");
+  } else {
+    currentBand.addColorStop(0, "rgba(20, 184, 166, 0)");
+    currentBand.addColorStop(0.5, "rgba(20, 184, 166, 0.12)");
+    currentBand.addColorStop(0.85, "rgba(13, 148, 136, 0.25)");
+    currentBand.addColorStop(1, "rgba(6, 78, 92, 0.38)");
+  }
   ctx.fillStyle = currentBand;
   ctx.beginPath();
   ctx.arc(0, 0, arenaR + 48, 0, Math.PI * 2);
   ctx.fill();
 
-  // Flowing teal current stream arcs sweeping smoothly around the outer basin
+  if (isHazardRim) {
+    const rimPulse = 0.72 + Math.sin(timeSec * 9) * 0.22;
+    ctx.strokeStyle = `rgba(251, 146, 60, ${rimPulse.toFixed(2)})`;
+    ctx.lineWidth = snapshot.suddenDeathActive ? 4.5 : 3.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, currentR, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Flowing teal current (or molten lava) stream arcs sweeping smoothly around the outer basin
   ctx.save();
   ctx.lineCap = "round";
   for (let band = 0; band < 3; band++) {
     const r = currentR + 18 + band * 34;
+    if (r > arenaR + 36) break;
     const speed = (band % 2 === 0 ? 1 : -1) * (0.09 + band * 0.03);
-    ctx.strokeStyle = `rgba(45, 212, 191, ${(0.22 + band * 0.08).toFixed(2)})`;
+    ctx.strokeStyle = isHazardRim
+      ? `rgba(251, 146, 60, ${(0.28 + band * 0.08).toFixed(2)})`
+      : `rgba(45, 212, 191, ${(0.22 + band * 0.08).toFixed(2)})`;
     ctx.lineWidth = 2.4 + band * 0.6;
     ctx.setLineDash([42, 68]);
     ctx.lineDashOffset = -timeSec * speed * r;
@@ -445,7 +500,7 @@ function drawAbyssalStage(
 
   // Subtle inward-pointing current chevron markers around the perimeter
   const markerCount = 24;
-  ctx.strokeStyle = "rgba(94, 234, 212, 0.36)";
+  ctx.strokeStyle = isHazardRim ? "rgba(253, 186, 116, 0.48)" : "rgba(94, 234, 212, 0.36)";
   ctx.lineWidth = 2.1;
   const waveShift = (timeSec * 18) % 24;
   for (let m = 0; m < markerCount; m++) {
@@ -836,18 +891,27 @@ function drawArenaToys(
         ctx.arc(0, 0, toy.radius * 0.72, -Math.PI / 2, -Math.PI / 2 + progress * Math.PI * 2);
         ctx.stroke();
       } else {
-        ctx.rotate(toy.angle + timeSec * 0.45);
-        const pulse = 1 + Math.sin(timeSec * 8 + toy.pulsePhase) * 0.075;
+        const isArmed = Boolean(toy.armedTicks && toy.armedTicks > 0);
+        ctx.rotate(toy.angle + timeSec * (isArmed ? 2.4 : 0.45));
+        const pulse = 1 + Math.sin(timeSec * (isArmed ? 28 : 8) + toy.pulsePhase) * (isArmed ? 0.14 : 0.075);
         const r = toy.radius * pulse;
 
+        if (isArmed) {
+          ctx.strokeStyle = "rgba(254, 240, 138, 0.92)";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(0, 0, r * 1.55, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+
         // Warm danger aura
-        const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, r * 1.9);
-        glow.addColorStop(0, "rgba(251, 146, 60, 0.44)");
-        glow.addColorStop(0.55, "rgba(234, 88, 12, 0.14)");
+        const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, r * (isArmed ? 2.4 : 1.9));
+        glow.addColorStop(0, isArmed ? "rgba(239, 68, 68, 0.68)" : "rgba(251, 146, 60, 0.44)");
+        glow.addColorStop(0.55, isArmed ? "rgba(249, 115, 22, 0.28)" : "rgba(234, 88, 12, 0.14)");
         glow.addColorStop(1, "rgba(251, 146, 60, 0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(0, 0, r * 1.9, 0, Math.PI * 2);
+        ctx.arc(0, 0, r * (isArmed ? 2.4 : 1.9), 0, Math.PI * 2);
         ctx.fill();
 
         // 8 tapered barbed trigger spines with glowing amber sensor tips

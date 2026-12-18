@@ -2,8 +2,9 @@ import { SIM_CONFIG } from "../config.ts";
 import { BOT_ARCHETYPES, computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation } from "../sim/engine.ts";
 import { LAB_PRESETS } from "../sim/labPresets.ts";
+import { ALL_ARENA_MAP_IDS } from "../sim/maps.ts";
 import { computeTotalBiomass } from "../sim/organs.ts";
-import type { ControlInput, CreatureBlueprint } from "../sim/types.ts";
+import type { ArenaMapId, ControlInput, CreatureBlueprint } from "../sim/types.ts";
 
 interface RosterEntry {
   name: string;
@@ -39,14 +40,15 @@ function buildUniqueRoster(): RosterEntry[] {
 function runDuel(
   bpA: CreatureBlueprint,
   bpB: CreatureBlueprint,
-  seed: number
+  seed: number,
+  mapId: ArenaMapId
 ): { winner: "A" | "B" | "DRAW"; ticks: number; ko: boolean } {
   const sim = new ArenaSimulation(
     [
       { blueprint: bpA, isPlayer: false },
       { blueprint: bpB, isPlayer: false },
     ],
-    { seed, enableArenaToys: true, enableBlooms: true }
+    { seed, mapId, enableArenaToys: true, enableBlooms: true }
   );
   const idA = sim.creatures[0].id;
   const idB = sim.creatures[1].id;
@@ -86,15 +88,16 @@ function main(): void {
   const startMs = Date.now();
   const totalPairs = (n * (n - 1)) / 2;
   console.log(
-    `=== Abyssal Hunter All-Pairs Matchup Matrix (${n} archetypes, ${totalPairs} pairs x ${numSeeds} seeds = ${totalPairs * numSeeds} duels) ===\n`
+    `=== Abyssal Hunter All-Pairs Matchup Matrix (${n} archetypes, ${totalPairs} pairs x ${numSeeds} seeds across ${ALL_ARENA_MAP_IDS.length} maps = ${totalPairs * numSeeds} duels) ===\n`
   );
 
   for (let i = 0; i < n; i++) {
     for (let j = i + 1; j < n; j++) {
       let wI = 0;
       let wJ = 0;
-      for (const s of seeds) {
-        const r = runDuel(roster[i].bp, roster[j].bp, s);
+      for (let si = 0; si < seeds.length; si++) {
+        const mapId = ALL_ARENA_MAP_IDS[(si + i + j) % ALL_ARENA_MAP_IDS.length];
+        const r = runDuel(roster[i].bp, roster[j].bp, seeds[si], mapId);
         if (r.winner === "A") wI++;
         else if (r.winner === "B") wJ++;
         totalTicks[i] += r.ticks;
