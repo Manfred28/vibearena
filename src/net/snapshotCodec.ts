@@ -2,6 +2,7 @@ import { ALL_ORGAN_IDS, CORE_BODY_PLANS, ORGAN_SPECS, SIM_CONFIG } from "../conf
 import { wrapAngleRad } from "../sim/physics.ts";
 import type {
   ActiveSynergy,
+  ArenaMapId,
   ArenaToyEntity,
   ArenaToyKind,
   BiomassBloomEntity,
@@ -39,10 +40,12 @@ const CUE_KINDS: readonly SimEventCueKind[] = [
   "COLLISION_THUD",
   "SPIKE_HIT",
   "SUPERHEATED_HIT",
+  "MELEE_CRIT",
   "BUMPER_BOING",
   "BUMPER_BLAST",
   "SLINGSHOT_BLAST",
   "JET_BURST",
+  "WEAPON_CHARGE",
   "SPITTER_FIRE",
   "ACID_HIT",
   "BOMB_EXPLODE",
@@ -55,6 +58,7 @@ const CUE_KINDS: readonly SimEventCueKind[] = [
   "MINE_EXPLODE",
   "REEF_BOUNCE",
   "CHITIN_BLOCK",
+  "ARMOR_CRACK",
   "FLESH_HIT",
   "GRAVITY_PULL",
   "CHAIN_TRIGGER",
@@ -88,6 +92,8 @@ const FLAG_IN_CURRENT = 1 << 1;
 const FLAG_LAST_BOOST = 1 << 2;
 const FLAG_IS_PLAYER = 1 << 3;
 const FLAG_IS_HUMAN = 1 << 4;
+const FLAG_TURN_STAGGER = 1 << 5;
+const FLAG_SLIPSTREAM = 1 << 6;
 
 export interface PackedCreatureMeta {
   id: number;
@@ -108,13 +114,16 @@ export interface PackedCreatureMeta {
 
 export interface SnapshotMeta {
   seed: number;
+  mapId: ArenaMapId;
+  hasLavaRim: boolean;
   arenaRadius: number;
   currentStartRadius: number;
   creatures: PackedCreatureMeta[];
 }
 
-// [hp, severedFlag, cooldownTicks, maxCooldownTicks, disabledTicks, flashTicks, superheatedFlag, tipSpeed]
+// [hp, severedFlag, cooldownTicks, maxCooldownTicks, disabledTicks, flashTicks, superheatedFlag, tipSpeed, telegraphTicks]
 export type PackedOrganTuple = [
+  number,
   number,
   number,
   number,
@@ -144,8 +153,9 @@ export type PackedCreatureTuple = [
   PackedOrganTuple[],
 ];
 
-// [id, kindIdx, x, y, vx, vy, angle, radius, disabledTicks, flashTicks, pulsePhase]
+// [id, kindIdx, x, y, vx, vy, angle, radius, disabledTicks, flashTicks, pulsePhase, armedTicks]
 export type PackedToyTuple = [
+  number,
   number,
   number,
   number,
@@ -217,6 +227,8 @@ export interface PackedSnapshot {
   t: number;
   w: string | null;
   hs: number;
+  cr?: number;
+  sd?: 0 | 1;
   m?: SnapshotMeta;
   c: PackedCreatureTuple[];
   ty: PackedToyTuple[];
@@ -230,8 +242,8 @@ export interface PackedSnapshot {
 function computeMetaSignature(snapshot: SimSnapshot): string {
   const parts: string[] = [
     String(snapshot.seed),
+    snapshot.mapId,
     String(snapshot.arenaRadius),
-    String(snapshot.currentStartRadius),
   ];
   for (let i = 0; i < snapshot.creatures.length; i++) {
     const c = snapshot.creatures[i];
@@ -247,6 +259,8 @@ function computeMetaSignature(snapshot: SimSnapshot): string {
 function buildSnapshotMeta(snapshot: SimSnapshot): SnapshotMeta {
   return {
     seed: snapshot.seed,
+    mapId: snapshot.mapId,
+    hasLavaRim: snapshot.hasLavaRim,
     arenaRadius: snapshot.arenaRadius,
     currentStartRadius: snapshot.currentStartRadius,
     creatures: snapshot.creatures.map((c) => ({
@@ -313,6 +327,8 @@ export class SnapshotPacker {
       if (c.lastBoost) flags |= FLAG_LAST_BOOST;
       if (c.isPlayer) flags |= FLAG_IS_PLAYER;
       if (c.isHuman) flags |= FLAG_IS_HUMAN;
+      if (c.turnStaggerTicks > 0) flags |= FLAG_TURN_STAGGER;
+      if (c.slipstreamTicks > 0) flags |= FLAG_SLIPSTREAM;
 
       const organsCompact: PackedOrganTuple[] = c.organs.map((o) => [
         r1(o.hp),
@@ -323,6 +339,7 @@ export class SnapshotPacker {
         o.flashTicks,
         o.superheated ? 1 : 0,
         Math.round(o.tipSpeed),
+        o.telegraphTicks ?? 0,
       ]);
 
       return [
@@ -356,6 +373,7 @@ export class SnapshotPacker {
       t.disabledTicks,
       t.flashTicks,
       r2(t.pulsePhase),
+      t.armedTicks ?? 0,
     ]);
 
     const edibleScrap: PackedScrapTuple[] = snapshot.edibleScrap.map((s) => [
@@ -418,6 +436,8 @@ export class SnapshotPacker {
       t: snapshot.tick,
       w: snapshot.winnerId,
       hs: snapshot.hitStopTicks,
+      cr: r1(snapshot.currentStartRadius),
+      sd: snapshot.suddenDeathActive ? 1 : 0,
       c: creatures,
       ty: arenaToys,
       sc: edibleScrap,
@@ -516,6 +536,7 @@ export class SnapshotUnpacker {
         const flashTicks = oTuple ? oTuple[5] : 0;
         const superheated = oTuple ? oTuple[6] === 1 : false;
         const tipSpeed = oTuple ? oTuple[7] : 0;
+        const telegraphTicks = oTuple ? (oTuple[8] ?? 0) : 0;
 
         const cdKey = `${id}:${node.nodeId}`;
         const prevCd = this.prevCooldowns.get(cdKey) ?? 0;
@@ -547,6 +568,8 @@ export class SnapshotUnpacker {
           synergyCooldownTicks: 0,
           superheated,
           tipSpeed,
+          telegraphTicks,
+          telegraphMaxTicks: SIM_CONFIG.heavyWeaponTelegraphTicks,
         };
       });
 
@@ -598,6 +621,8 @@ export class SnapshotUnpacker {
         superchargeTicks,
         apexSurgeTicks,
         recentBlastHitTicks: 0,
+        turnStaggerTicks: (flags & FLAG_TURN_STAGGER) !== 0 ? 1 : 0,
+        slipstreamTicks: (flags & FLAG_SLIPSTREAM) !== 0 ? 1 : 0,
         hitFlashTicks,
         wobblePhase,
         wobbleAmp,
@@ -635,6 +660,7 @@ export class SnapshotUnpacker {
         pulsePhase: t[10],
         homeX: t[2],
         homeY: t[3],
+        armedTicks: t[11] ?? 0,
       };
     });
 
@@ -709,8 +735,11 @@ export class SnapshotUnpacker {
     return {
       tick: packed.t,
       seed: this.meta.seed,
+      mapId: this.meta.mapId ?? "OPEN_ABYSS",
+      hasLavaRim: Boolean(this.meta.hasLavaRim),
+      suddenDeathActive: packed.sd === 1,
       arenaRadius: this.meta.arenaRadius,
-      currentStartRadius: this.meta.currentStartRadius,
+      currentStartRadius: packed.cr ?? this.meta.currentStartRadius,
       creatures,
       arenaToys,
       edibleScrap,

@@ -197,6 +197,8 @@ export function createCreatureEntity(params: {
     superchargeTicks: 0,
     apexSurgeTicks: 0,
     recentBlastHitTicks: 0,
+    turnStaggerTicks: 0,
+    slipstreamTicks: 0,
     hitFlashTicks: 0,
     wobblePhase: (params.id * 1.37) % (Math.PI * 2),
     wobbleAmp: 0.04,
@@ -631,12 +633,16 @@ export function applyCoreControlForces(
     );
   }
 
+  const staggerTurnMult =
+    body.turnStaggerTicks > 0 ? SIM_CONFIG.chitinCrackTurnTorqueMult : 1;
+
   // Rotational Control: Manual Q/E override OR Mouse-Aim PD Torque OR Keyboard Auto-Aim
   if (Math.abs(turn) >= 0.01) {
     const tau =
       turn *
       SIM_CONFIG.coreSteerTorque *
       body.turnTorqueMult *
+      staggerTurnMult *
       inertiaScale *
       (body.isClone ? 0.55 : 1);
     applyTorque(body, tau);
@@ -662,8 +668,9 @@ export function applyCoreControlForces(
         const rawTau =
           body.momentOfInertia *
           (wn * wn * angleErr - 2 * zeta * wn * body.angularVelocity) *
+          staggerTurnMult *
           (body.isClone ? 0.65 : 1);
-        const maxTau = SIM_CONFIG.maxMouseTurnTorque * body.turnTorqueMult;
+        const maxTau = SIM_CONFIG.maxMouseTurnTorque * body.turnTorqueMult * staggerTurnMult;
         const clampedTau = Math.max(-maxTau, Math.min(maxTau, rawTau));
         applyTorque(body, clampedTau);
       }
@@ -692,10 +699,12 @@ export function applyCoreControlForces(
         (angleErr * SIM_CONFIG.directionalAutoFaceKp -
           body.angularVelocity * SIM_CONFIG.directionalAutoFaceKd) *
         body.turnTorqueMult *
+        staggerTurnMult *
         inertiaScale *
         spinFade *
         (body.isClone ? 0.6 : 1);
-      const maxTau = SIM_CONFIG.coreSteerTorque * 1.75 * body.turnTorqueMult * inertiaScale;
+      const maxTau =
+        SIM_CONFIG.coreSteerTorque * 1.75 * body.turnTorqueMult * staggerTurnMult * inertiaScale;
       const clampedTau = Math.max(-maxTau, Math.min(maxTau, rawTau));
       applyTorque(body, clampedTau);
     }
@@ -942,11 +951,25 @@ export function stepPhysicsSubsteps(
   let maxPenetration = 0;
 
   for (let step = 0; step < SIM_CONFIG.substeps; step++) {
+    const currentLanes = options.currentLanes;
+
     // a. Gather Forces
     for (let i = 0; i < creatures.length; i++) {
       const body = creatures[i];
       if (!body.alive) continue;
       gatherSubstepForces(body, subDt);
+      if (currentLanes && currentLanes.length > 0) {
+        for (let l = 0; l < currentLanes.length; l++) {
+          const lane = currentLanes[l];
+          if (
+            Math.abs(body.x - lane.x) <= lane.halfLength &&
+            Math.abs(body.y - lane.y) <= lane.halfWidth
+          ) {
+            body.forceX += lane.dirX * lane.force;
+            body.forceY += lane.dirY * lane.force;
+          }
+        }
+      }
       if (arenaContainmentEnabled) {
         applyAbyssalCurrentContainment(body, arenaRadius, currentStartRadius);
       } else {
@@ -957,6 +980,18 @@ export function stepPhysicsSubsteps(
     for (let i = 0; i < arenaToys.length; i++) {
       const toy = arenaToys[i];
       if (toy.isStatic || toy.disabledTicks > 0) continue;
+      if (currentLanes && currentLanes.length > 0) {
+        for (let l = 0; l < currentLanes.length; l++) {
+          const lane = currentLanes[l];
+          if (
+            Math.abs(toy.x - lane.x) <= lane.halfLength &&
+            Math.abs(toy.y - lane.y) <= lane.halfWidth
+          ) {
+            toy.forceX += lane.dirX * lane.force * 0.55;
+            toy.forceY += lane.dirY * lane.force * 0.55;
+          }
+        }
+      }
       if (arenaContainmentEnabled) {
         applyToyAbyssalCurrent(toy, currentStartRadius);
       }

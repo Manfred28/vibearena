@@ -99,6 +99,8 @@ export interface MountedOrganState {
   synergyCooldownTicks: number; // Internal cooldown for Slingshot Whip / Reactive Carapace
   superheated: boolean;         // Visual & combat state for Superheated Lance
   tipSpeed: number;             // Tangential + linear world speed of organ (px/s) for whip trails
+  telegraphTicks?: number;      // Active heavy weapon charge countdown (>0 while winding up)
+  telegraphMaxTicks?: number;   // Total charge duration for visual sightline progress
 }
 
 export interface ContactPartRef {
@@ -135,6 +137,22 @@ export interface ToyContactEvent {
   impulseMagnitude: number;
 }
 
+export type ArenaMapId =
+  | "OPEN_ABYSS"
+  | "VOLCANIC_CALDERA"
+  | "THERMAL_TRENCH"
+  | "REEF_CLUSTER";
+
+export interface ArenaCurrentLane {
+  x: number;
+  y: number;
+  halfLength: number;
+  halfWidth: number;
+  dirX: number;
+  dirY: number;
+  force: number;
+}
+
 export type ArenaToyKind = "SPORE_MINE" | "REEF_ROCK";
 
 export interface ArenaToyEntity {
@@ -161,6 +179,9 @@ export interface ArenaToyEntity {
   pulsePhase: number;
   homeX: number;
   homeY: number;
+  armedTicks?: number;        // >0 when batted into a live depth-charge
+  armedByCreatureId?: number; // Creature that batted this mine
+  armGraceTicks?: number;     // Brief self-immunity window after batting
 }
 
 export interface EdibleScrapEntity {
@@ -232,6 +253,8 @@ export interface CreatureEntity {
   superchargeTicks: number;     // 5s Bloom Supercharge (+30% thrust & cooldown speed)
   apexSurgeTicks: number;       // 10s Apex Bloom Surge (+45% damage + +30% thrust)
   recentBlastHitTicks: number;  // Tracks 20-tick AoE blast dampening window
+  turnStaggerTicks: number;     // Brief turn-torque stagger after a heavy Chitin Armor Crack
+  slipstreamTicks: number;      // Active hydrodynamic wake-drafting boost window
   hitFlashTicks: number;
   wobblePhase: number;
   wobbleAmp: number;
@@ -277,10 +300,12 @@ export type SimEventCueKind =
   | "COLLISION_THUD"
   | "SPIKE_HIT"
   | "SUPERHEATED_HIT"
+  | "MELEE_CRIT"
   | "BUMPER_BOING"
   | "BUMPER_BLAST"
   | "SLINGSHOT_BLAST"
   | "JET_BURST"
+  | "WEAPON_CHARGE"
   | "SPITTER_FIRE"
   | "ACID_HIT"
   | "BOMB_EXPLODE"
@@ -293,6 +318,7 @@ export type SimEventCueKind =
   | "MINE_EXPLODE"
   | "REEF_BOUNCE"
   | "CHITIN_BLOCK"
+  | "ARMOR_CRACK"
   | "FLESH_HIT"
   | "GRAVITY_PULL"
   | "CHAIN_TRIGGER"
@@ -321,6 +347,9 @@ export interface SimEventCue {
 export interface SimSnapshot {
   tick: number;
   seed: number;
+  mapId: ArenaMapId;
+  hasLavaRim: boolean;
+  suddenDeathActive: boolean;
   arenaRadius: number;
   currentStartRadius: number;
   creatures: CreatureEntity[];
@@ -344,4 +373,5 @@ export interface PhysicsStepOptions {
   arenaContainmentEnabled?: boolean;
   knockbackScalingEnabled?: boolean;
   testDriveContainmentRadius?: number;
+  currentLanes?: readonly ArenaCurrentLane[];
 }

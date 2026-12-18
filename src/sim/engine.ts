@@ -33,9 +33,11 @@ import {
   stepPhysicsSubsteps,
   wrapAngleRad,
 } from "./physics.ts";
+import { ARENA_MAPS, type ArenaMapSpec } from "./maps.ts";
 import { SeededPRNG } from "./prng.ts";
 import { getSynergyPartnerNodeId, nodeHasSynergy } from "./synergies.ts";
 import type {
+  ArenaMapId,
   ArenaToyEntity,
   BiomassBloomEntity,
   ContactEvent,
@@ -69,6 +71,7 @@ export interface CreatureSpawnSpec {
 
 export interface ArenaInitOptions {
   seed: number;
+  mapId?: ArenaMapId;
   arenaRadius?: number;
   currentStartRadius?: number;
   enableArenaToys?: boolean;
@@ -100,8 +103,11 @@ export const EMPTY_INPUT: ControlInput = {
 export class ArenaSimulation {
   readonly seed: number;
   readonly prng: SeededPRNG;
+  readonly mapId: ArenaMapId;
+  readonly mapSpec: ArenaMapSpec;
   readonly arenaRadius: number;
-  readonly currentStartRadius: number;
+  currentStartRadius: number;
+  suddenDeathActive = false;
   readonly enableArenaToys: boolean;
   readonly enableBlooms: boolean;
   readonly testDriveMode: boolean;
@@ -127,10 +133,20 @@ export class ArenaSimulation {
   private cooldownFractions = new Map<string, number>();
   private apexBloomSpawned = false;
   private playerDamageByEnemyOrgan: Partial<Record<OrganId, number>> = {};
+  private wakeNodes: Array<{
+    ownerId: number;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    ticksRemaining: number;
+  }> = [];
 
   constructor(spawns: CreatureSpawnSpec[], options: ArenaInitOptions) {
     this.seed = (options.seed >>> 0) || 1;
     this.prng = new SeededPRNG(this.seed);
+    this.mapId = options.mapId ?? "OPEN_ABYSS";
+    this.mapSpec = ARENA_MAPS[this.mapId] ?? ARENA_MAPS.OPEN_ABYSS;
     this.arenaRadius = options.arenaRadius ?? SIM_CONFIG.arenaRadius;
     this.currentStartRadius =
       options.currentStartRadius ??
@@ -141,7 +157,12 @@ export class ArenaSimulation {
     this.testDriveMode = options.testDriveMode ?? false;
     this.enableArenaToys = options.enableArenaToys ?? !this.testDriveMode;
     this.enableBlooms = options.enableBlooms ?? !this.testDriveMode;
-    this.physicsOptions = { ...options.physicsOptions };
+    this.physicsOptions = {
+      ...options.physicsOptions,
+      currentLanes:
+        options.physicsOptions?.currentLanes ??
+        (this.testDriveMode ? [] : this.mapSpec.currents),
+    };
     if (
       this.testDriveMode &&
       this.physicsOptions.testDriveContainmentRadius === undefined
@@ -199,38 +220,27 @@ export class ArenaSimulation {
   }
 
   private spawnDefaultArenaToys(): void {
-    // 3 tactical mid-water Abyssal Reef Rocks (solid cover that invites flanking & orbiting right away)
-    const rockPositions: Array<[number, number, number]> = [
-      [-65, -175, SIM_CONFIG.reefRockRadius],
-      [185, 175, SIM_CONFIG.reefRockRadius * 1.12],
-      [-285, 220, SIM_CONFIG.reefRockRadius * 0.94],
-    ];
-    for (let i = 0; i < SIM_CONFIG.reefRockCount; i++) {
-      const [rx, ry, rad] = rockPositions[i % rockPositions.length];
+    for (let i = 0; i < this.mapSpec.rocks.length; i++) {
+      const rock = this.mapSpec.rocks[i];
       this.arenaToys.push(
         createArenaToyEntity({
           id: this.nextEntityId++,
           kind: "REEF_ROCK",
-          x: rx,
-          y: ry,
-          radius: rad,
+          x: rock.x,
+          y: rock.y,
+          radius: rock.radius,
         })
       );
     }
 
-    // 2 Drifting Explosive Spore Mines across the spacious open water
-    const minePositions: Array<[number, number]> = [
-      [0, 215],
-      [0, -215],
-    ];
-    for (let i = 0; i < SIM_CONFIG.sporeMineCount; i++) {
-      const [mx, my] = minePositions[i % minePositions.length];
+    for (let i = 0; i < this.mapSpec.mines.length; i++) {
+      const mine = this.mapSpec.mines[i];
       this.arenaToys.push(
         createArenaToyEntity({
           id: this.nextEntityId++,
           kind: "SPORE_MINE",
-          x: mx,
-          y: my,
+          x: mine.x,
+          y: mine.y,
           vx: this.prng.range(-22, 22),
           vy: this.prng.range(-22, 22),
         })
@@ -622,6 +632,8 @@ export class ArenaSimulation {
 
     let hitOrgan: MountedOrganState | null = null;
     let blockedByChitin = false;
+    let armorCracked = false;
+    const preMitigationDamage = finalDamage;
     if (hitPart.kind === "ORGAN" && hitPart.organIndex !== null && hitPart.organId !== null) {
       const organ = target.organs[hitPart.organIndex];
       const plugin = ORGAN_PLUGINS[hitPart.organId];
@@ -638,15 +650,54 @@ export class ArenaSimulation {
           );
           if (reduced < finalDamage) {
             blockedByChitin = true;
-            this.emitCue(
-              "CHITIN_BLOCK",
-              organ.worldX,
-              organ.worldY,
-              Math.min(1, finalDamage / 25),
-              24,
-              ORGAN_SPECS.CHITIN_PLATE.accentColor,
-              finalDamage >= 10 ? "BLOCKED" : undefined
-            );
+            if (preMitigationDamage >= SIM_CONFIG.chitinCrackRawDamageThreshold) {
+              armorCracked = true;
+              target.turnStaggerTicks = Math.max(
+                target.turnStaggerTicks,
+                SIM_CONFIG.chitinCrackTurnStaggerTicks
+              );
+              // Wrench the struck Bulwark aside tangentially to physically pry open a flank window
+              const rx = organ.worldX - target.x;
+              const ry = organ.worldY - target.y;
+              const rLen = Math.hypot(rx, ry) || 1;
+              const inX = organ.worldX - sourceX;
+              const inY = organ.worldY - sourceY;
+              const inLen = Math.hypot(inX, inY) || 1;
+              const cross = rx * (inY / inLen) - ry * (inX / inLen);
+              const spinSign = cross >= 0 ? 1 : -1;
+              const tangX = (-ry / rLen) * spinSign;
+              const tangY = (rx / rLen) * spinSign;
+              const wrenchMag =
+                SIM_CONFIG.chitinCrackSpinImpulse *
+                Math.min(1.4, preMitigationDamage / SIM_CONFIG.chitinCrackRawDamageThreshold);
+              applyImpulseAtWorldPoint(
+                target,
+                tangX * wrenchMag,
+                tangY * wrenchMag,
+                organ.worldX,
+                organ.worldY
+              );
+              this.hitStopTicks = Math.max(this.hitStopTicks, 2);
+              this.emitCue(
+                "ARMOR_CRACK",
+                organ.worldX,
+                organ.worldY,
+                Math.min(1.25, preMitigationDamage / 20),
+                32,
+                "#f59e0b",
+                "CRACK!"
+              );
+            } else {
+              this.emitCue(
+                "CHITIN_BLOCK",
+                organ.worldX,
+                organ.worldY,
+                Math.min(0.95, preMitigationDamage / 25),
+                22,
+                ORGAN_SPECS.CHITIN_PLATE.accentColor,
+                preMitigationDamage >= 8 ? "BLOCKED" : undefined
+              );
+            }
           }
           finalDamage = reduced;
         }
@@ -658,10 +709,14 @@ export class ArenaSimulation {
 
     // Breakable Limbs Damage Split: 75% to limb HP (boosted by Spike whip / Maw 1.35x!), 25% bleed to core HP
     if (hitOrgan) {
-      const limbDmg = finalDamage * SIM_CONFIG.limbDamageShare * organDamageMult;
+      const armorShredMult =
+        blockedByChitin && sourceOrganId === "GRINDER_MAW"
+          ? SIM_CONFIG.chitinMawArmorShredMult
+          : 1;
+      const limbDmg = finalDamage * SIM_CONFIG.limbDamageShare * organDamageMult * armorShredMult;
       coreDamage = finalDamage * SIM_CONFIG.limbCoreBleedShare;
       hitOrgan.hp = Math.max(0, hitOrgan.hp - limbDmg);
-      hitOrgan.flashTicks = Math.max(hitOrgan.flashTicks, 8);
+      hitOrgan.flashTicks = Math.max(hitOrgan.flashTicks, armorCracked ? 14 : 8);
     }
 
     // Track enemy organ dealing damage to player for Gauntlet Nemesis Hint
@@ -686,15 +741,18 @@ export class ArenaSimulation {
     target.hitFlashTicks = Math.max(target.hitFlashTicks, 7);
     target.wobbleAmp = Math.min(0.26, target.wobbleAmp + Math.min(0.14, finalDamage * 0.0045));
 
-    if (finalDamage >= 8) {
+    // 3-tier readable damage callout: muted slate on Chitin block, crisp white on clean hit, bright amber/gold on heavy hit
+    const calloutMin = blockedByChitin ? 3 : 6;
+    if (finalDamage >= calloutMin) {
+      const isHeavyHit = !blockedByChitin && finalDamage >= 18;
       this.emitCue(
         "CALLOUT",
         hitOrgan ? hitOrgan.worldX : target.x,
         (hitOrgan ? hitOrgan.worldY : target.y) - 18,
-        Math.min(1.2, finalDamage / 25),
+        blockedByChitin ? 0.65 : Math.min(1.3, finalDamage / 22),
         0,
-        finalDamage >= 22 ? "#f97316" : "#f8fafc",
-        `-${Math.round(finalDamage)}`
+        blockedByChitin ? "#94a3b8" : isHeavyHit ? "#fbbf24" : "#f8fafc",
+        isHeavyHit ? `-${Math.round(finalDamage)}!` : `-${Math.round(finalDamage)}`
       );
     }
 
@@ -779,6 +837,9 @@ export class ArenaSimulation {
 
     mine.disabledTicks = SIM_CONFIG.sporeMineRespawnTicks;
     mine.flashTicks = 16;
+    mine.armedTicks = 0;
+    mine.armedByCreatureId = undefined;
+    mine.armGraceTicks = 0;
 
     const radius = SIM_CONFIG.sporeMineExplosionRadius;
     const impulse = SIM_CONFIG.sporeMineExplosionImpulse;
@@ -1170,7 +1231,64 @@ export class ArenaSimulation {
           const dist = this.prng.range(120, maxR * 0.72);
           respawnArenaToy(toy, Math.cos(ang) * dist, Math.sin(ang) * dist);
         }
+      } else if (toy.kind === "SPORE_MINE" && toy.armedTicks && toy.armedTicks > 0) {
+        toy.armedTicks--;
+        if (toy.armGraceTicks && toy.armGraceTicks > 0) toy.armGraceTicks--;
+        if (toy.armedTicks <= 0) {
+          this.detonateSporeMine(toy);
+        }
       }
+    }
+
+    // 2a. Closing Sudden Death ring (starts at 50s) + Lava / Sudden-Death rim burn
+    if (!this.testDriveMode && this.tick >= SIM_CONFIG.suddenDeathStartTick) {
+      if (!this.suddenDeathActive) {
+        this.suddenDeathActive = true;
+        this.emitCue("CALLOUT", 0, -40, 1.35, 0, "#f97316", "SUDDEN DEATH!");
+      }
+      this.currentStartRadius = Math.max(
+        SIM_CONFIG.suddenDeathMinRadius,
+        this.currentStartRadius - SIM_CONFIG.suddenDeathShrinkPerSec * SIM_CONFIG.dt
+      );
+    }
+
+    if (!this.testDriveMode && (this.mapSpec.hasLavaRim || this.suddenDeathActive)) {
+      const burnDps =
+        this.mapSpec.hasLavaRim && this.suddenDeathActive
+          ? SIM_CONFIG.lavaRimBurnDps + 10
+          : this.mapSpec.hasLavaRim
+            ? SIM_CONFIG.lavaRimBurnDps
+            : SIM_CONFIG.suddenDeathBurnDps;
+      const burnPerTick = burnDps * SIM_CONFIG.dt;
+      for (let i = 0; i < this.creatures.length; i++) {
+        const c = this.creatures[i];
+        if (!c.alive) continue;
+        if (Math.hypot(c.x, c.y) > this.currentStartRadius) {
+          c.hp = Math.max(0, c.hp - burnPerTick);
+          if (this.tick % 12 === 0) {
+            c.hitFlashTicks = Math.max(c.hitFlashTicks, 5);
+            this.emitCue("ACID_HIT", c.x, c.y, 0.75, 22, "#f97316");
+          }
+          if (c.hp <= 0 && c.alive) {
+            c.alive = false;
+            this.emitCue("CREATURE_KO", c.x, c.y, 1.35, 85, "#f97316", "SCORCHED!");
+            if (!c.isClone) this.hitStopTicks = Math.max(this.hitStopTicks, 5);
+          }
+        }
+      }
+    }
+
+    // 2b. Age and prune hydrodynamic wake nodes
+    if (this.wakeNodes.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.wakeNodes.length; i++) {
+        const wn = this.wakeNodes[i];
+        wn.ticksRemaining--;
+        if (wn.ticksRemaining > 0) {
+          this.wakeNodes[writeIdx++] = wn;
+        }
+      }
+      this.wakeNodes.length = writeIdx;
     }
 
     // 3. Tick creature timers, buffs, Mitosis clones, & active organ triggers
@@ -1196,8 +1314,42 @@ export class ArenaSimulation {
       if (c.superchargeTicks > 0) c.superchargeTicks--;
       if (c.apexSurgeTicks > 0) c.apexSurgeTicks--;
       if (c.recentBlastHitTicks > 0) c.recentBlastHitTicks--;
+      if (c.turnStaggerTicks > 0) c.turnStaggerTicks--;
+      if (c.slipstreamTicks > 0) c.slipstreamTicks--;
 
       const speed = Math.hypot(c.vx, c.vy);
+      if (
+        !c.isClone &&
+        speed >= SIM_CONFIG.wakeMinSpeed &&
+        this.tick % SIM_CONFIG.wakeSampleIntervalTicks === 0
+      ) {
+        const ux = c.vx / speed;
+        const uy = c.vy / speed;
+        this.wakeNodes.push({
+          ownerId: c.id,
+          x: c.x - ux * c.coreRadius,
+          y: c.y - uy * c.coreRadius,
+          vx: ux,
+          vy: uy,
+          ticksRemaining: SIM_CONFIG.wakeLifetimeTicks,
+        });
+      }
+      if (!c.isClone && speed >= 60 && this.wakeNodes.length > 0) {
+        const ux = c.vx / speed;
+        const uy = c.vy / speed;
+        const capR = SIM_CONFIG.wakeCaptureRadius + c.coreRadius * 0.5;
+        const capRSq = capR * capR;
+        for (let w = 0; w < this.wakeNodes.length; w++) {
+          const wn = this.wakeNodes[w];
+          if (wn.ownerId === c.id) continue;
+          const dx = c.x - wn.x;
+          const dy = c.y - wn.y;
+          if (dx * dx + dy * dy <= capRSq && ux * wn.vx + uy * wn.vy > 0.25) {
+            c.slipstreamTicks = SIM_CONFIG.wakeSlipstreamHoldTicks;
+            break;
+          }
+        }
+      }
       c.wobblePhase += 0.14 + Math.min(0.28, speed * 0.0005);
       c.wobbleAmp = Math.max(0.035, c.wobbleAmp * 0.92);
 
@@ -1219,7 +1371,10 @@ export class ArenaSimulation {
         if (organ.readyPulseTicks > 0) organ.readyPulseTicks--;
         if (organ.synergyCooldownTicks > 0) organ.synergyCooldownTicks--;
 
-        if (organ.severed) continue;
+        if (organ.severed) {
+          organ.telegraphTicks = 0;
+          continue;
+        }
 
         if (organ.cooldownTicks > 0) {
           const prevCd = organ.cooldownTicks;
@@ -1235,6 +1390,7 @@ export class ArenaSimulation {
         }
 
         if (organ.disabledTicks > 0) {
+          organ.telegraphTicks = 0;
           organ.disabledTicks--;
           if (organ.disabledTicks === 0) {
             recomputeMassProperties(c);
@@ -1255,9 +1411,17 @@ export class ArenaSimulation {
           organ.superheated = false;
         }
 
+        let telegraphReleased = false;
+        if (organ.telegraphTicks && organ.telegraphTicks > 0) {
+          organ.telegraphTicks--;
+          if (organ.telegraphTicks === 0) {
+            telegraphReleased = true;
+          }
+        }
+
         const plugin = ORGAN_PLUGINS[organ.node.organId];
         if (plugin.onTickActive) {
-          plugin.onTickActive(hookCtx, c, organ, o, input, false);
+          plugin.onTickActive(hookCtx, c, organ, o, input, false, telegraphReleased);
         }
       }
 
@@ -1510,11 +1674,41 @@ export class ArenaSimulation {
           );
         }
       } else if (toy.kind === "SPORE_MINE") {
-        toy.flashTicks = 8;
-        if (tc.closingSpeed >= SIM_CONFIG.sporeMineTriggerSpeed) {
-          this.detonateSporeMine(toy);
-        } else if (tc.closingSpeed > 55) {
-          this.emitCue("BUMPER_BOING", tc.worldX, tc.worldY, 0.65, 24, "#fb923c");
+        toy.flashTicks = 10;
+        const isArmed = Boolean(toy.armedTicks && toy.armedTicks > 0);
+        if (isArmed) {
+          const isSelfGrace =
+            toy.armedByCreatureId === tc.creatureId && (toy.armGraceTicks ?? 0) > 0;
+          if (!isSelfGrace) {
+            this.detonateSporeMine(toy);
+          }
+        } else {
+          const isBatOrgan =
+            tc.creaturePart.organId === "BUMPER_SAC" || tc.creaturePart.organId === "BONE_SPIKE";
+          if (tc.closingSpeed >= SIM_CONFIG.sporeMineInstantTriggerSpeed) {
+            this.detonateSporeMine(toy);
+          } else if (tc.closingSpeed >= SIM_CONFIG.sporeMineBatMinSpeed) {
+            // Bat the Spore Mine like a billiard depth-charge away from the hitter!
+            const dx = toy.x - tc.worldX;
+            const dy = toy.y - tc.worldY;
+            const d = Math.hypot(dx, dy) || 1;
+            const boost = SIM_CONFIG.sporeMineBatSpeedBoost * (isBatOrgan ? 1.18 : 0.92);
+            applyImpulseToToy(toy, (dx / d) * toy.mass * boost, (dy / d) * toy.mass * boost);
+            toy.armedTicks = SIM_CONFIG.sporeMineArmFuseTicks;
+            toy.armedByCreatureId = tc.creatureId;
+            toy.armGraceTicks = SIM_CONFIG.sporeMineArmGraceTicks;
+            this.emitCue(
+              "BUMPER_BOING",
+              tc.worldX,
+              tc.worldY,
+              0.95,
+              30,
+              "#f97316",
+              isBatOrgan ? "BATTED!" : "ARMED!"
+            );
+          } else if (tc.closingSpeed > 55) {
+            this.emitCue("BUMPER_BOING", tc.worldX, tc.worldY, 0.65, 24, "#fb923c");
+          }
         }
       }
     }
@@ -1878,6 +2072,9 @@ export class ArenaSimulation {
     return {
       tick: this.tick,
       seed: this.seed,
+      mapId: this.mapId,
+      hasLavaRim: this.mapSpec.hasLavaRim,
+      suddenDeathActive: this.suddenDeathActive,
       arenaRadius: this.arenaRadius,
       currentStartRadius: this.currentStartRadius,
       creatures: this.creatures.map((c) => ({

@@ -50,6 +50,7 @@ import {
 import { ParticlePool } from "../render/particles.ts";
 import { computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation, EMPTY_INPUT, type CreatureSpawnSpec } from "../sim/engine.ts";
+import { ARENA_MAPS, pickArenaMapForSeed } from "../sim/maps.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type {
   ControlInput,
@@ -556,7 +557,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           isHuman: s.isHuman,
           peerId: s.peerId,
         })),
-        { seed, enableArenaToys, enableBlooms }
+        { seed, mapId: pickArenaMapForSeed(seed), enableArenaToys, enableBlooms }
       );
       let renderSnap: SimSnapshot = previewSim.getSnapshot();
       unpacker.seedMetaFromSnapshot(renderSnap);
@@ -774,6 +775,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
     const sim = new ArenaSimulation(spawnSpecs, {
       seed,
+      mapId: pickArenaMapForSeed(seed),
       enableArenaToys,
       enableBlooms,
     });
@@ -1233,29 +1235,45 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               Draft Round {draftSeries.roundIndex + 1}/{draftSeries.totalRounds}
             </div>
           )}
-          <div className="font-mono text-base font-bold tabular-nums text-slate-100 drop-shadow">
-            {elapsedSec.toFixed(1)}s
-          </div>
-          {enableBlooms && (
-            <div
-              className={`text-[11px] font-medium whitespace-nowrap drop-shadow ${
-                hud.apexBloomActive
-                  ? "text-amber-300 font-semibold"
-                  : hud.activeBloomCount > 0
-                  ? "text-cyan-300"
-                  : "text-slate-400"
-              }`}
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-base font-bold tabular-nums text-slate-100 drop-shadow">
+              {elapsedSec.toFixed(1)}s
+            </span>
+            <span
+              className="px-1.5 py-0.5 rounded text-[10px] font-medium border border-slate-700/80 bg-slate-950/75 text-slate-300"
+              style={{ borderColor: `${ARENA_MAPS[pickArenaMapForSeed(seed)].accentColor}55` }}
             >
-              {hud.apexBloomActive
-                ? "Golden Apex Bloom at Center"
-                : apexPassed
-                ? hud.activeBloomCount > 0
-                  ? `${hud.activeBloomCount} Biomass Bloom${hud.activeBloomCount > 1 ? "s" : ""}`
-                  : "Open Water"
-                : `Apex Bloom in ${Math.ceil(apexStartsIn)}s${
-                    hud.activeBloomCount > 0 ? ` · ${hud.activeBloomCount} Active` : ""
-                  }`}
+              {ARENA_MAPS[pickArenaMapForSeed(seed)].name}
+            </span>
+          </div>
+          {elapsedSec >= SIM_CONFIG.suddenDeathStartTick / SIM_CONFIG.tickRate ? (
+            <div className="text-[11px] font-semibold whitespace-nowrap text-orange-400 animate-pulse drop-shadow">
+              SUDDEN DEATH · RING CLOSING
             </div>
+          ) : (
+            enableBlooms && (
+              <div
+                className={`text-[11px] font-medium whitespace-nowrap drop-shadow ${
+                  hud.apexBloomActive
+                    ? "text-amber-300 font-semibold"
+                    : hud.activeBloomCount > 0
+                    ? "text-cyan-300"
+                    : "text-slate-400"
+                }`}
+              >
+                {hud.apexBloomActive
+                  ? "Golden Apex Bloom at Center"
+                  : apexPassed
+                  ? hud.activeBloomCount > 0
+                    ? `${hud.activeBloomCount} Biomass Bloom${hud.activeBloomCount > 1 ? "s" : ""}`
+                    : ARENA_MAPS[pickArenaMapForSeed(seed)].hasLavaRim
+                    ? "Lava Rim Active"
+                    : "Open Water"
+                  : `Apex Bloom in ${Math.ceil(apexStartsIn)}s${
+                      hud.activeBloomCount > 0 ? ` · ${hud.activeBloomCount} Active` : ""
+                    }`}
+              </div>
+            )
           )}
         </div>
 
