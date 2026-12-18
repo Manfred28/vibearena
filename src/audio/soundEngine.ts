@@ -183,6 +183,9 @@ export class SoundEngine {
       case "JET_BURST":
         if (this.canTrigger(cue.kind, 0.08)) this.synthJetWhoosh(gainScale);
         break;
+      case "WEAPON_CHARGE":
+        if (this.canTrigger(cue.kind, 0.08)) this.synthWeaponCharge(gainScale * 0.72);
+        break;
       case "SPITTER_FIRE":
         if (this.canTrigger(cue.kind, 0.07)) this.synthSpitterPop(gainScale);
         break;
@@ -639,6 +642,23 @@ export class SoundEngine {
       src.start(now);
       src.stop(now + 0.09);
     }
+  }
+
+  private synthWeaponCharge(vol: number): void {
+    const ctx = this.ctx!;
+    const out = this.getOutput();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(this.jitter(310, 0.06), now);
+    osc.frequency.exponentialRampToValueAtTime(this.jitter(760, 0.06), now + 0.15);
+    gain.gain.setValueAtTime(0.01, now);
+    gain.gain.linearRampToValueAtTime(0.12 * vol, now + 0.12);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.17);
+    osc.connect(gain).connect(out);
+    osc.start(now);
+    osc.stop(now + 0.18);
   }
 
   private synthCreatureKO(vol: number): void {

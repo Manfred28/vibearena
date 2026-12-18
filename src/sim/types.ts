@@ -99,6 +99,8 @@ export interface MountedOrganState {
   synergyCooldownTicks: number; // Internal cooldown for Slingshot Whip / Reactive Carapace
   superheated: boolean;         // Visual & combat state for Superheated Lance
   tipSpeed: number;             // Tangential + linear world speed of organ (px/s) for whip trails
+  telegraphTicks?: number;      // Active heavy weapon charge countdown (>0 while winding up)
+  telegraphMaxTicks?: number;   // Total charge duration for visual sightline progress
 }
 
 export interface ContactPartRef {
@@ -303,6 +305,7 @@ export type SimEventCueKind =
   | "BUMPER_BLAST"
   | "SLINGSHOT_BLAST"
   | "JET_BURST"
+  | "WEAPON_CHARGE"
   | "SPITTER_FIRE"
   | "ACID_HIT"
   | "BOMB_EXPLODE"

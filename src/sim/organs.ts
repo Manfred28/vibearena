@@ -104,7 +104,8 @@ export interface OrganPlugin {
     organ: MountedOrganState,
     organIndex: number,
     input: ControlInput,
-    forceFreeFire?: boolean
+    forceFreeFire?: boolean,
+    fromTelegraphRelease?: boolean
   ) => void;
   onContact?: (
     ctx: OrganHookContext,
@@ -1016,9 +1017,18 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
 
   HARPOON_TENDRIL: {
     id: "HARPOON_TENDRIL",
-    onTickActive(ctx, creature, organ, organIndex, input, forceFreeFire) {
-      if (!forceFreeFire && (!input.firePrimary || organ.cooldownTicks > 0)) return;
+    onTickActive(ctx, creature, organ, organIndex, input, forceFreeFire, fromTelegraphRelease) {
       const spec = ORGAN_SPECS.HARPOON_TENDRIL;
+      if (!forceFreeFire && !fromTelegraphRelease) {
+        if (!input.firePrimary || organ.cooldownTicks > 0 || (organ.telegraphTicks ?? 0) > 0) {
+          return;
+        }
+        organ.telegraphTicks = SIM_CONFIG.heavyWeaponTelegraphTicks;
+        organ.telegraphMaxTicks = SIM_CONFIG.heavyWeaponTelegraphTicks;
+        organ.flashTicks = Math.max(organ.flashTicks, 6);
+        ctx.emitCue("WEAPON_CHARGE", organ.worldX, organ.worldY, 0.75, 22, spec.accentColor);
+        return;
+      }
       const dirX = Math.cos(organ.worldAngle);
       const dirY = Math.sin(organ.worldAngle);
       const speed = spec.harpoonSpeed ?? 940;
@@ -1039,9 +1049,12 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
 
       if (!forceFreeFire) {
         const hasDoubleTap = hasMutation(creature, "DOUBLE_TAP_REFLEX");
-        const cd = hasDoubleTap
+        const baseCd = hasDoubleTap
           ? Math.round(spec.cooldownTicks * SIM_CONFIG.mutationDoubleTapCooldownMult)
           : spec.cooldownTicks;
+        const cd = fromTelegraphRelease
+          ? Math.max(12, baseCd - SIM_CONFIG.heavyWeaponTelegraphTicks)
+          : baseCd;
         organ.cooldownTicks = cd;
         organ.maxCooldownTicks = cd;
         if (hasDoubleTap) {
@@ -1059,12 +1072,8 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
 
   RECOIL_SPITTER: {
     id: "RECOIL_SPITTER",
-    onTickActive(ctx, creature, organ, organIndex, input, forceFreeFire) {
-      if (!forceFreeFire && (!input.firePrimary || organ.cooldownTicks > 0)) return;
+    onTickActive(ctx, creature, organ, organIndex, input, forceFreeFire, fromTelegraphRelease) {
       const spec = ORGAN_SPECS.RECOIL_SPITTER;
-      const dirX = Math.cos(organ.worldAngle);
-      const dirY = Math.sin(organ.worldAngle);
-
       const hasBombLobber = nodeHasSynergy(
         creature.activeSynergies,
         organ.node.nodeId,
@@ -1075,6 +1084,28 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         organ.node.nodeId,
         "SIEGE_MORTAR"
       );
+
+      if (!forceFreeFire && !fromTelegraphRelease) {
+        if (!input.firePrimary || organ.cooldownTicks > 0 || (organ.telegraphTicks ?? 0) > 0) {
+          return;
+        }
+        if (hasBombLobber || hasSiegeMortar) {
+          organ.telegraphTicks = SIM_CONFIG.heavyWeaponTelegraphTicks;
+          organ.telegraphMaxTicks = SIM_CONFIG.heavyWeaponTelegraphTicks;
+          organ.flashTicks = Math.max(organ.flashTicks, 6);
+          ctx.emitCue(
+            "WEAPON_CHARGE",
+            organ.worldX,
+            organ.worldY,
+            0.85,
+            24,
+            hasBombLobber ? "#f97316" : "#a3e635"
+          );
+          return;
+        }
+      }
+      const dirX = Math.cos(organ.worldAngle);
+      const dirY = Math.sin(organ.worldAngle);
 
       let kind: ProjectileKind = "ACID_GLOB";
       let speed = spec.spitterGlobSpeed ?? 680;
@@ -1133,11 +1164,14 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
           : hasSiegeMortar
             ? SIM_CONFIG.synergySiegeCooldownMult
             : 1;
-        const cd = Math.round(
+        const baseCd = Math.round(
           spec.cooldownTicks *
             synergyCdMult *
             (hasDoubleTap ? SIM_CONFIG.mutationDoubleTapCooldownMult : 1)
         );
+        const cd = fromTelegraphRelease
+          ? Math.max(12, baseCd - SIM_CONFIG.heavyWeaponTelegraphTicks)
+          : baseCd;
         organ.cooldownTicks = cd;
         organ.maxCooldownTicks = cd;
         if (hasDoubleTap) {

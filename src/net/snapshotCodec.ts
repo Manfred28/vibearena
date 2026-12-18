@@ -45,6 +45,7 @@ const CUE_KINDS: readonly SimEventCueKind[] = [
   "BUMPER_BLAST",
   "SLINGSHOT_BLAST",
   "JET_BURST",
+  "WEAPON_CHARGE",
   "SPITTER_FIRE",
   "ACID_HIT",
   "BOMB_EXPLODE",
@@ -120,8 +121,9 @@ export interface SnapshotMeta {
   creatures: PackedCreatureMeta[];
 }
 
-// [hp, severedFlag, cooldownTicks, maxCooldownTicks, disabledTicks, flashTicks, superheatedFlag, tipSpeed]
+// [hp, severedFlag, cooldownTicks, maxCooldownTicks, disabledTicks, flashTicks, superheatedFlag, tipSpeed, telegraphTicks]
 export type PackedOrganTuple = [
+  number,
   number,
   number,
   number,
@@ -337,6 +339,7 @@ export class SnapshotPacker {
         o.flashTicks,
         o.superheated ? 1 : 0,
         Math.round(o.tipSpeed),
+        o.telegraphTicks ?? 0,
       ]);
 
       return [
@@ -533,6 +536,7 @@ export class SnapshotUnpacker {
         const flashTicks = oTuple ? oTuple[5] : 0;
         const superheated = oTuple ? oTuple[6] === 1 : false;
         const tipSpeed = oTuple ? oTuple[7] : 0;
+        const telegraphTicks = oTuple ? (oTuple[8] ?? 0) : 0;
 
         const cdKey = `${id}:${node.nodeId}`;
         const prevCd = this.prevCooldowns.get(cdKey) ?? 0;
@@ -564,6 +568,8 @@ export class SnapshotUnpacker {
           synergyCooldownTicks: 0,
           superheated,
           tipSpeed,
+          telegraphTicks,
+          telegraphMaxTicks: SIM_CONFIG.heavyWeaponTelegraphTicks,
         };
       });
 
