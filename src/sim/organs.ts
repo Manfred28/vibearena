@@ -1033,9 +1033,13 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       });
 
       if (!forceFreeFire) {
-        organ.cooldownTicks = spec.cooldownTicks;
-        organ.maxCooldownTicks = spec.cooldownTicks;
-        if (hasMutation(creature, "DOUBLE_TAP_REFLEX")) {
+        const hasDoubleTap = hasMutation(creature, "DOUBLE_TAP_REFLEX");
+        const cd = hasDoubleTap
+          ? Math.round(spec.cooldownTicks * SIM_CONFIG.mutationDoubleTapCooldownMult)
+          : spec.cooldownTicks;
+        organ.cooldownTicks = cd;
+        organ.maxCooldownTicks = cd;
+        if (hasDoubleTap) {
           ctx.scheduleDelayedFire(
             creature.id,
             organIndex,
@@ -1081,9 +1085,12 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         radius = 12;
         recoil *= SIM_CONFIG.synergyBombRecoilMult;
         explosionRadius = SIM_CONFIG.synergyBombExplosionRadius;
-      }
-      if (hasSiegeMortar) {
-        kind = hasBombLobber ? "BOMB_GLOB" : "SIEGE_SLUG";
+        if (hasSiegeMortar) {
+          // Bulwark still braces recoil when paired with Bomb Lobber, without double-dipping Siege Slug speed/damage/pierce
+          recoil *= SIM_CONFIG.synergySiegeRecoilMult;
+        }
+      } else if (hasSiegeMortar) {
+        kind = "SIEGE_SLUG";
         speed *= SIM_CONFIG.synergySiegeSpeedMult;
         damage += SIM_CONFIG.synergySiegeBonusDamage;
         knockback *= SIM_CONFIG.synergySiegeKnockbackMult;
@@ -1115,12 +1122,20 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       );
 
       if (!forceFreeFire) {
-        const cd = hasBombLobber
-          ? Math.round(spec.cooldownTicks * SIM_CONFIG.synergyBombCooldownMult)
-          : spec.cooldownTicks;
+        const hasDoubleTap = hasMutation(creature, "DOUBLE_TAP_REFLEX");
+        const synergyCdMult = hasBombLobber
+          ? SIM_CONFIG.synergyBombCooldownMult
+          : hasSiegeMortar
+            ? SIM_CONFIG.synergySiegeCooldownMult
+            : 1;
+        const cd = Math.round(
+          spec.cooldownTicks *
+            synergyCdMult *
+            (hasDoubleTap ? SIM_CONFIG.mutationDoubleTapCooldownMult : 1)
+        );
         organ.cooldownTicks = cd;
         organ.maxCooldownTicks = cd;
-        if (hasMutation(creature, "DOUBLE_TAP_REFLEX")) {
+        if (hasDoubleTap) {
           ctx.scheduleDelayedFire(
             creature.id,
             organIndex,

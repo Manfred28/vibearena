@@ -1,6 +1,6 @@
 import { SIM_CONFIG } from "../config.ts";
 import { buildAttachedNode } from "./organs.ts";
-import { wrapAngleRad } from "./physics.ts";
+import { isSpinJetNode, wrapAngleRad } from "./physics.ts";
 import type {
   ControlInput,
   CoreBodyPlanId,
@@ -583,12 +583,52 @@ export const BOT_ARCHETYPES: readonly BotArchetypeMeta[] = [
   },
 ];
 
-function getStyleForBlueprint(blueprintId: string): BotArchetypeMeta["style"] {
+type PilotStyle = BotArchetypeMeta["style"] | "ARTILLERY" | "CYCLONE" | "JOUSTER";
+
+function inferPilotStyle(self: CreatureEntity): PilotStyle {
   for (let i = 0; i < BOT_ARCHETYPES.length; i++) {
-    if (BOT_ARCHETYPES[i].blueprint.id === blueprintId) {
+    if (BOT_ARCHETYPES[i].blueprint.id === self.blueprintId) {
       return BOT_ARCHETYPES[i].style;
     }
   }
+
+  let spinJets = 0;
+  let totalJets = 0;
+  let hasRearSpitter = false;
+  let hasForwardSpitter = false;
+  let hasHarpoon = false;
+  let hasDepth3Whip = false;
+  let hasForwardSpike = false;
+
+  for (let i = 0; i < self.organs.length; i++) {
+    const org = self.organs[i];
+    if (org.severed) continue;
+    const { organId, mountAngleRad, depth } = org.node;
+    if (organId === "JET_FLAGELLA") {
+      totalJets++;
+      if (isSpinJetNode(org.node)) spinJets++;
+    } else if (organId === "RECOIL_SPITTER") {
+      const rearDiff = Math.abs(wrapAngleRad(mountAngleRad - Math.PI));
+      const fwdDiff = Math.abs(wrapAngleRad(mountAngleRad));
+      if (rearDiff < 65 * DEG) hasRearSpitter = true;
+      else if (fwdDiff < 75 * DEG) hasForwardSpitter = true;
+    } else if (organId === "HARPOON_TENDRIL") {
+      hasHarpoon = true;
+    } else if (organId === "BONE_SPIKE") {
+      if (depth >= 3) hasDepth3Whip = true;
+      if (Math.abs(wrapAngleRad(mountAngleRad)) < 60 * DEG) hasForwardSpike = true;
+    }
+  }
+
+  if (spinJets >= 2) return "CYCLONE";
+  if (hasRearSpitter) return "SQUID";
+  if (hasForwardSpitter) return "ARTILLERY";
+  if (hasHarpoon) return "ANGLER";
+  const hasSuperheated = self.activeSynergies.some((s) => s.id === "SUPERHEATED_LANCE");
+  if (hasSuperheated || (self.coreBodyPlan === "DART" && totalJets >= 3 && hasForwardSpike)) {
+    return "JOUSTER";
+  }
+  if (hasDepth3Whip) return "SCORPION";
   return "MANTA";
 }
 
@@ -759,7 +799,7 @@ export function computeBotInput(
     };
   }
 
-  const style = getStyleForBlueprint(self.blueprintId);
+  const style = inferPilotStyle(self);
   const leadTime = Math.min(0.32, targetDist / 700);
   const predTargetX = target.x + target.vx * leadTime;
   const predTargetY = target.y + target.vy * leadTime;
@@ -900,6 +940,40 @@ export function computeBotInput(
           boost = false;
         }
         firePrimary = targetDist < 160;
+        break;
+      }
+      case "ARTILLERY": {
+        // Forward ranged artillery: hold 250-400px spacing, lead-aim, fire on cooldown, boost away if rushed
+        const radial = targetDist < 245 ? -0.72 : targetDist > 400 ? 0.68 : 0.04;
+        moveX = dirToTargetX * radial + tangX * 0.76;
+        moveY = dirToTargetY * radial + tangY * 0.76;
+        firePrimary = Math.abs(angleDiff) < 0.44 && targetDist < 560;
+        boost = !immediateMineThreat && targetDist < 185;
+        break;
+      }
+      case "CYCLONE": {
+        // Spin-Jet Beyblade / Vortex Turret: hold boost to sustain high RPM & Centrifuge Overclock while pressuring
+        const radial = targetDist < 120 ? 0.45 : 0.85;
+        moveX = dirToTargetX * radial + tangX * 0.48;
+        moveY = dirToTargetY * radial + tangY * 0.48;
+        boost = !immediateMineThreat && targetDist < 380;
+        firePrimary = targetDist < 180;
+        break;
+      }
+      case "JOUSTER": {
+        // High-speed Superheated Lance / Dart pursuit: hold boost on attack runs (>310 px/s) with crisp re-entry
+        const isJousting = cycleTick < 88;
+        if (isJousting) {
+          moveX = dirToTargetX * 0.95 + tangX * 0.18;
+          moveY = dirToTargetY * 0.95 + tangY * 0.18;
+          boost = !immediateMineThreat && Math.abs(angleDiff) < 0.75 && targetDist < 480;
+        } else {
+          const radial = targetDist < 175 ? -0.55 : 0.55;
+          moveX = dirToTargetX * radial + tangX * 0.88;
+          moveY = dirToTargetY * radial + tangY * 0.88;
+          boost = !immediateMineThreat && targetDist > 260;
+        }
+        firePrimary = targetDist < 165;
         break;
       }
     }

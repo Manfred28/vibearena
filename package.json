@@ -10,7 +10,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "sim:check": "tsx src/verify/simCheck.ts"
+    "sim:check": "tsx src/verify/simCheck.ts",
+    "sim:matrix": "tsx src/verify/matchupMatrix.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
