@@ -13,6 +13,7 @@ import {
   Lock,
   X,
   AlertCircle,
+  BookOpen,
 } from "lucide-react";
 import { SIM_CONFIG } from "../config.ts";
 import { generateRandomRoomName, slugifyRoomName } from "../net/network.ts";
@@ -45,6 +46,7 @@ interface TitleScreenProps {
   onChangeControlScheme: (scheme: ControlScheme) => void;
   onToggleMute: () => void;
   onStartGame: (selectedMode: GameMode) => void;
+  onOpenGuide?: () => void;
   onJoinMultiplayer: (params: {
     isHost: boolean;
     playerName: string;
@@ -94,6 +96,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onChangeControlScheme,
   onToggleMute,
   onStartGame,
+  onOpenGuide,
   onJoinMultiplayer,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -292,8 +295,17 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
       {/* Foreground Title Menu */}
       <div className="relative z-10 h-full w-full flex flex-col justify-between p-8 md:p-12 lg:p-16">
-        {/* Top Utility Strip (Minimal Audio & Controls only) */}
+        {/* Top Utility Strip (Combat Guide, Audio & Controls) */}
         <div className="flex items-center justify-end gap-2.5">
+          {onOpenGuide && (
+            <button
+              onClick={onOpenGuide}
+              className="h-10 px-3.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-xs font-semibold text-cyan-200 flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-cyan-300" />
+              Combat Guide
+            </button>
+          )}
           <button
             onClick={() =>
               onChangeControlScheme(

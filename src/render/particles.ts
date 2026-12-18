@@ -44,9 +44,17 @@ interface WhipTrail {
   lastSeenTick: number;
 }
 
+interface WakePoint {
+  x: number;
+  y: number;
+  ang: number;
+  tick: number;
+}
+
 const MAX_PARTICLES = 480;
 const MAX_CALLOUTS = 36;
 const MAX_WHIP_POINTS = 10;
+const MAX_WAKE_POINTS = 28;
 
 /**
  * Object-pooled visual particle, whip-arc motion smear & floating callout system.
@@ -56,6 +64,7 @@ export class ParticlePool {
   private readonly pool: Particle[];
   private readonly callouts: FloatingCallout[];
   private readonly whipTrails = new Map<string, WhipTrail>();
+  private readonly wakeTrails = new Map<number, WakePoint[]>();
   private cursor = 0;
   private calloutCursor = 0;
   private lastProcessedCueId = 0;
@@ -96,6 +105,7 @@ export class ParticlePool {
     for (let i = 0; i < MAX_PARTICLES; i++) this.pool[i].active = false;
     for (let i = 0; i < MAX_CALLOUTS; i++) this.callouts[i].active = false;
     this.whipTrails.clear();
+    this.wakeTrails.clear();
     this.cursor = 0;
     this.calloutCursor = 0;
     this.lastProcessedCueId = 0;
@@ -324,9 +334,26 @@ export class ParticlePool {
           });
         }
       }
+      if (isNewTick && !c.isClone && snapshot.tick % SIM_CONFIG.wakeSampleIntervalTicks === 0) {
+        const spd = Math.hypot(c.vx, c.vy);
+        if (spd >= SIM_CONFIG.wakeMinSpeed) {
+          let pts = this.wakeTrails.get(c.id);
+          if (!pts) {
+            pts = [];
+            this.wakeTrails.set(c.id, pts);
+          }
+          pts.push({
+            x: c.x,
+            y: c.y,
+            ang: Math.atan2(c.vy, c.vx),
+            tick: snapshot.tick,
+          });
+          if (pts.length > MAX_WAKE_POINTS) pts.shift();
+        }
+      }
     }
 
-    // Decay stale whip trails smoothly
+    // Decay stale whip trails & expired wake ribbons smoothly
     if (isNewTick) {
       for (const [key, trail] of this.whipTrails.entries()) {
         if (snapshot.tick - trail.lastSeenTick > 1) {
@@ -334,6 +361,15 @@ export class ParticlePool {
           if (trail.points.length < 2) {
             this.whipTrails.delete(key);
           }
+        }
+      }
+      const wakeCutoff = snapshot.tick - SIM_CONFIG.wakeLifetimeTicks;
+      for (const [cid, pts] of this.wakeTrails.entries()) {
+        while (pts.length > 0 && pts[0].tick < wakeCutoff) {
+          pts.shift();
+        }
+        if (pts.length === 0) {
+          this.wakeTrails.delete(cid);
         }
       }
     }
@@ -1135,9 +1171,72 @@ export class ParticlePool {
   }
 
   /**
-   * Renders glowing kinetic whip-arc motion smears behind fast-swung limbs (drawn before creatures).
+   * Renders hydrodynamic slipstream wake ribbons and kinetic whip-arc motion smears (drawn before creatures).
    */
   renderWhipTrails(ctx: CanvasRenderingContext2D): void {
+    // 1. Hydrodynamic Wake Slipstream Corridors (visible draftable cyan wake ribbons + chevrons)
+    if (this.wakeTrails.size > 0) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const pts of this.wakeTrails.values()) {
+        if (pts.length < 2) continue;
+        for (let i = 1; i < pts.length; i++) {
+          const prev = pts[i - 1];
+          const cur = pts[i];
+          const segDist = Math.hypot(cur.x - prev.x, cur.y - prev.y);
+          if (segDist > 160) continue; // Skip discontinuities
+          const age = Math.max(0, this.lastSnapshotTick - cur.tick);
+          const lifeFrac = Math.max(0, 1 - age / Math.max(1, SIM_CONFIG.wakeLifetimeTicks));
+          const posFrac = i / pts.length;
+          const alpha = lifeFrac * (0.14 + posFrac * 0.24);
+          const width = 16 + posFrac * 24;
+
+          // Soft cyan slipstream water corridor
+          ctx.strokeStyle = "#38bdf8";
+          ctx.globalAlpha = alpha * 0.55;
+          ctx.lineWidth = width;
+          ctx.beginPath();
+          ctx.moveTo(prev.x, prev.y);
+          ctx.lineTo(cur.x, cur.y);
+          ctx.stroke();
+
+          // Twin bright hydrodynamic wake edges
+          const nx = -Math.sin(cur.ang);
+          const ny = Math.cos(cur.ang);
+          const pnx = -Math.sin(prev.ang);
+          const pny = Math.cos(prev.ang);
+          const halfW = width * 0.48;
+          ctx.strokeStyle = "#bae6fd";
+          ctx.globalAlpha = alpha * 0.95;
+          ctx.lineWidth = 1.6;
+          for (const side of [-1, 1]) {
+            ctx.beginPath();
+            ctx.moveTo(prev.x + pnx * halfW * side, prev.y + pny * halfW * side);
+            ctx.lineTo(cur.x + nx * halfW * side, cur.y + ny * halfW * side);
+            ctx.stroke();
+          }
+
+          // Directional draft chevrons every 3 samples
+          if (i % 3 === 0 && lifeFrac > 0.18) {
+            ctx.save();
+            ctx.translate(cur.x, cur.y);
+            ctx.rotate(cur.ang);
+            ctx.strokeStyle = "#e0f2fe";
+            ctx.globalAlpha = lifeFrac * 0.58;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(-6, -8);
+            ctx.lineTo(4, 0);
+            ctx.lineTo(-6, 8);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+      }
+      ctx.restore();
+    }
+
     if (this.whipTrails.size === 0) return;
     ctx.save();
     ctx.lineCap = "round";
