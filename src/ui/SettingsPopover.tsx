@@ -1,5 +1,5 @@
 import React from "react";
-import { Volume2, VolumeX, Crosshair, Compass, Keyboard, X } from "lucide-react";
+import { Volume2, VolumeX, Crosshair, Compass, Keyboard, X, BookOpen } from "lucide-react";
 import type { ControlScheme } from "../sim/types.ts";
 
 interface SettingsPopoverProps {
@@ -9,6 +9,7 @@ interface SettingsPopoverProps {
   onToggleMute: () => void;
   onChangeVolume: (vol: number) => void;
   onChangeControlScheme: (scheme: ControlScheme) => void;
+  onOpenGuide?: () => void;
   onClose: () => void;
 }
 
@@ -19,6 +20,7 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
   onToggleMute,
   onChangeVolume,
   onChangeControlScheme,
+  onOpenGuide,
   onClose,
 }) => {
   return (
@@ -131,12 +133,26 @@ export const SettingsPopover: React.FC<SettingsPopoverProps> = ({
           </div>
         </div>
 
-        <button
-          onClick={onClose}
-          className="w-full py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors cursor-pointer"
-        >
-          Done
-        </button>
+        <div className="flex items-center gap-2">
+          {onOpenGuide && (
+            <button
+              onClick={() => {
+                onClose();
+                onOpenGuide();
+              }}
+              className="flex-1 py-2.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              Combat Guide
+            </button>
+          )}
+          <button
+            onClick={onClose}
+            className="flex-1 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-semibold transition-colors cursor-pointer"
+          >
+            Done
+          </button>
+        </div>
       </div>
     </div>
   );

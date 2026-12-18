@@ -296,15 +296,15 @@ export const SIM_CONFIG = {
   chitinCrackTurnTorqueMult: 0.22,     // 22% turn torque while staggered
   chitinCrackSpinImpulse: 1800,        // Tangential wrench impulse turning struck Bulwark aside
   chitinMawArmorShredMult: 1.5,        // Leviathan Maw chews 1.5x harder into Chitin Bulwark HP
-  heavyWeaponTelegraphTicks: 7,        // 0.117s readable charge-glow before Harpoon / Bomb Lobber / Siege Mortar fires
+  heavyWeaponTelegraphTicks: 7,        // 0.117s readable laser-sightline charge before Harpoon / Bomb Lobber / Siege Mortar fires
 
   // Open-Water Wake Slipstream Drafting
   wakeMinSpeed: 190,                 // Creatures faster than 190 px/s leave a hydrodynamic wake
   wakeSampleIntervalTicks: 3,        // Sample every 3 ticks (20 Hz)
-  wakeLifetimeTicks: 42,             // 0.70s wake ribbon lifetime
-  wakeCaptureRadius: 56,             // Capture radius around wake sample
-  wakeSlipstreamThrustMult: 1.14,    // Subtle +14% thrust while drafting an opponent's wake
-  wakeSlipstreamHoldTicks: 10,       // Smooth 10-tick grace while drafting
+  wakeLifetimeTicks: 58,             // ~1.0s wake ribbon lifetime — clearly visible & draftable
+  wakeCaptureRadius: 58,             // Clean slipstream corridor around wake ribbon
+  wakeSlipstreamThrustMult: 1.14,    // +14% thrust while drafting an opponent's wake
+  wakeSlipstreamHoldTicks: 14,       // Smooth 0.23s grace while riding a wake
 
   // Spawn geometry
   duelSpawnDistance: 275,          // 550px apart so mid-water Reef Rocks & flanking approaches matter immediately
