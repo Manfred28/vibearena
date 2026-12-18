@@ -83,8 +83,8 @@ const GUIDE_ENTRIES: GuideEntry[] = [
     lookFor:
       "Luminous motion smears behind fast-swung spikes, distinct hit tiers (light graze vs. golden WHIP CRIT! + hit-stop), and crimson SEVERED! bursts when an organ snaps off into edible scrap.",
     howToUse:
-      "Sweep your cursor across the target right before impact to whip outer limbs at peak tip speed. Eat severed scrap to heal and regrow your own broken organs.",
-    stats: `Whip trail triggers at ${SIM_CONFIG.whipTrailSpeedThreshold} px/s • Severed limbs drop healable scrap`,
+      "Sweep your cursor across the target right before impact — or hold Q / E on a laptop touchpad for an effortless Whip Spin. Eat severed scrap to heal and regrow broken organs.",
+    stats: `Whip trail at ${SIM_CONFIG.whipTrailSpeedThreshold} px/s • Q/E Whip Spin • Max ${SIM_CONFIG.spikeTotalRawDamageCap} raw hit cap`,
   },
   {
     id: "telegraph",
@@ -164,12 +164,12 @@ const GUIDE_ENTRIES: GuideEntry[] = [
     badgeColor: "text-teal-300 bg-teal-500/15 border-teal-400/30",
     icon: Anchor,
     summary:
-      "Bio-Anchor fires a barbed grapnel into Reef Rocks or the outer basin rim. Orbiting a latched anchor slingshots melee limbs at extreme whip speeds — or braces Recoil Spitters into recoil-free Anchored Howitzers.",
+      "Bio-Anchor fires a fast barbed grapnel into Reef Rocks or the outer basin rim with an immediate reel-in tug. Tap Boost to snap-release for a high-speed Slingshot launch — or hit enemies directly to grapple-dive in.",
     lookFor:
-      "A taut teal anchor cable clamped onto a Reef Rock or basin edge with a 3-pronged claw ring. Tap Boost at any moment to release the anchor and launch forward.",
+      "A taut teal anchor cable clamped onto a Reef Rock or basin edge with a 3-pronged claw ring. Tap Boost to fire a SLINGSHOT! launch burst out of your orbit.",
     howToUse:
-      "Pair Bio-Anchor with Bone Spike (Pendulum Scythe) to carve devastating orbital arcs around cover, or with Recoil Spitter (Anchored Howitzer) to hold ground against heavy brawlers.",
-    stats: `Cable Rest ${ORGAN_SPECS.BIO_ANCHOR.anchorRestLength ?? 145}px • Tap Boost to snap-release & slingshot`,
+      "Pair Bio-Anchor with Bone Spike (Pendulum Scythe) to carve devastating orbital arcs around cover, or with Recoil Spitter (Anchored Howitzer) to brace against heavy brawlers.",
+    stats: `Latch Reel-In + Boost Slingshot • Cable Rest ${ORGAN_SPECS.BIO_ANCHOR.anchorRestLength ?? 140}px`,
   },
   {
     id: "voltaic-ink",

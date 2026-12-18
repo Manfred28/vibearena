@@ -1009,17 +1009,29 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         "SERRATED_RIPPER"
       );
 
-      // Bonus scaling for fast rotational whips (Hammerfight kinetic payoff!)
+      // Bonus scaling for rotational whips (accessible on touchpad & Q/E, includes Siphonophore tail swing!)
+      const onTail =
+        CORE_BODY_PLANS[self.coreBodyPlan]?.hasArticulatedTail &&
+        selfOrgan.node.mountSegment === "TAIL";
+      const effOmega = Math.abs(
+        self.angularVelocity + (onTail ? self.tailAngularVelocity : 0)
+      );
       const spinBonus =
-        Math.abs(self.angularVelocity) >= 2.5
-          ? 1 + Math.min(0.45, (Math.abs(self.angularVelocity) - 2.5) * 0.065)
+        effOmega >= SIM_CONFIG.spikeSpinBonusMinOmega
+          ? 1 +
+            Math.min(
+              SIM_CONFIG.spikeSpinBonusMax,
+              (effOmega - SIM_CONFIG.spikeSpinBonusMinOmega) * SIM_CONFIG.spikeSpinBonusSlope
+            )
           : 1;
 
-      let rawDamage =
-        ((spec.spikeBaseDamage ?? 9.5) +
-          event.closingSpeed * (spec.spikeSpeedScale ?? 0.082)) *
-        alignment *
-        spinBonus;
+      let rawDamage = Math.min(
+        SIM_CONFIG.spikeBaseRawDamageCap,
+        ((spec.spikeBaseDamage ?? 8.2) +
+          event.closingSpeed * (spec.spikeSpeedScale ?? 0.16)) *
+          alignment *
+          spinBonus
+      );
 
       if (isSuperheated) {
         rawDamage += SIM_CONFIG.synergySuperheatedBonusDamage;
@@ -1038,11 +1050,15 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         rawDamage *= SIM_CONFIG.synergyPendulumDamageMult;
       }
 
+      // Reasonable hard cap so stacked kinetic whips feel punchy without one-shotting hulls
+      rawDamage = Math.min(SIM_CONFIG.spikeTotalRawDamageCap, rawDamage);
+
       const isWhipHit =
         (selfOrgan.node.depth >= 2 &&
           selfOrgan.tipSpeed >= SIM_CONFIG.whipTrailSpeedThreshold) ||
-        event.closingSpeed >= 240;
-      const limbBonusMult = isWhipHit ? spec.limbDamageBonusMult ?? 1.35 : 1;
+        effOmega >= 3.2 ||
+        event.closingSpeed >= 230;
+      const limbBonusMult = isWhipHit ? spec.limbDamageBonusMult ?? 1.4 : 1;
 
       const dealt = ctx.applyDamage(
         other,
@@ -1596,7 +1612,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
 
       const dirX = Math.cos(organ.worldAngle);
       const dirY = Math.sin(organ.worldAngle);
-      const speed = spec.anchorSpeed ?? 1020;
+      const speed = spec.anchorSpeed ?? 1240;
 
       ctx.spawnProjectile({
         ownerCreatureId: creature.id,
@@ -1606,10 +1622,10 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         y: organ.worldY + dirY * (organ.radius + 7),
         vx: creature.vx * 0.25 + dirX * speed,
         vy: creature.vy * 0.25 + dirY * speed,
-        radius: 8.5,
-        damage: 4,
-        knockback: 600,
-        ticksRemaining: spec.anchorRangeTicks ?? 46,
+        radius: 10.5,
+        damage: 9,
+        knockback: 1800,
+        ticksRemaining: spec.anchorRangeTicks ?? 56,
       });
 
       if (!forceFreeFire) {
@@ -1617,7 +1633,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         organ.maxCooldownTicks = spec.cooldownTicks;
       }
       organ.flashTicks = 10;
-      ctx.emitCue("ANCHOR_FIRE", organ.worldX, organ.worldY, 0.85, 22, spec.accentColor);
+      ctx.emitCue("ANCHOR_FIRE", organ.worldX, organ.worldY, 0.9, 24, spec.accentColor);
     },
   },
 

@@ -2178,77 +2178,228 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
 
               {/* Core Organism Body */}
               <g pointerEvents="none">
-                {/* SIPHONOPHORE Articulated Nerve Bridge + Rear Pendulum Lobe */}
+                {/* SIPHONOPHORE Articulated Colonial Nerve Spine + Rear Nectophore Twin-Flanged Bell */}
                 {coreSpec.hasArticulatedTail && coreSpec.tailRadius && (
                   <g>
+                    {[0.25, 0.5, 0.75].map((frac, idx) => {
+                      const bx = -(coreSpec.tailOffset ?? 44) * frac;
+                      return (
+                        <g key={`bract-${idx}`}>
+                          <path
+                            d={`M ${bx} -4.2 Q ${bx - 6} -15.5 ${bx - 10.5} -5 Z`}
+                            fill="#c084fc"
+                            fillOpacity={0.34}
+                            stroke="#f5d0fe"
+                            strokeOpacity={0.72}
+                            strokeWidth={1.0}
+                          />
+                          <path
+                            d={`M ${bx} 4.2 Q ${bx - 6} 15.5 ${bx - 10.5} 5 Z`}
+                            fill="#c084fc"
+                            fillOpacity={0.34}
+                            stroke="#f5d0fe"
+                            strokeOpacity={0.72}
+                            strokeWidth={1.0}
+                          />
+                        </g>
+                      );
+                    })}
                     <path
-                      d={`M 0 -7 Q ${-(coreSpec.tailOffset ?? 44) * 0.5} -4.5 ${-(coreSpec.tailOffset ?? 44)} -6.5 L ${-(coreSpec.tailOffset ?? 44)} 6.5 Q ${-(coreSpec.tailOffset ?? 44) * 0.5} 4.5 0 7 Z`}
-                      fill="#2e1065"
+                      d={`M 0 -7.8 Q ${-(coreSpec.tailOffset ?? 44) * 0.5} -4.2 ${-(coreSpec.tailOffset ?? 44)} -7.2 L ${-(coreSpec.tailOffset ?? 44)} 7.2 Q ${-(coreSpec.tailOffset ?? 44) * 0.5} 4.2 0 7.8 Z`}
+                      fill="#3b0764"
                       stroke="#e879f9"
-                      strokeOpacity={0.65}
-                      strokeWidth={1.4}
+                      strokeOpacity={0.82}
+                      strokeWidth={1.5}
                     />
                     <line
                       x1={0}
                       y1={0}
                       x2={-(coreSpec.tailOffset ?? 44)}
                       y2={0}
-                      stroke="#f0abfc"
-                      strokeWidth={1.8}
-                      strokeOpacity={0.85}
+                      stroke="#f5d0fe"
+                      strokeWidth={2.0}
+                      strokeOpacity={0.9}
                     />
-                    <ellipse
-                      cx={-(coreSpec.tailOffset ?? 44)}
-                      cy={0}
-                      rx={(coreSpec.tailRadius ?? 20) * 1.08}
-                      ry={(coreSpec.tailRadius ?? 20) * 0.92}
-                      fill="#2e1065"
-                      stroke="#e879f9"
-                      strokeWidth={2}
-                    />
+                    {[0.25, 0.5, 0.75].map((frac, idx) => (
+                      <circle
+                        key={`zooid-${idx}`}
+                        cx={-(coreSpec.tailOffset ?? 44) * frac}
+                        cy={0}
+                        r={3.2}
+                        fill="#fae8ff"
+                        stroke="#a21caf"
+                        strokeWidth={1.0}
+                      />
+                    ))}
+                    {[-1, 0, 1].map((side) => {
+                      const tx = -(coreSpec.tailOffset ?? 44);
+                      const tr = coreSpec.tailRadius ?? 17;
+                      const lm = side === 0 ? 2.4 : 2.0;
+                      return (
+                        <path
+                          key={`streamer-${side}`}
+                          d={`M ${tx - tr * 0.85} ${side * tr * 0.5} Q ${tx - tr * (lm * 0.68)} ${side * tr * 0.7} ${tx - tr * lm} ${side * tr * 0.34}`}
+                          fill="none"
+                          stroke={side === 0 ? "#fae8ff" : "#e879f9"}
+                          strokeOpacity={0.62}
+                          strokeWidth={side === 0 ? 2.0 : 1.5}
+                          strokeLinecap="round"
+                        />
+                      );
+                    })}
+                    {(() => {
+                      const tx = -(coreSpec.tailOffset ?? 44);
+                      const tr = coreSpec.tailRadius ?? 17;
+                      return (
+                        <path
+                          d={`M ${tx + tr * 1.15} 0 C ${tx + tr * 0.92} ${tr * 1.12} ${tx - tr * 0.45} ${tr * 1.24} ${tx - tr * 1.18} ${tr * 0.72} Q ${tx - tr * 0.74} 0 ${tx - tr * 1.18} ${-tr * 0.72} C ${tx - tr * 0.45} ${-tr * 1.24} ${tx + tr * 0.92} ${-tr * 1.12} ${tx + tr * 1.15} 0 Z`}
+                          fill="#581c87"
+                          stroke="#f0abfc"
+                          strokeWidth={2}
+                        />
+                      );
+                    })()}
                     <circle
                       cx={-(coreSpec.tailOffset ?? 44)}
                       cy={0}
-                      r={(coreSpec.tailRadius ?? 20) * 0.36}
+                      r={(coreSpec.tailRadius ?? 17) * 0.36}
                       fill="#f0abfc"
-                      fillOpacity={0.5}
+                      fillOpacity={0.72}
                     />
                   </g>
                 )}
 
                 {corePlanId === "DART" && (
-                  <>
-                    <path
-                      d={`M ${coreSpec.radius * 0.5} ${-coreSpec.radius * 0.3} Q ${coreSpec.radius * 0.04} ${-coreSpec.radius * 1.15} ${-coreSpec.radius * 0.9} ${-coreSpec.radius * 1.02} Q ${-coreSpec.radius * 0.58} ${-coreSpec.radius * 0.58} ${-coreSpec.radius * 0.66} ${-coreSpec.radius * 0.24} Z`}
-                      fill="#38bdf8"
-                      fillOpacity={0.26}
-                      stroke="#7dd3fc"
-                      strokeOpacity={0.75}
-                      strokeWidth={1.3}
-                    />
-                    <path
-                      d={`M ${coreSpec.radius * 0.5} ${coreSpec.radius * 0.3} Q ${coreSpec.radius * 0.04} ${coreSpec.radius * 1.15} ${-coreSpec.radius * 0.9} ${coreSpec.radius * 1.02} Q ${-coreSpec.radius * 0.58} ${coreSpec.radius * 0.58} ${-coreSpec.radius * 0.66} ${coreSpec.radius * 0.24} Z`}
-                      fill="#38bdf8"
-                      fillOpacity={0.26}
-                      stroke="#7dd3fc"
-                      strokeOpacity={0.75}
-                      strokeWidth={1.3}
-                    />
-                  </>
+                  <g>
+                    {[-1, 1].map((sign) => (
+                      <g key={`dart-fin-${sign}`}>
+                        <path
+                          d={`M ${coreSpec.radius * 0.7} ${sign * coreSpec.radius * 0.2} Q ${coreSpec.radius * 0.08} ${sign * coreSpec.radius * 1.54} ${-coreSpec.radius * 1.1} ${sign * coreSpec.radius * 1.36} Q ${-coreSpec.radius * 0.56} ${sign * coreSpec.radius * 0.72} ${-coreSpec.radius * 0.74} ${sign * coreSpec.radius * 0.18} Z`}
+                          fill="#38bdf8"
+                          fillOpacity={0.34}
+                          stroke="#bae6fd"
+                          strokeOpacity={0.85}
+                          strokeWidth={1.35}
+                        />
+                        <path
+                          d={`M ${-coreSpec.radius * 0.68} ${sign * coreSpec.radius * 0.14} Q ${-coreSpec.radius * 1.22} ${sign * coreSpec.radius * 0.62} ${-coreSpec.radius * 1.48} ${sign * coreSpec.radius * 0.42} Q ${-coreSpec.radius * 1.04} ${sign * coreSpec.radius * 0.16} ${-coreSpec.radius * 0.92} 0 Z`}
+                          fill="#38bdf8"
+                          fillOpacity={0.42}
+                          stroke="#7dd3fc"
+                          strokeOpacity={0.75}
+                          strokeWidth={1.1}
+                        />
+                      </g>
+                    ))}
+                  </g>
                 )}
-                <circle
-                  cx={0}
-                  cy={0}
-                  r={coreSpec.radius}
-                  fill="url(#labCoreGrad)"
-                  stroke={corePlanId === "SIPHONOPHORE" ? "#f0abfc" : corePlanId === "NAUTILUS" ? "#fde68a" : "#a5f3fc"}
-                  strokeWidth={2}
-                />
-                {/* NAUTILUS 150-degree Chambered Rear Armor Shell (Mount-Locked Zone) */}
+
+                {corePlanId === "DRIFTER" && (
+                  <g>
+                    {[-3, -2, -1, 0, 1, 2, 3].map((f) => {
+                      const a = Math.PI + f * 0.24;
+                      const x0 = Math.cos(a) * coreSpec.radius * 0.88;
+                      const y0 = Math.sin(a) * coreSpec.radius * 0.88;
+                      const len = coreSpec.radius * (0.5 + (3 - Math.abs(f)) * 0.1);
+                      return (
+                        <path
+                          key={`frill-${f}`}
+                          d={`M ${x0.toFixed(1)} ${y0.toFixed(1)} Q ${(x0 - len * 0.5).toFixed(1)} ${(y0 + (f % 2 === 0 ? 4 : -4)).toFixed(1)} ${(x0 - len).toFixed(1)} ${y0.toFixed(1)}`}
+                          fill="none"
+                          stroke={Math.abs(f) % 2 === 0 ? "#67e8f9" : "#22d3ee"}
+                          strokeOpacity={0.44}
+                          strokeWidth={2.6 - Math.abs(f) * 0.3}
+                          strokeLinecap="round"
+                        />
+                      );
+                    })}
+                  </g>
+                )}
+
+                {corePlanId === "LEVIATHAN" && (
+                  <g>
+                    {[-1, 1].map((sign) => (
+                      <g key={`lev-flange-${sign}`}>
+                        <path
+                          d={`M ${coreSpec.radius * 0.46} ${sign * coreSpec.radius * 0.76} L ${coreSpec.radius * 0.02} ${sign * coreSpec.radius * 1.14} L ${-coreSpec.radius * 0.56} ${sign * coreSpec.radius * 1.06} L ${-coreSpec.radius * 0.82} ${sign * coreSpec.radius * 0.68} L ${-coreSpec.radius * 0.36} ${sign * coreSpec.radius * 0.64} Z`}
+                          fill="#1e293b"
+                          stroke="#cbd5e1"
+                          strokeOpacity={0.72}
+                          strokeWidth={1.6}
+                        />
+                        <line
+                          x1={-coreSpec.radius * 0.05}
+                          y1={sign * coreSpec.radius * 0.92}
+                          x2={-coreSpec.radius * 0.44}
+                          y2={sign * coreSpec.radius * 0.9}
+                          stroke="#fbbf24"
+                          strokeOpacity={0.8}
+                          strokeWidth={2}
+                          strokeLinecap="round"
+                        />
+                      </g>
+                    ))}
+                  </g>
+                )}
+
+                {corePlanId === "NAUTILUS" && (
+                  <g>
+                    {[-2, -1, 0, 1, 2].map((t) => {
+                      const sy = t * coreSpec.radius * 0.16;
+                      const tipX = coreSpec.radius * (1.36 - Math.abs(t) * 0.08);
+                      return (
+                        <path
+                          key={`naut-siphon-${t}`}
+                          d={`M ${coreSpec.radius * 0.82} ${sy.toFixed(1)} Q ${(coreSpec.radius * 1.12).toFixed(1)} ${(sy * 1.25).toFixed(1)} ${tipX.toFixed(1)} ${(sy * 1.4).toFixed(1)}`}
+                          fill="none"
+                          stroke={t % 2 === 0 ? "#fef3c7" : "#fbbf24"}
+                          strokeOpacity={0.78}
+                          strokeWidth={t === 0 ? 2.4 : 1.8}
+                          strokeLinecap="round"
+                        />
+                      );
+                    })}
+                  </g>
+                )}
+
+                {/* Sculpted Species-Specific Core Hull Silhouette */}
+                {corePlanId === "DART" ? (
+                  <path
+                    d={`M ${coreSpec.radius * 1.36} 0 C ${coreSpec.radius * 0.88} ${coreSpec.radius * 0.52} ${coreSpec.radius * 0.18} ${coreSpec.radius * 0.88} ${-coreSpec.radius * 0.45} ${coreSpec.radius * 0.72} Q ${-coreSpec.radius * 0.98} ${coreSpec.radius * 0.48} ${-coreSpec.radius * 1.05} 0 Q ${-coreSpec.radius * 0.98} ${-coreSpec.radius * 0.48} ${-coreSpec.radius * 0.45} ${-coreSpec.radius * 0.72} C ${coreSpec.radius * 0.18} ${-coreSpec.radius * 0.88} ${coreSpec.radius * 0.88} ${-coreSpec.radius * 0.52} ${coreSpec.radius * 1.36} 0 Z`}
+                    fill="url(#labCoreGrad)"
+                    stroke="#7dd3fc"
+                    strokeWidth={2.2}
+                  />
+                ) : corePlanId === "LEVIATHAN" ? (
+                  <path
+                    d={`M ${coreSpec.radius * 0.96} 0 C ${coreSpec.radius * 1.0} ${coreSpec.radius * 0.68} ${coreSpec.radius * 0.52} ${coreSpec.radius * 1.05} ${-coreSpec.radius * 0.12} ${coreSpec.radius * 1.02} L ${-coreSpec.radius * 0.78} ${coreSpec.radius * 0.82} L ${-coreSpec.radius * 1.04} ${coreSpec.radius * 0.42} L ${-coreSpec.radius * 0.94} 0 L ${-coreSpec.radius * 1.04} ${-coreSpec.radius * 0.42} L ${-coreSpec.radius * 0.78} ${-coreSpec.radius * 0.82} L ${-coreSpec.radius * 0.12} ${-coreSpec.radius * 1.02} C ${coreSpec.radius * 0.52} ${-coreSpec.radius * 1.05} ${coreSpec.radius * 1.0} ${-coreSpec.radius * 0.68} ${coreSpec.radius * 0.96} 0 Z`}
+                    fill="#1e293b"
+                    stroke="#cbd5e1"
+                    strokeWidth={2.3}
+                  />
+                ) : corePlanId === "SIPHONOPHORE" ? (
+                  <path
+                    d={`M ${coreSpec.radius * 1.28} 0 C ${coreSpec.radius * 0.98} ${coreSpec.radius * 0.78} ${-coreSpec.radius * 0.18} ${coreSpec.radius * 0.96} ${-coreSpec.radius * 0.88} ${coreSpec.radius * 0.56} Q ${-coreSpec.radius * 1.08} 0 ${-coreSpec.radius * 0.88} ${-coreSpec.radius * 0.56} C ${-coreSpec.radius * 0.18} ${-coreSpec.radius * 0.96} ${coreSpec.radius * 0.98} ${-coreSpec.radius * 0.78} ${coreSpec.radius * 1.28} 0 Z`}
+                    fill="#4c1d95"
+                    stroke="#f0abfc"
+                    strokeWidth={2.2}
+                  />
+                ) : (
+                  <circle
+                    cx={0}
+                    cy={0}
+                    r={coreSpec.radius}
+                    fill={corePlanId === "NAUTILUS" ? "#78350f" : "url(#labCoreGrad)"}
+                    stroke={corePlanId === "NAUTILUS" ? "#fde68a" : "#a5f3fc"}
+                    strokeWidth={2.1}
+                  />
+                )}
+
+                {/* NAUTILUS 150-degree Spiral-Coiled Pearl-Amber Rear Armor Shell (Mount-Locked Zone) */}
                 {corePlanId === "NAUTILUS" && (() => {
                   const halfArc = (coreSpec.rearArmorArcRad || (150 * Math.PI) / 180) * 0.5;
-                  const outerR = coreSpec.radius + 7;
-                  const innerR = coreSpec.radius * 0.72;
+                  const outerR = coreSpec.radius + 11;
+                  const innerR = coreSpec.radius * 0.58;
                   const a1 = Math.PI - halfArc;
                   const a2 = Math.PI + halfArc;
                   const x1 = Math.cos(a1) * outerR;
@@ -2259,132 +2410,225 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   const iy2 = Math.sin(a2) * innerR;
                   const ix1 = Math.cos(a1) * innerR;
                   const iy1 = Math.sin(a1) * innerR;
+                  const whorlX = -coreSpec.radius * 0.9;
                   return (
                     <g>
                       <path
                         d={`M ${x1.toFixed(1)} ${y1.toFixed(1)} A ${outerR} ${outerR} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)} L ${ix2.toFixed(1)} ${iy2.toFixed(1)} A ${innerR} ${innerR} 0 0 0 ${ix1.toFixed(1)} ${iy1.toFixed(1)} Z`}
-                        fill="#92400e"
-                        fillOpacity={0.9}
-                        stroke="#fde68a"
-                        strokeWidth={2}
+                        fill="#b45309"
+                        fillOpacity={0.94}
+                        stroke="#fef3c7"
+                        strokeWidth={2.2}
                       />
-                      {[-2, -1, 0, 1, 2].map((s) => {
-                        const sa = Math.PI + s * (halfArc * 0.36);
+                      {[-3, -2, -1, 0, 1, 2, 3].map((s) => {
+                        const sa = Math.PI + s * (halfArc * 0.27);
+                        const midA = sa + (s >= 0 ? 0.16 : -0.16);
+                        const midR = (innerR + outerR) * 0.52;
                         return (
-                          <line
-                            key={`rib-${s}`}
-                            x1={Math.cos(sa) * innerR}
-                            y1={Math.sin(sa) * innerR}
-                            x2={Math.cos(sa) * outerR}
-                            y2={Math.sin(sa) * outerR}
-                            stroke="#fef3c7"
-                            strokeOpacity={0.55}
-                            strokeWidth={1.2}
-                          />
+                          <g key={`rib-${s}`}>
+                            <path
+                              d={`M ${(Math.cos(sa) * innerR).toFixed(1)} ${(Math.sin(sa) * innerR).toFixed(1)} Q ${(Math.cos(midA) * midR).toFixed(1)} ${(Math.sin(midA) * midR).toFixed(1)} ${(Math.cos(sa) * outerR).toFixed(1)} ${(Math.sin(sa) * outerR).toFixed(1)}`}
+                              fill="none"
+                              stroke="#fef3c7"
+                              strokeOpacity={0.75}
+                              strokeWidth={1.35}
+                            />
+                            {Math.abs(s) <= 2 && (
+                              <circle
+                                cx={Math.cos(sa) * (outerR + 0.6)}
+                                cy={Math.sin(sa) * (outerR + 0.6)}
+                                r={2.8}
+                                fill="#fef3c7"
+                                stroke="#78350f"
+                                strokeWidth={1.0}
+                              />
+                            )}
+                          </g>
                         );
                       })}
+                      {/* Spiral ammonite whorl boss */}
+                      <circle
+                        cx={whorlX}
+                        cy={0}
+                        r={8.4}
+                        fill="#78350f"
+                        stroke="#fde68a"
+                        strokeWidth={1.5}
+                      />
+                      <path
+                        d={`M ${whorlX} 0 a 2 2 0 1 1 2.2 2 a 4.2 4.2 0 1 1 -5 -3.6 a 6.4 6.4 0 1 1 7.2 5.2`}
+                        fill="none"
+                        stroke="#fffbeb"
+                        strokeWidth={1.3}
+                      />
                     </g>
                   );
                 })()}
-                <circle
-                  cx={0}
-                  cy={0}
-                  r={Math.max(8, coreSpec.radius - 5)}
-                  fill="none"
-                  stroke="#ffffff"
-                  strokeOpacity={0.45}
-                  strokeWidth={1.2}
-                />
-                <circle
-                  cx={-coreSpec.radius * 0.34}
-                  cy={-coreSpec.radius * 0.32}
-                  r={coreSpec.radius * 0.14}
-                  fill="#67e8f9"
-                  fillOpacity={0.18}
-                  stroke="#ffffff"
-                  strokeOpacity={0.2}
-                  strokeWidth={0.8}
-                />
-                <circle
-                  cx={-coreSpec.radius * 0.28}
-                  cy={coreSpec.radius * 0.36}
-                  r={coreSpec.radius * 0.11}
-                  fill="#67e8f9"
-                  fillOpacity={0.18}
-                  stroke="#ffffff"
-                  strokeOpacity={0.2}
-                  strokeWidth={0.8}
-                />
+
                 <ellipse
-                  cx={-coreSpec.radius * 0.22}
-                  cy={-coreSpec.radius * 0.32}
+                  cx={-coreSpec.radius * 0.2}
+                  cy={-coreSpec.radius * 0.3}
                   rx={coreSpec.radius * 0.42}
                   ry={coreSpec.radius * 0.18}
                   transform="rotate(-22)"
                   fill="#ffffff"
-                  fillOpacity={0.18}
+                  fillOpacity={0.22}
                 />
+
                 {corePlanId === "DART" && (
                   <path
-                    d={`M ${coreSpec.radius * 0.62} 0 L ${-coreSpec.radius * 0.68} 0 M ${coreSpec.radius * 0.46} 0 L ${-coreSpec.radius * 0.5} ${-coreSpec.radius * 0.5} M ${coreSpec.radius * 0.46} 0 L ${-coreSpec.radius * 0.5} ${coreSpec.radius * 0.5}`}
-                    stroke="#bae6fd"
-                    strokeOpacity={0.62}
-                    strokeWidth={1.4}
+                    d={`M ${coreSpec.radius * 1.02} 0 L ${-coreSpec.radius * 0.8} 0 M ${coreSpec.radius * 0.64} 0 L ${coreSpec.radius * 0.14} ${-coreSpec.radius * 0.5} M ${coreSpec.radius * 0.64} 0 L ${coreSpec.radius * 0.14} ${coreSpec.radius * 0.5} M ${coreSpec.radius * 0.2} 0 L ${-coreSpec.radius * 0.3} ${-coreSpec.radius * 0.5} M ${coreSpec.radius * 0.2} 0 L ${-coreSpec.radius * 0.3} ${coreSpec.radius * 0.5}`}
+                    stroke="#e0f2fe"
+                    strokeOpacity={0.78}
+                    strokeWidth={1.55}
+                    strokeLinecap="round"
                   />
                 )}
-                {corePlanId === "LEVIATHAN" && (
+
+                {corePlanId === "DRIFTER" && (
                   <g>
-                    <path
-                      d={`M ${-coreSpec.radius * 0.24} ${-coreSpec.radius * 0.62} Q ${coreSpec.radius * 0.08} 0 ${-coreSpec.radius * 0.24} ${coreSpec.radius * 0.62}`}
+                    {[0, 1, 2, 3, 4, 5].map((k) => {
+                      const a = (k / 6) * Math.PI * 2 + 0.26;
+                      const ex = Math.cos(a) * coreSpec.radius * 0.86;
+                      const ey = Math.sin(a) * coreSpec.radius * 0.86;
+                      return (
+                        <g key={`syn-${k}`}>
+                          <line
+                            x1={-coreSpec.radius * 0.06}
+                            y1={0}
+                            x2={ex}
+                            y2={ey}
+                            stroke="#67e8f9"
+                            strokeOpacity={0.55}
+                            strokeWidth={1.5}
+                          />
+                          <circle cx={ex * 0.88} cy={ey * 0.88} r={2.2} fill="#cffafe" />
+                        </g>
+                      );
+                    })}
+                    <circle
+                      cx={-coreSpec.radius * 0.06}
+                      cy={0}
+                      r={coreSpec.radius * 0.62}
                       fill="none"
-                      stroke="#cbd5e1"
-                      strokeOpacity={0.4}
-                      strokeWidth={1.8}
-                    />
-                    <path
-                      d={`M ${coreSpec.radius * 0.06} ${-coreSpec.radius * 0.68} Q ${coreSpec.radius * 0.36} 0 ${coreSpec.radius * 0.06} ${coreSpec.radius * 0.68}`}
-                      fill="none"
-                      stroke="#cbd5e1"
-                      strokeOpacity={0.44}
-                      strokeWidth={1.8}
+                      stroke="#a5f3fc"
+                      strokeOpacity={0.55}
+                      strokeWidth={1.5}
                     />
                   </g>
                 )}
-                <circle
-                  cx={-4}
-                  cy={0}
-                  r={coreSpec.radius * 0.32}
-                  fill="#cffafe"
-                  fillOpacity={0.32}
-                />
-                {[-1, 1].map((sign) => (
-                  <g key={`eye-${sign}`}>
-                    <circle
-                      cx={coreSpec.radius * 0.42}
-                      cy={sign * coreSpec.radius * 0.28}
-                      r={coreSpec.radius * 0.17}
-                      fill="#020617"
-                    />
-                    <circle
-                      cx={coreSpec.radius * 0.44}
-                      cy={sign * coreSpec.radius * 0.28}
-                      r={coreSpec.radius * 0.125}
-                      fill="#bae6fd"
-                    />
-                    <circle
-                      cx={coreSpec.radius * 0.47}
-                      cy={sign * coreSpec.radius * 0.28}
-                      r={coreSpec.radius * 0.07}
-                      fill="#020617"
-                    />
-                    <circle
-                      cx={coreSpec.radius * 0.44}
-                      cy={sign * coreSpec.radius * 0.28 - coreSpec.radius * 0.04}
-                      r={coreSpec.radius * 0.036}
-                      fill="#ffffff"
+
+                {corePlanId === "LEVIATHAN" && (
+                  <g>
+                    {[-0.52, -0.2, 0.12, 0.42].map((off, idx) => (
+                      <g key={`lev-plate-${idx}`}>
+                        <path
+                          d={`M ${coreSpec.radius * off} ${-coreSpec.radius * 0.68} Q ${coreSpec.radius * (off + 0.34)} 0 ${coreSpec.radius * off} ${coreSpec.radius * 0.68}`}
+                          fill="none"
+                          stroke="#cbd5e1"
+                          strokeOpacity={0.55}
+                          strokeWidth={2.2}
+                        />
+                        <circle
+                          cx={coreSpec.radius * (off + 0.24)}
+                          cy={-coreSpec.radius * 0.36}
+                          r={1.8}
+                          fill="#fbbf24"
+                          fillOpacity={0.75}
+                        />
+                        <circle
+                          cx={coreSpec.radius * (off + 0.24)}
+                          cy={coreSpec.radius * 0.36}
+                          r={1.8}
+                          fill="#fbbf24"
+                          fillOpacity={0.75}
+                        />
+                      </g>
+                    ))}
+                    <line
+                      x1={-coreSpec.radius * 0.8}
+                      y1={0}
+                      x2={coreSpec.radius * 0.6}
+                      y2={0}
+                      stroke="#fbbf24"
+                      strokeOpacity={0.62}
+                      strokeWidth={2.8}
+                      strokeLinecap="round"
                     />
                   </g>
-                ))}
+                )}
+
+                {corePlanId === "SIPHONOPHORE" && (
+                  <g>
+                    {[-0.38, -0.02, 0.32].map((off, idx) => (
+                      <path
+                        key={`siph-rib-${idx}`}
+                        d={`M ${coreSpec.radius * off} ${-coreSpec.radius * 0.58} Q ${coreSpec.radius * (off + 0.18)} 0 ${coreSpec.radius * off} ${coreSpec.radius * 0.58}`}
+                        fill="none"
+                        stroke="#fae8ff"
+                        strokeOpacity={0.58}
+                        strokeWidth={1.5}
+                      />
+                    ))}
+                  </g>
+                )}
+
+                <circle
+                  cx={corePlanId === "NAUTILUS" ? coreSpec.radius * 0.12 : -4}
+                  cy={0}
+                  r={coreSpec.radius * 0.3}
+                  fill="#cffafe"
+                  fillOpacity={0.38}
+                />
+                {[-1, 1].map((sign) => {
+                  const ex =
+                    coreSpec.radius *
+                    (corePlanId === "DART"
+                      ? 0.56
+                      : corePlanId === "NAUTILUS"
+                      ? 0.52
+                      : corePlanId === "SIPHONOPHORE"
+                      ? 0.48
+                      : 0.42);
+                  const ey =
+                    sign *
+                    coreSpec.radius *
+                    (corePlanId === "LEVIATHAN"
+                      ? 0.35
+                      : corePlanId === "DART"
+                      ? 0.24
+                      : 0.29);
+                  const er =
+                    coreSpec.radius *
+                    (corePlanId === "NAUTILUS" ? 0.18 : corePlanId === "DART" ? 0.19 : 0.16);
+                  return (
+                    <g key={`eye-${sign}`}>
+                      <circle cx={ex} cy={ey} r={er} fill="#020617" />
+                      <circle
+                        cx={ex + 0.6}
+                        cy={ey}
+                        r={er * 0.74}
+                        fill={
+                          corePlanId === "LEVIATHAN"
+                            ? "#fbbf24"
+                            : corePlanId === "SIPHONOPHORE"
+                            ? "#f0abfc"
+                            : corePlanId === "NAUTILUS"
+                            ? "#fef08a"
+                            : "#bae6fd"
+                        }
+                      />
+                      {corePlanId === "NAUTILUS" ? (
+                        <ellipse cx={ex + 1.2} cy={ey} rx={er * 0.48} ry={er * 0.24} fill="#020617" />
+                      ) : corePlanId === "DART" ? (
+                        <ellipse cx={ex + 1.2} cy={ey} rx={er * 0.28} ry={er * 0.52} fill="#020617" />
+                      ) : (
+                        <circle cx={ex + 1.2} cy={ey} r={er * 0.42} fill="#020617" />
+                      )}
+                      <circle cx={ex + 0.4} cy={ey - er * 0.22} r={er * 0.22} fill="#ffffff" />
+                    </g>
+                  );
+                })}
               </g>
 
               {/* Mounted OrganNodes */}

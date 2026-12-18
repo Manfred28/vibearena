@@ -1202,7 +1202,27 @@ export class ArenaSimulation {
     this.tethers = this.tethers.filter(
       (t) => !(t.sourceCreatureId === creatureId && t.anchorWorldX !== undefined)
     );
-    return this.tethers.length < before;
+    const released = this.tethers.length < before;
+    if (released) {
+      const owner = this.creatures.find((c) => c.id === creatureId && c.alive);
+      if (owner) {
+        const spd = Math.hypot(owner.vx, owner.vy);
+        const ux = spd > 35 ? owner.vx / spd : Math.cos(owner.angle);
+        const uy = spd > 35 ? owner.vy / spd : Math.sin(owner.angle);
+        const sling = SIM_CONFIG.anchorReleaseSlingshotImpulse;
+        applyImpulseAtWorldPoint(owner, ux * sling, uy * sling, owner.x, owner.y);
+        this.emitCue(
+          "JET_BURST",
+          owner.x,
+          owner.y,
+          1.05,
+          38,
+          ORGAN_SPECS.BIO_ANCHOR.accentColor,
+          "SLINGSHOT!"
+        );
+      }
+    }
+    return released;
   }
 
   private createHookContext(): OrganHookContext {
@@ -1943,7 +1963,10 @@ export class ArenaSimulation {
 
       if (ev.closingSpeed >= SIM_CONFIG.passiveImpactDamageThreshold) {
         const excess = ev.closingSpeed - SIM_CONFIG.passiveImpactDamageThreshold;
-        const baseDmg = excess * SIM_CONFIG.passiveImpactDamageScale;
+        const baseDmg = Math.min(
+          SIM_CONFIG.passiveImpactMaxDamage,
+          excess * SIM_CONFIG.passiveImpactDamageScale
+        );
         const massRatioAtoB = bodyA.totalMass / (bodyA.totalMass + bodyB.totalMass);
         const dmgToB = this.applyDamage(
           bodyB,
@@ -2470,9 +2493,10 @@ export class ArenaSimulation {
               const ax = toy.x + nx * toy.radius;
               const ay = toy.y + ny * toy.radius;
               const owner = this.creatures.find((c) => c.id === p.ownerCreatureId);
+              const distToAnchor = owner ? Math.hypot(owner.x - ax, owner.y - ay) : 140;
               const latchDist = owner
-                ? Math.max(70, Math.min(220, Math.hypot(owner.x - ax, owner.y - ay) * 0.85))
-                : anchorSpec.anchorRestLength ?? 145;
+                ? Math.max(66, Math.min(200, distToAnchor * 0.78))
+                : anchorSpec.anchorRestLength ?? 140;
               this.addTetherConstraint({
                 sourceCreatureId: p.ownerCreatureId,
                 sourceNodeId: p.sourceNodeId,
@@ -2482,10 +2506,16 @@ export class ArenaSimulation {
                 anchorWorldY: ay,
                 anchorKind: "ROCK",
                 restLength: latchDist,
-                stiffness: anchorSpec.anchorStiffness ?? 98,
-                damping: anchorSpec.anchorDamping ?? 7.2,
-                ticksRemaining: anchorSpec.anchorTetherTicks ?? 195,
+                stiffness: anchorSpec.anchorStiffness ?? 165,
+                damping: anchorSpec.anchorDamping ?? 9.5,
+                ticksRemaining: anchorSpec.anchorTetherTicks ?? 240,
               });
+              if (owner && owner.alive && distToAnchor > 10) {
+                const pullX = (ax - owner.x) / distToAnchor;
+                const pullY = (ay - owner.y) / distToAnchor;
+                const reel = SIM_CONFIG.anchorLatchReelImpulse;
+                applyImpulseAtWorldPoint(owner, pullX * reel, pullY * reel, owner.x, owner.y);
+              }
               toy.flashTicks = 10;
               this.emitCue("ANCHOR_LATCH", ax, ay, 1.0, 30, anchorSpec.accentColor, "ANCHORED!");
               consumed = true;
@@ -2535,9 +2565,10 @@ export class ArenaSimulation {
           const ax = (p.x / distFromCenter) * this.currentStartRadius;
           const ay = (p.y / distFromCenter) * this.currentStartRadius;
           const owner = this.creatures.find((c) => c.id === p.ownerCreatureId);
+          const distToAnchor = owner ? Math.hypot(owner.x - ax, owner.y - ay) : 140;
           const latchDist = owner
-            ? Math.max(85, Math.min(240, Math.hypot(owner.x - ax, owner.y - ay) * 0.86))
-            : anchorSpec.anchorRestLength ?? 145;
+            ? Math.max(78, Math.min(220, distToAnchor * 0.78))
+            : anchorSpec.anchorRestLength ?? 140;
           this.addTetherConstraint({
             sourceCreatureId: p.ownerCreatureId,
             sourceNodeId: p.sourceNodeId,
@@ -2546,10 +2577,16 @@ export class ArenaSimulation {
             anchorWorldY: ay,
             anchorKind: "RIM",
             restLength: latchDist,
-            stiffness: anchorSpec.anchorStiffness ?? 98,
-            damping: anchorSpec.anchorDamping ?? 7.2,
-            ticksRemaining: anchorSpec.anchorTetherTicks ?? 195,
+            stiffness: anchorSpec.anchorStiffness ?? 165,
+            damping: anchorSpec.anchorDamping ?? 9.5,
+            ticksRemaining: anchorSpec.anchorTetherTicks ?? 240,
           });
+          if (owner && owner.alive && distToAnchor > 10) {
+            const pullX = (ax - owner.x) / distToAnchor;
+            const pullY = (ay - owner.y) / distToAnchor;
+            const reel = SIM_CONFIG.anchorLatchReelImpulse;
+            applyImpulseAtWorldPoint(owner, pullX * reel, pullY * reel, owner.x, owner.y);
+          }
           this.emitCue("ANCHOR_LATCH", ax, ay, 0.95, 28, anchorSpec.accentColor, "RIM ANCHOR!");
           continue;
         }
@@ -2648,7 +2685,19 @@ export class ArenaSimulation {
             );
             consumed = true;
           } else if (p.kind === "ANCHOR_HOOK") {
-            this.emitCue("COLLISION_THUD", p.x, p.y, 0.7, 20, ORGAN_SPECS.BIO_ANCHOR.accentColor);
+            if (owner && owner.alive) {
+              const dive = SIM_CONFIG.anchorEnemyDiveImpulse;
+              applyImpulseAtWorldPoint(owner, dirX * dive, dirY * dive, owner.x, owner.y);
+            }
+            this.emitCue(
+              "ANCHOR_LATCH",
+              p.x,
+              p.y,
+              0.85,
+              24,
+              ORGAN_SPECS.BIO_ANCHOR.accentColor,
+              "GRAPPLE!"
+            );
             consumed = true;
           } else if (p.kind === "HARPOON" && p.sourceNodeId !== undefined) {
             const electrified = Boolean(

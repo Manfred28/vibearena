@@ -707,11 +707,19 @@ export function applyCoreControlForces(
   const staggerTurnMult =
     body.turnStaggerTicks > 0 ? SIM_CONFIG.chitinCrackTurnTorqueMult : 1;
 
-  // Rotational Control: Manual Q/E override OR Mouse-Aim PD Torque OR Keyboard Auto-Aim
+  // Rotational Control: Manual Q/E Whip-Spin override OR Mouse-Aim PD Torque OR Keyboard Auto-Aim
   if (Math.abs(turn) >= 0.01) {
+    // Smoothly cap manual Q/E spin near 8.5 rad/s so touchpad/keyboard players get crisp whips without spinning uncontrollably
+    const targetWhipOmega = turn * 8.5 * Math.sqrt(body.turnTorqueMult);
+    const omegaHeadroom =
+      Math.sign(turn) === Math.sign(body.angularVelocity)
+        ? Math.max(0.15, 1 - Math.abs(body.angularVelocity) / Math.max(4, Math.abs(targetWhipOmega)))
+        : 1.25;
     const tau =
       turn *
       SIM_CONFIG.coreSteerTorque *
+      SIM_CONFIG.manualWhipSteerMult *
+      omegaHeadroom *
       body.turnTorqueMult *
       staggerTurnMult *
       inertiaScale *

@@ -1456,14 +1456,15 @@ function drawCreature(
 
   const plan = CORE_BODY_PLANS[creature.coreBodyPlan];
 
-  // 0f. Siphonophore Articulated Nerve Cord + Rear Pendulum Lobe (behind organs)
+  // 0f. Siphonophore Articulated Colonial Spine + Rear Nectophore Twin-Flanged Bell (behind organs)
   if (plan.hasArticulatedTail && plan.tailRadius) {
     const tx = creature.tailWorldX;
     const ty = creature.tailWorldY;
     const tr = plan.tailRadius;
     const tailAng = creature.angle + creature.tailAngleOffset;
+    const swingWave = Math.sin(timeSec * 8.5 + creature.id) * 0.25 + creature.tailAngularVelocity * 0.08;
 
-    // Flexible translucent muscular nerve bridge linking Core -> Tail Lobe
+    // Articulated beaded vertebral nerve-chain + fluttering colonial bract wings linking Head -> Rear Bell
     const dx = tx - creature.x;
     const dy = ty - creature.y;
     const dist = Math.hypot(dx, dy);
@@ -1473,52 +1474,138 @@ function drawCreature(
       const mx = (creature.x + tx) * 0.5;
       const my = (creature.y + ty) * 0.5;
       ctx.save();
+
+      // Wide translucent colonial bract wings along the spine
+      for (let b = 1; b <= 3; b++) {
+        const frac = b / 4;
+        const bx = creature.x + dx * frac;
+        const by = creature.y + dy * frac;
+        const finFlap = Math.sin(timeSec * 10 - b * 1.15 + creature.id) * 3.2;
+        for (const side of [-1, 1]) {
+          ctx.fillStyle = "rgba(192, 132, 252, 0.34)";
+          ctx.strokeStyle = "rgba(245, 208, 254, 0.72)";
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(bx + nx * side * 4.2, by + ny * side * 4.2);
+          ctx.quadraticCurveTo(
+            bx + nx * side * (16 + finFlap * side) + (dx / dist) * 5,
+            by + ny * side * (16 + finFlap * side) + (dy / dist) * 5,
+            bx + nx * side * 5.0 + (dx / dist) * 10.5,
+            by + ny * side * 5.0 + (dy / dist) * 10.5
+          );
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+
+      // Gelatinous translucent spine sheath
       const bridgeGrad = ctx.createLinearGradient(creature.x, creature.y, tx, ty);
-      bridgeGrad.addColorStop(0, hexToRgba(creature.color, 0.72));
-      bridgeGrad.addColorStop(0.5, "#1e1b4b");
-      bridgeGrad.addColorStop(1, hexToRgba(creature.color, 0.78));
+      bridgeGrad.addColorStop(0, "rgba(217, 70, 239, 0.72)");
+      bridgeGrad.addColorStop(0.5, "#3b0764");
+      bridgeGrad.addColorStop(1, "rgba(192, 132, 252, 0.85)");
       ctx.fillStyle = bridgeGrad;
       ctx.beginPath();
-      ctx.moveTo(creature.x + nx * 8.5, creature.y + ny * 8.5);
-      ctx.quadraticCurveTo(mx + nx * 5.2, my + ny * 5.2, tx + nx * 7.5, ty + ny * 7.5);
-      ctx.lineTo(tx - nx * 7.5, ty - ny * 7.5);
-      ctx.quadraticCurveTo(mx - nx * 5.2, my - ny * 5.2, creature.x - nx * 8.5, creature.y - ny * 8.5);
+      ctx.moveTo(creature.x + nx * 8.4, creature.y + ny * 8.4);
+      ctx.quadraticCurveTo(mx + nx * 4.2, my + ny * 4.2, tx + nx * 7.6, ty + ny * 7.6);
+      ctx.lineTo(tx - nx * 7.6, ty - ny * 7.6);
+      ctx.quadraticCurveTo(mx - nx * 4.2, my - ny * 4.2, creature.x - nx * 8.4, creature.y - ny * 8.4);
       ctx.closePath();
       ctx.fill();
-      ctx.strokeStyle = hexToRgba(creature.color, 0.62);
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = "#e879f9";
+      ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // Bioluminescent central nerve filament pulsing along bridge
-      ctx.strokeStyle = "#f0abfc";
+      // Glowing central nerve cord + 3 colonial zooid bead-nodes + traveling synaptic spark
+      ctx.strokeStyle = "#f5d0fe";
       ctx.lineWidth = 2.0;
       ctx.beginPath();
       ctx.moveTo(creature.x, creature.y);
       ctx.lineTo(tx, ty);
       ctx.stroke();
+
+      for (let b = 1; b <= 3; b++) {
+        const frac = b / 4;
+        const bx = creature.x + dx * frac;
+        const by = creature.y + dy * frac;
+        ctx.fillStyle = "#fae8ff";
+        ctx.strokeStyle = "#a21caf";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(bx, by, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      const pulseT = (timeSec * 2.1 + creature.id * 0.37) % 1;
+      const px = creature.x + dx * pulseT;
+      const py = creature.y + dy * pulseT;
+      ctx.fillStyle = "rgba(240, 171, 252, 0.52)";
+      ctx.beginPath();
+      ctx.arc(px, py, 7.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(px, py, 2.8, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
-    // Articulated Rear Pendulum Lobe
+    // Articulated Rear Nectophore Twin-Flanged Bell + 3 whipping luminous streamers
     ctx.save();
     ctx.translate(tx, ty);
     ctx.rotate(tailAng);
-    const tailGrad = ctx.createRadialGradient(-tr * 0.25, -tr * 0.25, 2, 0, 0, tr * 1.15);
-    tailGrad.addColorStop(0, hexToRgba(creature.color, 0.76));
-    tailGrad.addColorStop(0.55, "#3b0764");
-    tailGrad.addColorStop(1, "#0b1322");
+
+    ctx.lineCap = "round";
+    for (const side of [-1, 0, 1]) {
+      const sway = Math.sin(timeSec * 9.5 + side * 1.9 + creature.id) * 5.2 + swingWave * 9;
+      const lenMult = side === 0 ? 2.45 : 2.05;
+      ctx.strokeStyle = side === 0 ? "rgba(250, 232, 255, 0.65)" : "rgba(232, 121, 249, 0.56)";
+      ctx.lineWidth = side === 0 ? 2.2 : 1.7;
+      ctx.beginPath();
+      ctx.moveTo(-tr * 0.85, side * tr * 0.52);
+      ctx.quadraticCurveTo(
+        -tr * (lenMult * 0.68),
+        side * tr * 0.72 + sway * 0.55,
+        -tr * lenMult,
+        side * tr * 0.36 + sway
+      );
+      ctx.stroke();
+    }
+
+    // Distinct twin-flanged nectophore propulsion bell silhouette
+    const tailGrad = ctx.createRadialGradient(-tr * 0.15, -tr * 0.2, 2, 0, 0, tr * 1.28);
+    tailGrad.addColorStop(0, "#ffffff");
+    tailGrad.addColorStop(0.24, "#f0abfc");
+    tailGrad.addColorStop(0.58, "#701a75");
+    tailGrad.addColorStop(1, "#1e1b4b");
     ctx.fillStyle = tailGrad;
-    ctx.strokeStyle = creature.hitFlashTicks > 0 ? "#ffffff" : creature.color;
+    ctx.strokeStyle = creature.hitFlashTicks > 0 ? "#ffffff" : "#f0abfc";
     ctx.lineWidth = isLocal ? 2.8 : 2.1;
     ctx.beginPath();
-    ctx.ellipse(0, 0, tr * 1.1, tr * 0.92, 0, 0, Math.PI * 2);
+    ctx.moveTo(tr * 1.15, 0);
+    ctx.bezierCurveTo(tr * 0.92, tr * 1.12, -tr * 0.45, tr * 1.24, -tr * 1.18, tr * 0.72);
+    ctx.quadraticCurveTo(-tr * 0.74, 0, -tr * 1.18, -tr * 0.72);
+    ctx.bezierCurveTo(-tr * 0.45, -tr * 1.24, tr * 0.92, -tr * 1.12, tr * 1.15, 0);
+    ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Inner luminescent ganglion core inside rear lobe
-    ctx.fillStyle = "rgba(240, 171, 252, 0.55)";
+    // Twin internal colonial rings
+    ctx.strokeStyle = "rgba(250, 232, 255, 0.45)";
+    ctx.lineWidth = 1.3;
     ctx.beginPath();
-    ctx.arc(0, 0, tr * 0.36, 0, Math.PI * 2);
+    ctx.arc(tr * 0.12, 0, tr * 0.7, -1.35, 1.35);
+    ctx.stroke();
+
+    const gangPulse = 1 + Math.sin(timeSec * 6.8 + creature.id) * 0.16;
+    ctx.fillStyle = "rgba(240, 171, 252, 0.72)";
+    ctx.beginPath();
+    ctx.arc(0, 0, tr * 0.38 * gangPulse, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(tr * 0.08, -tr * 0.05, tr * 0.16, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
@@ -1619,7 +1706,7 @@ function drawCreature(
     );
   }
 
-  // 3. Living Organism Core Body-Plan (distinct Dart / Drifter / Leviathan silhouette + internal organelles)
+  // 3. Living Organism Core Body-Plan (unmistakably distinct 5-hull silhouettes, materials & biological details)
   const r = creature.coreRadius;
   const speed = Math.hypot(creature.vx, creature.vy);
   ctx.save();
@@ -1627,155 +1714,392 @@ function drawCreature(
   ctx.rotate(creature.angle);
 
   // Soft bioluminescent outer halo
-  const auraRadius = isLocal ? r * 1.98 : r * 1.62;
+  const auraRadius = isLocal ? r * 2.1 : r * 1.72;
   const auraGrad = ctx.createRadialGradient(0, 0, r * 0.35, 0, 0, auraRadius);
-  auraGrad.addColorStop(0, hexToRgba(creature.color, isLocal ? 0.36 : 0.24));
-  auraGrad.addColorStop(0.6, hexToRgba(creature.color, isLocal ? 0.1 : 0.06));
+  auraGrad.addColorStop(0, hexToRgba(creature.color, isLocal ? 0.38 : 0.25));
+  auraGrad.addColorStop(0.6, hexToRgba(creature.color, isLocal ? 0.11 : 0.06));
   auraGrad.addColorStop(1, hexToRgba(creature.color, 0));
   ctx.fillStyle = auraGrad;
   ctx.beginPath();
   ctx.arc(0, 0, auraRadius, 0, Math.PI * 2);
   ctx.fill();
 
-  // DART swept translucent lateral hydro-fins (drawn behind main membrane)
+  // Body-plan external appendages drawn behind main membrane
   if (creature.coreBodyPlan === "DART") {
-    const finWave = Math.sin(timeSec * (7 + Math.min(8, speed * 0.02)) + creature.id) * 0.14;
+    // Swept delta-manta translucent pectoral wings + forked swallowtail caudal fin
+    const finWave = Math.sin(timeSec * (8 + Math.min(9, speed * 0.024)) + creature.id) * 0.15;
     for (const sign of [-1, 1]) {
       ctx.save();
       ctx.rotate(sign * finWave);
-      const finGrad = ctx.createLinearGradient(r * 0.4, 0, -r * 1.1, sign * r * 1.15);
-      finGrad.addColorStop(0, hexToRgba(creature.color, 0.55));
-      finGrad.addColorStop(1, hexToRgba(creature.color, 0.08));
+      const finGrad = ctx.createLinearGradient(r * 0.65, 0, -r * 1.25, sign * r * 1.55);
+      finGrad.addColorStop(0, hexToRgba(creature.color, 0.72));
+      finGrad.addColorStop(0.55, hexToRgba("#38bdf8", 0.3));
+      finGrad.addColorStop(1, hexToRgba("#38bdf8", 0.06));
       ctx.fillStyle = finGrad;
-      ctx.strokeStyle = hexToRgba(creature.color, 0.72);
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = "rgba(186, 230, 253, 0.85)";
+      ctx.lineWidth = 1.45;
       ctx.beginPath();
-      ctx.moveTo(r * 0.52, sign * r * 0.32);
-      ctx.quadraticCurveTo(r * 0.02, sign * r * 1.18, -r * 0.92, sign * r * 1.05);
-      ctx.quadraticCurveTo(-r * 0.58, sign * r * 0.62, -r * 0.68, sign * r * 0.24);
+      ctx.moveTo(r * 0.72, sign * r * 0.2);
+      ctx.quadraticCurveTo(r * 0.08, sign * r * 1.56, -r * 1.12, sign * r * 1.38);
+      ctx.quadraticCurveTo(-r * 0.56, sign * r * 0.74, -r * 0.74, sign * r * 0.18);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Delicate glowing pectoral fin-rays
+      ctx.strokeStyle = "rgba(224, 242, 254, 0.52)";
+      ctx.lineWidth = 0.95;
+      for (const ray of [0.3, 0.58, 0.84]) {
+        ctx.beginPath();
+        ctx.moveTo(r * (0.4 - ray * 0.62), sign * r * 0.3);
+        ctx.lineTo(r * (0.14 - ray * 1.15), sign * r * (0.56 + ray * 0.72));
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Forked swallowtail rear stabilizer
+      ctx.save();
+      ctx.rotate(-sign * finWave * 1.35);
+      ctx.fillStyle = hexToRgba(creature.color, 0.44);
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.78)";
+      ctx.lineWidth = 1.15;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.68, sign * r * 0.14);
+      ctx.quadraticCurveTo(-r * 1.24, sign * r * 0.64, -r * 1.5, sign * r * 0.44);
+      ctx.quadraticCurveTo(-r * 1.06, sign * r * 0.16, -r * 0.94, 0);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.restore();
     }
-  }
-
-  // Distinct Core membrane contour per Body-Plan
-  const lobes = 32;
-  ctx.beginPath();
-  for (let i = 0; i <= lobes; i++) {
-    const theta = (i / lobes) * Math.PI * 2;
-    const w1 = Math.sin(theta * 3 + creature.wobblePhase) * creature.wobbleAmp;
-    const w2 = Math.cos(theta * 5 - creature.wobblePhase * 1.3) * creature.wobbleAmp * 0.45;
-    let rad = r * (1 + w1 + w2);
-    if (creature.coreBodyPlan === "DART") {
-      // Streamlined predatory teardrop silhouette (+X forward)
-      rad *= 1 + Math.cos(theta) * 0.14 - Math.sin(theta) * Math.sin(theta) * 0.08;
-    } else if (creature.coreBodyPlan === "LEVIATHAN") {
-      // Broad sculpted hex-organic dreadnought hull
-      rad *= 1 + Math.cos(theta * 6) * 0.038;
+  } else if (creature.coreBodyPlan === "DRIFTER") {
+    // Flowing iridescent jellyfish oral-arm ribbon frills trailing smoothly behind the translucent bell
+    ctx.save();
+    ctx.lineCap = "round";
+    for (let f = -3; f <= 3; f++) {
+      const baseAng = Math.PI + f * 0.24;
+      const fx0 = Math.cos(baseAng) * r * 0.88;
+      const fy0 = Math.sin(baseAng) * r * 0.88;
+      const wave = Math.sin(timeSec * 5.2 + f * 1.35 + creature.id) * 5.5;
+      const len = r * (0.52 + (3 - Math.abs(f)) * 0.11);
+      ctx.strokeStyle =
+        Math.abs(f) % 2 === 0
+          ? hexToRgba("#67e8f9", 0.48)
+          : hexToRgba(creature.color, 0.36);
+      ctx.lineWidth = 3.0 - Math.abs(f) * 0.34;
+      ctx.beginPath();
+      ctx.moveTo(fx0, fy0);
+      ctx.quadraticCurveTo(fx0 - len * 0.5, fy0 + wave * 0.8, fx0 - len, fy0 - wave * 0.5);
+      ctx.stroke();
     }
-    const px = Math.cos(theta) * rad;
-    const py = Math.sin(theta) * rad;
-    if (i === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
-  }
-  ctx.closePath();
+    ctx.restore();
+  } else if (creature.coreBodyPlan === "NAUTILUS") {
+    // Fan of 5 lively cephalopod tentacles reaching forward beneath the hood
+    ctx.save();
+    ctx.lineCap = "round";
+    for (let t = -2; t <= 2; t++) {
+      const sway = Math.sin(timeSec * 7.4 + t * 1.3 + creature.id) * 3.0;
+      const spreadY = t * r * 0.16;
+      const tipX = r * (1.36 - Math.abs(t) * 0.08);
+      ctx.strokeStyle = t % 2 === 0 ? "rgba(254, 243, 199, 0.82)" : "rgba(251, 191, 36, 0.72)";
+      ctx.lineWidth = t === 0 ? 2.5 : 2.0 - Math.abs(t) * 0.2;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.82, spreadY);
+      ctx.quadraticCurveTo(r * 1.12, spreadY * 1.25 + sway * 0.5, tipX, spreadY * 1.4 + sway);
+      ctx.stroke();
+    }
+    ctx.restore();
+  } else if (creature.coreBodyPlan === "LEVIATHAN") {
+    // Heavy riveted trilobite shoulder pauldrons + rear armored tail-plate buttresses
+    for (const sign of [-1, 1]) {
+      ctx.fillStyle = "#1e293b";
+      ctx.strokeStyle = "rgba(203, 213, 225, 0.72)";
+      ctx.lineWidth = 2.0;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.46, sign * r * 0.76);
+      ctx.lineTo(r * 0.02, sign * r * 1.14);
+      ctx.lineTo(-r * 0.56, sign * r * 1.06);
+      ctx.lineTo(-r * 0.82, sign * r * 0.68);
+      ctx.lineTo(-r * 0.36, sign * r * 0.64);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
 
-  const bodyGrad = ctx.createRadialGradient(-r * 0.28, -r * 0.26, 3, 0, 0, r * 1.18);
+      // Glowing amber vent notch inside shoulder pauldron
+      ctx.strokeStyle = "rgba(251, 191, 36, 0.78)";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.05, sign * r * 0.92);
+      ctx.lineTo(-r * 0.44, sign * r * 0.9);
+      ctx.stroke();
+    }
+  } else if (creature.coreBodyPlan === "SIPHONOPHORE") {
+    // Delicate translucent front feeler cilia projecting along the pneumatophore float crest
+    ctx.save();
+    ctx.lineCap = "round";
+    for (const sign of [-1, 1]) {
+      const sway = Math.sin(timeSec * 8 + sign * 2 + creature.id) * 3.5;
+      ctx.strokeStyle = "rgba(245, 208, 254, 0.68)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(r * 0.42, sign * r * 0.68);
+      ctx.quadraticCurveTo(-r * 0.1, sign * r * 1.24 + sway * 0.5, -r * 0.72, sign * r * 1.18 + sway);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Distinct Core Body-Plan silhouette paths (not generic circles!)
+  ctx.beginPath();
+  if (creature.coreBodyPlan === "DART") {
+    // Razor-sleek stealth-spearhead / diamond hydro-blade contour
+    const w = Math.sin(creature.wobblePhase) * creature.wobbleAmp * 0.5;
+    ctx.moveTo(r * (1.36 + w), 0);
+    ctx.bezierCurveTo(r * 0.88, r * 0.52, r * 0.18, r * 0.88, -r * 0.45, r * 0.72);
+    ctx.quadraticCurveTo(-r * 0.98, r * 0.48, -r * 1.05, 0);
+    ctx.quadraticCurveTo(-r * 0.98, -r * 0.48, -r * 0.45, -r * 0.72);
+    ctx.bezierCurveTo(r * 0.18, -r * 0.88, r * 0.88, -r * 0.52, r * (1.36 + w), 0);
+    ctx.closePath();
+  } else if (creature.coreBodyPlan === "LEVIATHAN") {
+    // Broad armored horseshoe-trilobite dreadnought fortress silhouette
+    ctx.moveTo(r * 0.96, 0);
+    ctx.bezierCurveTo(r * 1.0, r * 0.68, r * 0.52, r * 1.05, -r * 0.12, r * 1.02);
+    ctx.lineTo(-r * 0.78, r * 0.82);
+    ctx.lineTo(-r * 1.04, r * 0.42);
+    ctx.lineTo(-r * 0.94, 0);
+    ctx.lineTo(-r * 1.04, -r * 0.42);
+    ctx.lineTo(-r * 0.78, -r * 0.82);
+    ctx.lineTo(-r * 0.12, -r * 1.02);
+    ctx.bezierCurveTo(r * 0.52, -r * 1.05, r * 1.0, -r * 0.68, r * 0.96, 0);
+    ctx.closePath();
+  } else if (creature.coreBodyPlan === "SIPHONOPHORE") {
+    // Elongated crystal-crested colonial pneumatophore head bulb
+    const w = Math.sin(creature.wobblePhase) * creature.wobbleAmp * 0.6;
+    ctx.moveTo(r * (1.28 + w), 0);
+    ctx.bezierCurveTo(r * 0.98, r * 0.78, -r * 0.18, r * 0.96, -r * 0.88, r * 0.56);
+    ctx.quadraticCurveTo(-r * 1.08, 0, -r * 0.88, -r * 0.56);
+    ctx.bezierCurveTo(-r * 0.18, -r * 0.96, r * 0.98, -r * 0.78, r * (1.28 + w), 0);
+    ctx.closePath();
+  } else {
+    // DRIFTER (scalloped 8-petal translucent medusa bell) & NAUTILUS (hooded cephalopod head emerging from rear shell)
+    const lobes = 40;
+    for (let i = 0; i <= lobes; i++) {
+      const theta = (i / lobes) * Math.PI * 2;
+      const w1 = Math.sin(theta * 3 + creature.wobblePhase) * creature.wobbleAmp;
+      const w2 = Math.cos(theta * 5 - creature.wobblePhase * 1.3) * creature.wobbleAmp * 0.35;
+      let rad = r * (1 + w1 + w2);
+      if (creature.coreBodyPlan === "DRIFTER") {
+        // Distinct 8-petal undulating medusa bell silhouette
+        rad *= 1 + Math.cos(theta * 8) * 0.068;
+      } else if (creature.coreBodyPlan === "NAUTILUS") {
+        // Tapered forward cephalopod head emerging out of its coiled rear carapace
+        rad *= 1 + Math.max(0, Math.cos(theta)) * 0.12 - Math.abs(Math.sin(theta)) * 0.05;
+      }
+      const px = Math.cos(theta) * rad;
+      const py = Math.sin(theta) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+  }
+
+  const bodyGrad = ctx.createRadialGradient(-r * 0.24, -r * 0.26, 2, 0, 0, r * 1.24);
   if (creature.hitFlashTicks > 0) {
     bodyGrad.addColorStop(0, "#ffffff");
     bodyGrad.addColorStop(0.55, creature.color);
     bodyGrad.addColorStop(1, "#0f172a");
+  } else if (creature.coreBodyPlan === "LEVIATHAN") {
+    bodyGrad.addColorStop(0, "#475569");
+    bodyGrad.addColorStop(0.38, "#1e293b");
+    bodyGrad.addColorStop(0.78, "#0f172a");
+    bodyGrad.addColorStop(1, "#020617");
+  } else if (creature.coreBodyPlan === "NAUTILUS") {
+    bodyGrad.addColorStop(0, "#fffbeb");
+    bodyGrad.addColorStop(0.36, "#f59e0b");
+    bodyGrad.addColorStop(0.78, "#451a03");
+    bodyGrad.addColorStop(1, "#1c1917");
+  } else if (creature.coreBodyPlan === "SIPHONOPHORE") {
+    bodyGrad.addColorStop(0, "#ffffff");
+    bodyGrad.addColorStop(0.28, "#e879f9");
+    bodyGrad.addColorStop(0.68, "#4c1d95");
+    bodyGrad.addColorStop(1, "#0f0728");
+  } else if (creature.coreBodyPlan === "DART") {
+    bodyGrad.addColorStop(0, "#e0f2fe");
+    bodyGrad.addColorStop(0.32, hexToRgba(creature.color, 0.78));
+    bodyGrad.addColorStop(0.76, "#0c4a6e");
+    bodyGrad.addColorStop(1, "#082032");
   } else {
-    bodyGrad.addColorStop(0, hexToRgba(creature.color, 0.72));
-    bodyGrad.addColorStop(0.45, hexToRgba(creature.color, 0.34));
-    bodyGrad.addColorStop(0.84, "#0d2234");
-    bodyGrad.addColorStop(1, "#081420");
+    // DRIFTER: Translucent glass-like pelagic aqua-emerald cytoplasm
+    bodyGrad.addColorStop(0, "rgba(207, 250, 254, 0.84)");
+    bodyGrad.addColorStop(0.4, hexToRgba(creature.color, 0.44));
+    bodyGrad.addColorStop(0.82, "rgba(13, 46, 68, 0.85)");
+    bodyGrad.addColorStop(1, "rgba(6, 24, 38, 0.94)");
   }
   ctx.fillStyle = bodyGrad;
   ctx.fill();
 
-  // Clipped internal living-cell anatomy (vacuoles, mitochondria, carapace plates, dorsal ridges)
+  // Clipped internal living-cell anatomy (species-specific armor plates, neural webs, dorsal keels)
   ctx.save();
   ctx.clip();
 
-  // Internal drifting cytoplasm vacuoles & organic granules
-  for (let v = 0; v < 4; v++) {
-    const va = v * 1.6 + timeSec * 0.45 + creature.id;
-    const vr = r * (0.34 + (v % 2) * 0.2);
-    const vx = Math.cos(va) * vr - r * 0.12;
-    const vy = Math.sin(va) * vr;
-    ctx.fillStyle = hexToRgba(creature.color, 0.18);
-    ctx.strokeStyle = hexToRgba("#ffffff", 0.18);
-    ctx.lineWidth = 0.9;
-    ctx.beginPath();
-    ctx.arc(vx, vy, r * (0.11 + (v % 2) * 0.05), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  // Body-plan specific internal / dorsal structures
   if (creature.coreBodyPlan === "DART") {
-    // Sleek central bioluminescent dorsal nerve spine
-    ctx.strokeStyle = hexToRgba("#e0f2fe", 0.58);
-    ctx.lineWidth = 1.6;
+    // Bright hydrodynamic racing stripes + dorsal spear keel
+    ctx.strokeStyle = "rgba(224, 242, 254, 0.82)";
+    ctx.lineWidth = 2.1;
+    ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(r * 0.65, 0);
-    ctx.lineTo(-r * 0.72, 0);
+    ctx.moveTo(r * 1.15, 0);
+    ctx.lineTo(-r * 0.88, 0);
     ctx.stroke();
 
-    ctx.strokeStyle = hexToRgba(creature.color, 0.65);
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(r * 0.45, 0);
-    ctx.lineTo(-r * 0.52, -r * 0.52);
-    ctx.moveTo(r * 0.45, 0);
-    ctx.lineTo(-r * 0.52, r * 0.52);
-    ctx.stroke();
-  } else if (creature.coreBodyPlan === "LEVIATHAN") {
-    // Overlapping sculpted armored dorsal plates & glowing gill vents
-    for (const segX of [-r * 0.36, -r * 0.04, r * 0.26]) {
-      ctx.strokeStyle = "rgba(203, 213, 225, 0.32)";
-      ctx.fillStyle = "rgba(15, 23, 42, 0.32)";
-      ctx.lineWidth = 2;
+    ctx.strokeStyle = hexToRgba("#7dd3fc", 0.78);
+    ctx.lineWidth = 1.55;
+    for (const cx of [0.68, 0.25, -0.18]) {
       ctx.beginPath();
-      ctx.arc(segX - r * 0.2, 0, r * 0.62, -0.95, 0.95);
+      ctx.moveTo(r * cx, 0);
+      ctx.lineTo(r * (cx - 0.5), -r * 0.56);
+      ctx.moveTo(r * cx, 0);
+      ctx.lineTo(r * (cx - 0.5), r * 0.56);
       ctx.stroke();
     }
-    // Bioluminescent flank vents
-    ctx.strokeStyle = hexToRgba(creature.color, 0.68);
-    ctx.lineWidth = 2;
+  } else if (creature.coreBodyPlan === "LEVIATHAN") {
+    // 4 heavy stepped dark-gunmetal overlapping carapace plates + bronze seam rivets + molten furnace-gills
+    const plateOffsets = [-r * 0.56, -r * 0.22, r * 0.12, r * 0.44];
+    for (let pIdx = 0; pIdx < plateOffsets.length; pIdx++) {
+      const segX = plateOffsets[pIdx];
+      ctx.strokeStyle = "rgba(2, 6, 23, 0.88)";
+      ctx.lineWidth = 5.4;
+      ctx.beginPath();
+      ctx.arc(segX - r * 0.26, 0, r * 0.72, -1.08, 1.08);
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(226, 232, 240, 0.56)";
+      ctx.lineWidth = 2.1;
+      ctx.beginPath();
+      ctx.arc(segX - r * 0.24, 0, r * 0.72, -1.02, 1.02);
+      ctx.stroke();
+
+      // Armored plate rivets
+      ctx.fillStyle = "rgba(251, 191, 36, 0.7)";
+      for (const sgn of [-1, 1]) {
+        ctx.beginPath();
+        ctx.arc(segX + r * 0.26, sgn * r * 0.36, 1.9, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // Reinforced central dorsal spine girder
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.62)";
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.84, 0);
+    ctx.lineTo(r * 0.62, 0);
+    ctx.stroke();
+
+    // Glowing molten-amber furnace flank gills
+    const gillGlow = 0.66 + Math.sin(timeSec * 5.8 + creature.id) * 0.26;
+    ctx.strokeStyle = `rgba(251, 191, 36, ${gillGlow.toFixed(2)})`;
+    ctx.lineWidth = 2.6;
     ctx.lineCap = "round";
     for (const sign of [-1, 1]) {
-      for (let g = 0; g < 3; g++) {
-        const gx = -r * 0.34 + g * (r * 0.22);
+      for (let g = 0; g < 4; g++) {
+        const gx = -r * 0.46 + g * (r * 0.22);
         ctx.beginPath();
-        ctx.moveTo(gx, sign * r * 0.58);
-        ctx.lineTo(gx - 5, sign * r * 0.78);
+        ctx.moveTo(gx, sign * r * 0.56);
+        ctx.lineTo(gx - 6, sign * r * 0.84);
         ctx.stroke();
       }
     }
-  } else {
-    // DRIFTER: Coiled bioluminescent organelle ribbons inside translucent cytoplasm
-    ctx.strokeStyle = hexToRgba(creature.color, 0.38);
-    ctx.lineWidth = 1.8;
-    ctx.lineCap = "round";
-    for (const sign of [-1, 1]) {
+  } else if (creature.coreBodyPlan === "SIPHONOPHORE") {
+    // Luminous faceted pneumatophore crest chambers + pulsing magenta nerve core
+    ctx.strokeStyle = "rgba(250, 232, 255, 0.58)";
+    ctx.lineWidth = 1.6;
+    for (const rx of [-r * 0.42, -r * 0.04, r * 0.34]) {
       ctx.beginPath();
-      ctx.arc(-r * 0.14, sign * r * 0.32, r * 0.24, sign > 0 ? 0.2 : -2.6, sign > 0 ? 2.6 : -0.2);
+      ctx.ellipse(rx, 0, r * 0.24, r * 0.62, 0, -1.3, 1.3);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = "rgba(240, 171, 252, 0.9)";
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-r, 0);
+    ctx.lineTo(r * 0.52, 0);
+    ctx.stroke();
+  } else if (creature.coreBodyPlan === "NAUTILUS") {
+    // Sculpted spotted cephalic hood protecting the eyes
+    ctx.fillStyle = "rgba(180, 83, 9, 0.42)";
+    ctx.beginPath();
+    ctx.ellipse(r * 0.16, 0, r * 0.62, r * 0.72, 0, -Math.PI * 0.55, Math.PI * 0.55);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(254, 243, 199, 0.62)";
+    ctx.lineWidth = 2.0;
+    ctx.stroke();
+    ctx.fillStyle = "rgba(254, 243, 199, 0.48)";
+    for (const [sx, sy, sr] of [
+      [0.24, -0.44, 0.075],
+      [0.24, 0.44, 0.075],
+      [0.54, -0.34, 0.06],
+      [0.54, 0.34, 0.06],
+    ]) {
+      ctx.beginPath();
+      ctx.arc(r * sx, r * sy, r * sr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else {
+    // DRIFTER: Unmistakable 6-point glowing Neural Membrane starburst web + floating glowing spores
+    const synPulse = 0.52 + Math.sin(timeSec * 4.5 + creature.id) * 0.22;
+    ctx.strokeStyle = `rgba(103, 232, 249, ${synPulse.toFixed(2)})`;
+    ctx.lineWidth = 1.75;
+    ctx.lineCap = "round";
+    for (let k = 0; k < 6; k++) {
+      const ka = (k / 6) * Math.PI * 2 + 0.26;
+      const midA = ka + 0.2 * Math.sin(timeSec * 2.2 + k);
+      const ex = Math.cos(ka) * r * 0.9;
+      const ey = Math.sin(ka) * r * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.06, 0);
+      ctx.quadraticCurveTo(
+        Math.cos(midA) * r * 0.48,
+        Math.sin(midA) * r * 0.48,
+        ex,
+        ey
+      );
+      ctx.stroke();
+      // Glowing synaptic node bead at each radial rim contact
+      ctx.fillStyle = "rgba(207, 250, 254, 0.85)";
+      ctx.beginPath();
+      ctx.arc(ex * 0.88, ey * 0.88, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Double translucent medusa dome rings
+    ctx.strokeStyle = "rgba(165, 243, 252, 0.58)";
+    ctx.lineWidth = 1.7;
+    ctx.beginPath();
+    ctx.arc(-r * 0.06, 0, r * 0.62, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Floating translucent cytoplasm vacuoles
+    for (let v = 0; v < 4; v++) {
+      const va = v * 1.57 + timeSec * 0.55 + creature.id;
+      const vr = r * (0.36 + (v % 2) * 0.16);
+      ctx.fillStyle = "rgba(165, 243, 252, 0.26)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.arc(Math.cos(va) * vr - r * 0.08, Math.sin(va) * vr, r * 0.11, 0, Math.PI * 2);
+      ctx.fill();
       ctx.stroke();
     }
   }
 
-  // Translucent wet specular meniscus highlight (gives 3D gelatinous depth)
-  const specGrad = ctx.createRadialGradient(-r * 0.32, -r * 0.36, 1, -r * 0.24, -r * 0.28, r * 0.68);
-  specGrad.addColorStop(0, "rgba(255, 255, 255, 0.34)");
-  specGrad.addColorStop(0.55, "rgba(255, 255, 255, 0.08)");
+  // Subsurface wet specular meniscus highlight
+  const specGrad = ctx.createRadialGradient(-r * 0.32, -r * 0.36, 1, -r * 0.24, -r * 0.28, r * 0.72);
+  specGrad.addColorStop(0, "rgba(255, 255, 255, 0.42)");
+  specGrad.addColorStop(0.55, "rgba(255, 255, 255, 0.1)");
   specGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
   ctx.fillStyle = specGrad;
   ctx.beginPath();
-  ctx.ellipse(-r * 0.22, -r * 0.3, r * 0.55, r * 0.3, -0.4, 0, Math.PI * 2);
+  ctx.ellipse(-r * 0.2, -r * 0.3, r * 0.56, r * 0.28, -0.4, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.restore(); // End Core clip
@@ -1789,26 +2113,34 @@ function drawCreature(
       ? "#ffffff"
       : creature.apexSurgeTicks > 0
       ? "#fbbf24"
+      : creature.coreBodyPlan === "LEVIATHAN"
+      ? "#cbd5e1"
+      : creature.coreBodyPlan === "SIPHONOPHORE"
+      ? "#f0abfc"
+      : creature.coreBodyPlan === "NAUTILUS"
+      ? "#fde68a"
       : creature.color;
-  ctx.lineWidth = isLocal ? 3.3 : 2.3;
+  ctx.lineWidth = isLocal ? 3.3 : 2.4;
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // NAUTILUS Pearl-Amber Chambered Rear Armor Shell (150° rear arc)
+  // NAUTILUS Bold Spiral-Coiled Tiger-Striped Pearl Rear Armor Shell (150° rear arc)
   if (creature.coreBodyPlan === "NAUTILUS") {
     const halfArc = (plan.rearArmorArcRad || (150 * Math.PI) / 180) * 0.5;
-    const outerR = r + 7.5;
-    const innerR = r * 0.72;
+    const outerR = r + 11.5;
+    const innerR = r * 0.58;
 
     ctx.save();
-    const shellGrad = ctx.createRadialGradient(-r * 0.4, -r * 0.2, 4, 0, 0, outerR);
-    shellGrad.addColorStop(0, "#fef3c7");
-    shellGrad.addColorStop(0.45, "#f59e0b");
-    shellGrad.addColorStop(0.82, "#92400e");
+    // Bold cream-ivory to gold-bronze tiger-chambered outer shell
+    const shellGrad = ctx.createRadialGradient(-r * 0.55, -r * 0.18, 3, -r * 0.1, 0, outerR);
+    shellGrad.addColorStop(0, "#fffbeb");
+    shellGrad.addColorStop(0.32, "#fef3c7");
+    shellGrad.addColorStop(0.62, "#d97706");
+    shellGrad.addColorStop(0.86, "#92400e");
     shellGrad.addColorStop(1, "#451a03");
     ctx.fillStyle = shellGrad;
-    ctx.strokeStyle = "#fde68a";
-    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = "#fef3c7";
+    ctx.lineWidth = 2.6;
     ctx.beginPath();
     ctx.arc(0, 0, outerR, Math.PI - halfArc, Math.PI + halfArc);
     ctx.arc(0, 0, innerR, Math.PI + halfArc, Math.PI - halfArc, true);
@@ -1816,71 +2148,189 @@ function drawCreature(
     ctx.fill();
     ctx.stroke();
 
-    // Chambered shell septa ribs
-    ctx.strokeStyle = "rgba(255, 251, 235, 0.55)";
-    ctx.lineWidth = 1.5;
-    for (let s = -2; s <= 2; s++) {
-      const sa = Math.PI + s * (halfArc * 0.36);
+    // Warm chestnut tiger-stripe chamber bands & curved logarithmic septa ribs
+    for (let s = -3; s <= 3; s++) {
+      const sa = Math.PI + s * (halfArc * 0.27);
+      const midA = sa + (s >= 0 ? 0.16 : -0.16);
+      const midR = (innerR + outerR) * 0.52;
+
+      ctx.strokeStyle = "rgba(120, 53, 15, 0.78)";
+      ctx.lineWidth = 3.2;
       ctx.beginPath();
       ctx.moveTo(Math.cos(sa) * innerR, Math.sin(sa) * innerR);
-      ctx.lineTo(Math.cos(sa) * outerR, Math.sin(sa) * outerR);
+      ctx.quadraticCurveTo(
+        Math.cos(midA) * midR,
+        Math.sin(midA) * midR,
+        Math.cos(sa) * outerR,
+        Math.sin(sa) * outerR
+      );
       ctx.stroke();
+
+      ctx.strokeStyle = "rgba(255, 251, 235, 0.85)";
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(sa + 0.035) * innerR, Math.sin(sa + 0.035) * innerR);
+      ctx.quadraticCurveTo(
+        Math.cos(midA + 0.035) * midR,
+        Math.sin(midA + 0.035) * midR,
+        Math.cos(sa + 0.035) * outerR,
+        Math.sin(sa + 0.035) * outerR
+      );
+      ctx.stroke();
+
+      // Crenellated armor ridge bosses along outer shell lip
+      if (Math.abs(s) <= 2) {
+        const bx = Math.cos(sa) * (outerR + 0.6);
+        const by = Math.sin(sa) * (outerR + 0.6);
+        ctx.fillStyle = "#fef3c7";
+        ctx.strokeStyle = "#78350f";
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.arc(bx, by, 3.0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
     }
 
-    // Subtle pearlescent rim sheen
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.45)";
-    ctx.lineWidth = 1.8;
+    // Sculpted golden ammonite spiral whorl boss anchored at the rear center of the shell!
+    const whorlX = -r * 0.9;
+    ctx.fillStyle = "#78350f";
+    ctx.strokeStyle = "#fde68a";
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(0, 0, outerR - 2.6, Math.PI - halfArc * 0.82, Math.PI + halfArc * 0.82);
+    ctx.arc(whorlX, 0, 8.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.strokeStyle = "#fffbeb";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (let t = 0; t <= 16; t++) {
+      const ang = t * 0.48;
+      const sr = 1.1 + t * 0.42;
+      const sx = whorlX + Math.cos(ang) * sr;
+      const sy = Math.sin(ang) * sr;
+      if (t === 0) ctx.moveTo(sx, sy);
+      else ctx.lineTo(sx, sy);
+    }
+    ctx.stroke();
+
+    // Iridescent mother-of-pearl inner rim sheen
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.65)";
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR - 3.0, Math.PI - halfArc * 0.84, Math.PI + halfArc * 0.84);
     ctx.stroke();
     ctx.restore();
   }
 
   // Crisp player identification inner membrane ring
   if (isLocal) {
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
-    ctx.lineWidth = 1.4;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.68)";
+    ctx.lineWidth = 1.35;
     ctx.beginPath();
-    ctx.arc(0, 0, r * 0.8, 0, Math.PI * 2);
+    ctx.arc(0, 0, r * 0.78, 0, Math.PI * 2);
     ctx.stroke();
   }
 
-  // Inner pulsing dual-ring nucleus
+  // Inner pulsing dual-ring bioluminescent nucleus (positioned per species)
   const nucPulse = 1 + Math.sin(timeSec * 4.5 + creature.id) * 0.09;
-  const nucGrad = ctx.createRadialGradient(-5, -1, 1, -4, 0, r * 0.36 * nucPulse);
-  nucGrad.addColorStop(0, "rgba(255, 255, 255, 0.75)");
-  nucGrad.addColorStop(0.45, hexToRgba(creature.color, 0.55));
-  nucGrad.addColorStop(1, hexToRgba(creature.color, 0.08));
+  const nucX =
+    creature.coreBodyPlan === "NAUTILUS"
+      ? r * 0.14
+      : creature.coreBodyPlan === "DART"
+      ? -r * 0.18
+      : -r * 0.12;
+  const nucGrad = ctx.createRadialGradient(nucX - 1.5, -1.5, 1, nucX, 0, r * 0.34 * nucPulse);
+  nucGrad.addColorStop(0, "rgba(255, 255, 255, 0.88)");
+  nucGrad.addColorStop(0.42, hexToRgba(creature.color, 0.62));
+  nucGrad.addColorStop(1, hexToRgba(creature.color, 0.06));
   ctx.fillStyle = nucGrad;
   ctx.beginPath();
-  ctx.arc(-4, 0, r * 0.36 * nucPulse, 0, Math.PI * 2);
+  ctx.arc(nucX, 0, r * 0.34 * nucPulse, 0, Math.PI * 2);
   ctx.fill();
 
-  // Expressive directional twin eyes (+X forward) with glowing iris + specular catchlight
-  const eyeX = r * (creature.coreBodyPlan === "DART" ? 0.46 : 0.42);
-  const eyeY = r * (creature.coreBodyPlan === "LEVIATHAN" ? 0.31 : 0.28);
-  const eyeR = creature.isClone ? 3.5 : creature.coreBodyPlan === "LEVIATHAN" ? 6.0 : 5.2;
+  ctx.strokeStyle = hexToRgba("#ffffff", 0.38);
+  ctx.lineWidth = 1.0;
+  ctx.beginPath();
+  ctx.arc(nucX, 0, r * 0.18 * nucPulse, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Expressive species-tailored directional twin eyes (+X forward)
+  const eyeX =
+    r *
+    (creature.coreBodyPlan === "DART"
+      ? 0.56
+      : creature.coreBodyPlan === "NAUTILUS"
+      ? 0.52
+      : creature.coreBodyPlan === "SIPHONOPHORE"
+      ? 0.48
+      : 0.42);
+  const eyeY =
+    r *
+    (creature.coreBodyPlan === "LEVIATHAN"
+      ? 0.36
+      : creature.coreBodyPlan === "DART"
+      ? 0.25
+      : 0.29);
+  const eyeR = creature.isClone
+    ? 3.5
+    : creature.coreBodyPlan === "LEVIATHAN"
+    ? 6.3
+    : creature.coreBodyPlan === "NAUTILUS"
+    ? 6.0
+    : creature.coreBodyPlan === "DART"
+    ? 4.7
+    : 5.3;
+
   for (const sign of [-1, 1]) {
-    // Socket shadow
     ctx.fillStyle = "#030712";
     ctx.beginPath();
-    ctx.arc(eyeX, sign * eyeY, eyeR + 0.8, 0, Math.PI * 2);
+    ctx.arc(eyeX, sign * eyeY, eyeR + 1.0, 0, Math.PI * 2);
     ctx.fill();
-    // Luminous iris ring
-    ctx.fillStyle = isLocal ? "#bae6fd" : hexToRgba(creature.color, 0.92);
+
+    ctx.fillStyle =
+      creature.coreBodyPlan === "LEVIATHAN"
+        ? "#fbbf24"
+        : creature.coreBodyPlan === "SIPHONOPHORE"
+        ? "#f0abfc"
+        : creature.coreBodyPlan === "NAUTILUS"
+        ? "#fef08a"
+        : isLocal
+        ? "#bae6fd"
+        : hexToRgba(creature.color, 0.94);
     ctx.beginPath();
-    ctx.arc(eyeX + 0.6, sign * eyeY, eyeR * 0.76, 0, Math.PI * 2);
+    ctx.arc(eyeX + 0.6, sign * eyeY, eyeR * 0.78, 0, Math.PI * 2);
     ctx.fill();
-    // Dark predator pupil
+
     ctx.fillStyle = "#020617";
     ctx.beginPath();
-    ctx.arc(eyeX + 1.4, sign * eyeY, eyeR * 0.44, 0, Math.PI * 2);
+    if (creature.coreBodyPlan === "DART") {
+      ctx.ellipse(eyeX + 1.4, sign * eyeY, eyeR * 0.3, eyeR * 0.56, 0, 0, Math.PI * 2);
+    } else if (creature.coreBodyPlan === "NAUTILUS") {
+      // Iconic horizontal pinhole-slit cephalopod pupil
+      ctx.ellipse(eyeX + 1.4, sign * eyeY, eyeR * 0.52, eyeR * 0.26, 0, 0, Math.PI * 2);
+    } else {
+      ctx.arc(eyeX + 1.4, sign * eyeY, eyeR * 0.45, 0, Math.PI * 2);
+    }
     ctx.fill();
-    // Wet highlight catchlight
+
     ctx.fillStyle = "#ffffff";
     ctx.beginPath();
-    ctx.arc(eyeX + 0.5, sign * eyeY - eyeR * 0.24, eyeR * 0.24, 0, Math.PI * 2);
+    ctx.arc(eyeX + 0.4, sign * eyeY - eyeR * 0.25, eyeR * 0.25, 0, Math.PI * 2);
     ctx.fill();
+
+    if (creature.coreBodyPlan === "LEVIATHAN" || creature.coreBodyPlan === "DART") {
+      ctx.strokeStyle =
+        creature.coreBodyPlan === "LEVIATHAN"
+          ? "rgba(226, 232, 240, 0.75)"
+          : "rgba(224, 242, 254, 0.68)";
+      ctx.lineWidth = creature.coreBodyPlan === "LEVIATHAN" ? 2.4 : 1.4;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(eyeX - eyeR * 0.95, sign * (eyeY + eyeR * 0.88));
+      ctx.lineTo(eyeX + eyeR * 1.0, sign * (eyeY + eyeR * 0.3));
+      ctx.stroke();
+    }
   }
 
   // Bright forward heading chevron for Player
@@ -1889,9 +2339,9 @@ function drawCreature(
     ctx.lineWidth = 2.1;
     ctx.lineCap = "round";
     ctx.beginPath();
-    ctx.moveTo(r * 0.72, -5);
-    ctx.lineTo(r * 0.95, 0);
-    ctx.lineTo(r * 0.72, 5);
+    ctx.moveTo(r * 0.78, -5);
+    ctx.lineTo(r * 1.02, 0);
+    ctx.lineTo(r * 0.78, 5);
     ctx.stroke();
   }
 

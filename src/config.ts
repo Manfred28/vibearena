@@ -351,11 +351,12 @@ export const SIM_CONFIG = {
   coreForwardForce: 5600,
   coreReverseForce: 4100,
   coreSteerTorque: 165000,
-  mouseAimNaturalFreq: 13.0,       // rad/s PD natural frequency for crisp Hammerfight whips
-  mouseAimDampingRatio: 0.88,      // Critically-damped settle with minimal overshoot
-  maxMouseTurnTorque: 760000,      // Real torque ceiling prevents infinite-RPM mouse-jiggle exploits
+  manualWhipSteerMult: 2.45,       // Snappy Q/E whip-spin assist for touchpad & keyboard users
+  mouseAimNaturalFreq: 14.4,       // rad/s PD natural frequency for crisp Hammerfight & touchpad whips
+  mouseAimDampingRatio: 0.78,      // Lively settle so short touchpad flicks build clean whip speed
+  maxMouseTurnTorque: 840000,      // Real torque ceiling prevents infinite-RPM mouse-jiggle exploits
   mouseAimDeadzonePx: 10,          // Cursor deadzone right on core center
-  whipTrailSpeedThreshold: 260,    // Organ tip speed (px/s) above which glowing whip arcs appear
+  whipTrailSpeedThreshold: 220,    // Organ tip speed (px/s) above which glowing whip arcs appear
   directionalCoreCruiseSpeed: 265,
   directionalTractionFullSpeed: 340,
   directionalTractionZeroSpeed: 400,
@@ -427,6 +428,12 @@ export const SIM_CONFIG = {
   limbSeverHitStopTicks: 3,
   passiveImpactDamageThreshold: 240,
   passiveImpactDamageScale: 0.025,
+  passiveImpactMaxDamage: 22,      // Reasonable cap on passive hull-ram collisions
+  spikeSpinBonusMinOmega: 1.2,     // Easier touchpad/Q-E rotational whip onset (rad/s)
+  spikeSpinBonusSlope: 0.1,        // Reaches full +42% whip bonus cleanly around 5.4 rad/s
+  spikeSpinBonusMax: 0.42,
+  spikeBaseRawDamageCap: 60,       // Caps extreme base + kinetic rotation hits before synergy bonuses
+  spikeTotalRawDamageCap: 72,      // Hard single-hit raw cap even with stacked synergies (prevents 120+ freak spikes)
   spikeContactCooldownTicks: 10,
 
   // Melee Clarity: Chitin Armor-Crack & Turn-Stagger
@@ -440,10 +447,10 @@ export const SIM_CONFIG = {
   // Open-Water Wake Slipstream Drafting
   wakeMinSpeed: 190,                 // Creatures faster than 190 px/s leave a hydrodynamic wake
   wakeSampleIntervalTicks: 3,        // Sample every 3 ticks (20 Hz)
-  wakeLifetimeTicks: 58,             // ~1.0s wake ribbon lifetime — clearly visible & draftable
-  wakeCaptureRadius: 58,             // Clean slipstream corridor around wake ribbon
-  wakeSlipstreamThrustMult: 1.14,    // +14% thrust while drafting an opponent's wake
-  wakeSlipstreamHoldTicks: 14,       // Smooth 0.23s grace while riding a wake
+  wakeLifetimeTicks: 90,             // 1.5s wake ribbon lifetime — clearly visible & draftable
+  wakeCaptureRadius: 64,             // Generous slipstream corridor around wake ribbon
+  wakeSlipstreamThrustMult: 1.15,    // +15% thrust while drafting an opponent's wake
+  wakeSlipstreamHoldTicks: 24,       // Smooth 0.40s grace while riding a wake
 
   // Spawn geometry
   duelSpawnDistance: 275,          // 550px apart so mid-water Reef Rocks & flanking approaches matter immediately
@@ -490,11 +497,14 @@ export const SIM_CONFIG = {
   inkCloudProjectileDeflectAccel: 260,// Subtle swirling cross-deflection on enemy projectiles
   inkCloudEnemyThrustMult: 0.82,      // -18% enemy thrust inside Ink Cloud
   inkCloudMaxPerCreature: 2,
-  synergyPendulumDamageMult: 1.35,    // +35% spike whip dmg while Bio-Anchor is taut at speed
-  synergyPendulumSpinImpulse: 2100,
-  synergyPendulumMinSpeed: 185,
-  synergyAnchoredRecoilMult: 0.35,    // -65% spitter recoil while anchored
-  synergyAnchoredSpeedMult: 1.2,      // +20% projectile speed while anchored
+  synergyPendulumDamageMult: 1.42,    // +42% spike whip dmg while Bio-Anchor is taut at speed
+  synergyPendulumSpinImpulse: 2500,
+  synergyPendulumMinSpeed: 155,
+  synergyAnchoredRecoilMult: 0.28,    // -72% spitter recoil while anchored
+  synergyAnchoredSpeedMult: 1.25,     // +25% projectile speed while anchored
+  anchorLatchReelImpulse: 3200,       // Immediate inward reel-in kick on rock/rim latch
+  anchorReleaseSlingshotImpulse: 4200,// Tangential slingshot launch when releasing with Boost
+  anchorEnemyDiveImpulse: 2200,       // Grapple-dive pull when Bio-Anchor hits an enemy directly
   synergyTeslaTetherPulseTicks: 18,   // Periodic shock pulse every 0.3s along electrified Harpoon
   synergyTeslaTetherDamage: 4.5,
   synergyFaradayChargeGain: 45,       // Blocking on Bulwark adds +45% charge to linked Voltaic Node
@@ -734,23 +744,23 @@ export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {
     shortLabel: "Anchor",
     sizeClass: "MEDIUM",
     maxDepth: 2,
-    role: "Terrain Grapple & Brace",
-    keybindHint: "LMB / J / Shift",
+    role: "Terrain Grapple & Slingshot",
+    keybindHint: "LMB / Boost Slingshot",
     description:
-      "Launches a barbed terrain hook that latches onto Reef Rocks or the Arena Rim. Orbit rocks for slingshot whips or brace heavy artillery against recoil.",
+      "Fast terrain hook that latches onto Reef Rocks or the Arena Rim with an instant reel-in tug. Tap Boost to snap-release for a high-speed slingshot burst, or hit foes directly to grapple-dive in.",
     accentColor: "#14b8a6",
     biomassCost: 3,
-    limbMaxHp: 60,
-    mass: 2.6,
+    limbMaxHp: 64,
+    mass: 2.5,
     radius: 13,
     restitution: 0.5,
-    cooldownTicks: 76,
-    anchorSpeed: 1020,
-    anchorRangeTicks: 46,
-    anchorTetherTicks: 195,
-    anchorRestLength: 145,
-    anchorStiffness: 98,
-    anchorDamping: 7.2,
+    cooldownTicks: 58,
+    anchorSpeed: 1240,
+    anchorRangeTicks: 56,
+    anchorTetherTicks: 240,
+    anchorRestLength: 140,
+    anchorStiffness: 165,
+    anchorDamping: 9.5,
   },
   VOLTAIC_NODE: {
     id: "VOLTAIC_NODE",
@@ -901,9 +911,9 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "BIO_ANCHOR",
     organB: "BONE_SPIKE",
     color: "#2dd4bf",
-    shortRule: "+35% whip dmg & spin while anchored at speed",
+    shortRule: "+42% whip dmg & spin while anchored at speed",
     description:
-      "While your Bio-Anchor is latched to terrain and swinging past 185 px/s, the linked Bone Spike ignites for +35% damage and extra tangential whip spin.",
+      "While your Bio-Anchor is latched to terrain and swinging past 155 px/s, the linked Bone Spike ignites for +42% damage and extra tangential whip spin.",
   },
   ANCHORED_HOWITZER: {
     id: "ANCHORED_HOWITZER",
@@ -911,9 +921,9 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "BIO_ANCHOR",
     organB: "RECOIL_SPITTER",
     color: "#34d399",
-    shortRule: "-65% recoil & +20% shot velocity while anchored",
+    shortRule: "-72% recoil & +25% shot velocity while anchored",
     description:
-      "While Bio-Anchor is braced on terrain, linked Recoil Spitters suffer 65% less recoil and fire 20% faster, longer-range projectiles.",
+      "While Bio-Anchor is braced on terrain, linked Recoil Spitters suffer 72% less recoil and fire 25% faster, longer-range projectiles.",
   },
   TESLA_TETHER: {
     id: "TESLA_TETHER",
