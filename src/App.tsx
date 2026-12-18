@@ -11,6 +11,7 @@ import {
   PLAYER_COLORS,
   P2PNetworkManager,
   clearInviteParamsFromUrl,
+  computeDraftPlacementPoints,
   generatePeerId,
   parseInviteFromUrl,
   sanitizeBlueprintForBudget,
@@ -28,6 +29,7 @@ import type { PackedSnapshot } from "./net/snapshotCodec.ts";
 import {
   BOT_ARCHETYPES,
   PLAYER_STARTER_BLUEPRINT,
+  createMultiplayerDraftStarterBlueprint,
   createStarterBlueprint,
 } from "./sim/botAI.ts";
 import { rescaleBlueprintForCorePlan, snapOrganToSurface } from "./sim/organs.ts";
@@ -251,6 +253,55 @@ function hashPeerSeed(text: string): number {
     h = Math.imul(h, 16777619) >>> 0;
   }
   return h % 100000;
+}
+
+/**
+ * Evolves a bot blueprint for one Multiplayer Draft Gauntlet round using the same
+ * draft batches and Biomass budget scaling as human players.
+ */
+function applyBotDraftRound(
+  bp: CreatureBlueprint,
+  roundIndex: number,
+  seed: number
+): CreatureBlueprint {
+  const corePlan: CoreBodyPlanId = bp.coreBodyPlan ?? "DRIFTER";
+  const budget = getGauntletBiomassBudget(roundIndex, corePlan, 0);
+  const prng = new SeededPRNG(seed);
+  let nextBp = cloneBlueprint(bp);
+  const batches: DraftBatch[] =
+    roundIndex === 1 || roundIndex === 3
+      ? generateMilestoneDualBatches(seed, nextBp.mutations ?? [], roundIndex + 1)
+      : [
+          generateMixedDraftBatch(
+            seed,
+            nextBp.mutations ?? [],
+            roundIndex === 0 ? "Starter Evolution" : `Round ${roundIndex + 1} Evolution`
+          ),
+        ];
+
+  for (const batch of batches) {
+    const shuffled = prng.shuffle(batch.offers);
+    for (const offer of shuffled) {
+      if (offer.kind === "ORGAN") {
+        const snapped = findAutoSnapNode(nextBp.organs, offer.organId, budget, corePlan);
+        if (snapped) {
+          nextBp = { ...nextBp, organs: [...nextBp.organs, snapped] };
+          break;
+        }
+      } else {
+        const curMuts = nextBp.mutations ?? [];
+        if (!curMuts.includes(offer.mutationId)) {
+          const nextMuts =
+            curMuts.length < 2
+              ? [...curMuts, offer.mutationId]
+              : [curMuts[1], offer.mutationId];
+          nextBp = { ...nextBp, mutations: nextMuts };
+          break;
+        }
+      }
+    }
+  }
+  return nextBp;
 }
 
 export function App() {
@@ -487,7 +538,7 @@ export function App() {
 
     if (series.roundIndex === 0) {
       const starter: CreatureBlueprint = {
-        ...cloneBlueprint(PLAYER_STARTER_BLUEPRINT),
+        ...cloneBlueprint(createMultiplayerDraftStarterBlueprint("DRIFTER")),
         id: `mp-${cur.localPeerId}`,
         name: `${cur.localName}'s Hunter`,
         color: assignedColor,
@@ -507,9 +558,16 @@ export function App() {
       const evolved = cloneBlueprint(cur.localBlueprint);
       setMpDraftBlueprint(evolved);
       setMpDraftCoreChosen(true);
-      const wonPrev = series.lastRoundWinnerSlotId === cur.localPeerId;
+      const selfStanding = series.standings.find((s) => s.slotId === cur.localPeerId);
+      const wonPrev =
+        series.lastRoundWinnerSlotId === cur.localPeerId || selfStanding?.lastPlacement === 1;
+      const isLastInLargeLobby =
+        series.standings.length >= 4 &&
+        selfStanding?.lastPlacement !== undefined &&
+        selfStanding?.lastPlacement !== null &&
+        selfStanding.lastPlacement >= series.standings.length;
       if (!wonPrev) {
-        setMpDraftFreeRerolls((r) => r + 1);
+        setMpDraftFreeRerolls((r) => r + (isLastInLargeLobby ? 2 : 1));
         setMpDraftNemesisHint(mpLastNemesisRef.current);
       } else {
         setMpDraftNemesisHint(null);
@@ -1075,10 +1133,12 @@ export function App() {
     (nextConfig: RoomConfig) => {
       const cur = mpStateRef.current;
       if (!cur.isHost) return;
-      cur.roomConfig = nextConfig;
+      const safeMaxSlots = Math.max(cur.members.length, nextConfig.maxSlots);
+      const safeConfig: RoomConfig = { ...nextConfig, maxSlots: safeMaxSlots };
+      cur.roomConfig = safeConfig;
 
       // Trim bots if maxSlots decreased
-      const maxBotsAllowed = Math.max(0, nextConfig.maxSlots - cur.members.length);
+      const maxBotsAllowed = Math.max(0, safeConfig.maxSlots - cur.members.length);
       const trimmedBots = cur.bots.slice(0, maxBotsAllowed).map((b) => ({
         ...b,
         blueprint: sanitizeBlueprintForBudget(
@@ -1106,7 +1166,7 @@ export function App() {
         setMpLocalBlueprint(self.blueprint);
       }
 
-      setMpRoomConfig(nextConfig);
+      setMpRoomConfig(safeConfig);
       setMpBots(trimmedBots);
       setMpMembers(clampedMembers);
       broadcastLobbySync();
@@ -1321,8 +1381,7 @@ export function App() {
 
       for (let i = 0; i < cur.bots.length; i++) {
         const b = cur.bots[i];
-        const arch = BOT_ARCHETYPES[b.archetypeIndex % BOT_ARCHETYPES.length];
-        const sourceBp = isDraftSeries ? arch.blueprint : b.blueprint;
+        const sourceBp = b.blueprint;
         const allowedBudget =
           isDraftSeries && activeSeries
             ? getGauntletBiomassBudget(
@@ -1384,11 +1443,11 @@ export function App() {
     const seriesId = `ds_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
     const seriesSeed = Math.floor(1000 + Math.random() * 899_000);
 
-    // Reset all human members to starter blueprints for Round 1 Draft
+    // Reset all human members and bots to the uniform 1 Bone Spike + 2 Jet Flagella starting set
     const resetMembers = cur.members.map((m) => ({
       ...m,
       blueprint: {
-        ...cloneBlueprint(PLAYER_STARTER_BLUEPRINT),
+        ...cloneBlueprint(createMultiplayerDraftStarterBlueprint("DRIFTER")),
         id: `mp-${m.peerId}`,
         name: `${m.name}'s Hunter`,
         color: m.color,
@@ -1397,6 +1456,25 @@ export function App() {
     cur.members = resetMembers;
     setMpMembers(resetMembers);
 
+    const resetBots: LobbyBotSlot[] = cur.bots.map((b, idx) => {
+      const arch = BOT_ARCHETYPES[b.archetypeIndex % BOT_ARCHETYPES.length];
+      const botCore: CoreBodyPlanId = arch.blueprint.coreBodyPlan ?? "DRIFTER";
+      const baseStarter: CreatureBlueprint = {
+        ...cloneBlueprint(createMultiplayerDraftStarterBlueprint(botCore)),
+        id: `mp-bot-${b.botId}`,
+        name: arch.blueprint.name,
+        color: arch.blueprint.color,
+      };
+      const botSeed = seriesSeed + hashPeerSeed(b.botId) + idx * 37;
+      const evolvedRound1 = applyBotDraftRound(baseStarter, 0, botSeed);
+      return {
+        ...b,
+        blueprint: evolvedRound1,
+      };
+    });
+    cur.bots = resetBots;
+    setMpBots(resetBots);
+
     const standings: DraftPlayerStanding[] = [
       ...resetMembers.map((m) => ({
         slotId: m.peerId,
@@ -1404,23 +1482,26 @@ export function App() {
         name: m.name,
         color: m.color,
         wins: 0,
+        points: 0,
+        lastPlacement: null,
+        lastPointsDelta: 0,
         roundReady: false,
         bonusBiomass: 0,
         coreBodyPlan: "DRIFTER" as CoreBodyPlanId,
       })),
-      ...cur.bots.map((b) => {
-        const arch = BOT_ARCHETYPES[b.archetypeIndex % BOT_ARCHETYPES.length];
-        return {
-          slotId: b.botId,
-          isHuman: false,
-          name: arch.blueprint.name,
-          color: arch.blueprint.color,
-          wins: 0,
-          roundReady: true,
-          bonusBiomass: 0,
-          coreBodyPlan: arch.blueprint.coreBodyPlan ?? "DRIFTER",
-        };
-      }),
+      ...resetBots.map((b) => ({
+        slotId: b.botId,
+        isHuman: false,
+        name: b.blueprint.name,
+        color: b.blueprint.color,
+        wins: 0,
+        points: 0,
+        lastPlacement: null,
+        lastPointsDelta: 0,
+        roundReady: true,
+        bonusBiomass: 0,
+        coreBodyPlan: b.blueprint.coreBodyPlan ?? "DRIFTER",
+      })),
     ];
 
     const series: DraftSeriesState = {
@@ -1466,6 +1547,20 @@ export function App() {
     if (!cur.isHost || !cur.draftSeries || cur.draftSeries.seriesFinished) return;
 
     const nextRoundIndex = cur.draftSeries.roundIndex + 1;
+    const evolvedBots: LobbyBotSlot[] = cur.bots.map((b, idx) => {
+      const botSeed =
+        cur.draftSeries!.seriesSeed +
+        nextRoundIndex * 131 +
+        hashPeerSeed(b.botId) +
+        idx * 37;
+      return {
+        ...b,
+        blueprint: applyBotDraftRound(b.blueprint, nextRoundIndex, botSeed),
+      };
+    });
+    cur.bots = evolvedBots;
+    setMpBots(evolvedBots);
+
     const nextSeries: DraftSeriesState = {
       ...cur.draftSeries,
       roundIndex: nextRoundIndex,
@@ -1491,6 +1586,8 @@ export function App() {
     (result: {
       matchId: string;
       winnerBlueprintId: string | null;
+      eliminationOrder?: string[];
+      survivorHpFracByBlueprintId?: Record<string, number>;
       nemesisOrganId: OrganId | null;
       nemesisDamage: number;
     }) => {
@@ -1508,28 +1605,84 @@ export function App() {
       // Idempotent guard so each finished round is scored exactly once
       if (cur.draftSeries.lastRoundMatchId === result.matchId) return;
 
+      const spawns = cur.activeMatch.spawns;
+      const bpToSlotId = new Map<string, string>();
+      for (const sp of spawns) {
+        bpToSlotId.set(sp.blueprint.id, sp.slotId);
+      }
+
       const winnerSpawn =
         result.winnerBlueprintId && result.winnerBlueprintId !== "DRAW"
-          ? cur.activeMatch.spawns.find((s) => s.blueprint.id === result.winnerBlueprintId)
+          ? spawns.find((s) => s.blueprint.id === result.winnerBlueprintId)
           : undefined;
       const winnerSlotId = winnerSpawn?.slotId ?? null;
       const winnerName = winnerSpawn?.name ?? null;
 
-      const updatedStandings = cur.draftSeries.standings.map((s) =>
-        winnerSlotId && s.slotId === winnerSlotId ? { ...s, wins: s.wins + 1 } : s
+      // Build ordered 1st..Nth placement list from survivors + reverse elimination order
+      const elimOrder = (result.eliminationOrder ?? []).filter((bpId) =>
+        bpToSlotId.has(bpId)
       );
+      const elimSet = new Set(elimOrder);
+      const survivors = spawns
+        .filter((sp) => !elimSet.has(sp.blueprint.id))
+        .sort((a, b) => {
+          if (a.slotId === winnerSlotId) return -1;
+          if (b.slotId === winnerSlotId) return 1;
+          const hpA = result.survivorHpFracByBlueprintId?.[a.blueprint.id] ?? 0;
+          const hpB = result.survivorHpFracByBlueprintId?.[b.blueprint.id] ?? 0;
+          return hpB - hpA;
+        });
+
+      const orderedSlotIds: string[] = [
+        ...survivors.map((sp) => sp.slotId),
+        ...elimOrder
+          .slice()
+          .reverse()
+          .map((bpId) => bpToSlotId.get(bpId)!)
+          .filter(Boolean),
+      ];
+      // Ensure every standing slot has a placement even if missing from elimOrder
+      for (const s of cur.draftSeries.standings) {
+        if (!orderedSlotIds.includes(s.slotId)) {
+          orderedSlotIds.push(s.slotId);
+        }
+      }
+
+      const placementBySlot = new Map<string, number>();
+      orderedSlotIds.forEach((slotId, idx) => {
+        placementBySlot.set(slotId, idx + 1);
+      });
+
+      const playerCount = Math.max(2, cur.draftSeries.standings.length);
+      const isDraw = result.winnerBlueprintId === "DRAW";
+
+      const updatedStandings = cur.draftSeries.standings.map((s) => {
+        const placement = placementBySlot.get(s.slotId) ?? playerCount;
+        const ptsDelta = isDraw
+          ? 0
+          : computeDraftPlacementPoints(placement, playerCount);
+        const wonRound = !isDraw && winnerSlotId === s.slotId;
+        return {
+          ...s,
+          wins: s.wins + (wonRound ? 1 : 0),
+          points: (s.points ?? s.wins) + ptsDelta,
+          lastPlacement: isDraw ? null : placement,
+          lastPointsDelta: ptsDelta,
+        };
+      });
 
       const isFinalRound = cur.draftSeries.roundIndex + 1 >= cur.draftSeries.totalRounds;
       let championSlotId: string | null = null;
       let championName: string | null = null;
       if (isFinalRound && updatedStandings.length > 0) {
         const sorted = updatedStandings.slice().sort((a, b) => {
+          if (b.points !== a.points) return b.points - a.points;
           if (b.wins !== a.wins) return b.wins - a.wins;
           if (a.slotId === winnerSlotId) return -1;
           if (b.slotId === winnerSlotId) return 1;
-          return 0;
+          return (a.lastPlacement ?? 99) - (b.lastPlacement ?? 99);
         });
-        if (sorted[0].wins > 0) {
+        if (sorted[0].points > 0 || sorted[0].wins > 0) {
           championSlotId = sorted[0].slotId;
           championName = sorted[0].name;
         }
@@ -1674,7 +1827,7 @@ export function App() {
       const selfMember = cur.members.find((m) => m.peerId === cur.localPeerId);
       const assignedColor = selfMember?.color ?? cur.localBlueprint.color;
       const starter: CreatureBlueprint = {
-        ...cloneBlueprint(createStarterBlueprint(plan)),
+        ...cloneBlueprint(createMultiplayerDraftStarterBlueprint(plan)),
         id: `mp-${cur.localPeerId}`,
         name: `${cur.localName}'s Hunter`,
         color: assignedColor,
@@ -1863,8 +2016,24 @@ export function App() {
       ...m,
       ready: m.isHost ? true : false,
     }));
+    const restoredBots = cur.bots.map((b) => {
+      const arch = BOT_ARCHETYPES[b.archetypeIndex % BOT_ARCHETYPES.length];
+      return {
+        ...b,
+        blueprint: sanitizeBlueprintForBudget(
+          {
+            ...cloneBlueprint(arch.blueprint),
+            id: `mp-bot-${b.botId}`,
+          },
+          cur.roomConfig.biomassBudget,
+          arch.blueprint.color
+        ),
+      };
+    });
     cur.members = nextMembers;
+    cur.bots = restoredBots;
     setMpMembers(nextMembers);
+    setMpBots(restoredBots);
     setMpDraftSeries(null);
     setMpDraftLockedIn(false);
     setMpDraftCountdownSec(null);

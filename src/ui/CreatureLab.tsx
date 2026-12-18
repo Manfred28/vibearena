@@ -2618,9 +2618,13 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
             {multiplayerContext ? (
               multiplayerContext.draft ? (() => {
                 const draftCtx = multiplayerContext.draft;
-                const standings = draftCtx.series.standings
-                  .slice()
-                  .sort((a, b) => b.wins - a.wins);
+                const useFfaPoints = draftCtx.series.standings.length >= 3;
+                const standings = draftCtx.series.standings.slice().sort((a, b) => {
+                  const ptsDiff = (b.points ?? b.wins) - (a.points ?? a.wins);
+                  if (ptsDiff !== 0) return ptsDiff;
+                  if (b.wins !== a.wins) return b.wins - a.wins;
+                  return (a.lastPlacement ?? 99) - (b.lastPlacement ?? 99);
+                });
                 const humanStandings = draftCtx.series.standings.filter((s) => s.isHuman);
                 const lockedHumanCount = humanStandings.filter((s) => s.roundReady).length;
                 return (
@@ -2636,8 +2640,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     </div>
 
                     <div className="flex flex-col gap-1.5">
-                      {standings.map((entry) => {
+                      {standings.map((entry, idx) => {
                         const isSelf = entry.slotId === draftCtx.localPeerId;
+                        const score = useFfaPoints ? entry.points ?? entry.wins : entry.wins;
                         return (
                           <div
                             key={entry.slotId}
@@ -2648,6 +2653,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                             }`}
                           >
                             <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[10px] font-mono text-slate-500 w-3 shrink-0">
+                                {idx + 1}.
+                              </span>
                               <span
                                 className="w-2 h-2 rounded-full shrink-0"
                                 style={{ backgroundColor: entry.color }}
@@ -2660,7 +2668,9 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                               )}
                             </div>
                             <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
-                              <span className="text-amber-300/95">{entry.wins}W</span>
+                              <span className="text-amber-300/95">
+                                {useFfaPoints ? `${score}pt` : `${entry.wins}W`}
+                              </span>
                               <span
                                 className={
                                   entry.roundReady ? "text-emerald-300" : "text-slate-400"

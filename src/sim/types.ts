@@ -359,8 +359,10 @@ export interface SimSnapshot {
   projectiles: ProjectileEntity[];
   tethers: TetherConstraint[];
   winnerId: string | null;
+  eliminationOrder?: string[];
   playerNemesisOrganId: OrganId | null;
   playerNemesisDamage: number;
+  nemesisByCreatureId?: Record<number, { organId: OrganId; damage: number }>;
   hitStopTicks: number;
   cues: SimEventCue[];
   maxPenetrationSeen: number;

@@ -181,6 +181,44 @@ export function createStarterBlueprint(
 
 export const PLAYER_STARTER_BLUEPRINT: CreatureBlueprint = createStarterBlueprint("DRIFTER");
 
+/**
+ * Uniform starting set for Multiplayer Draft Gauntlet (both humans and bots):
+ * 1 front Bone Spike (horn) + 2 symmetric rear Jet Flagella (6 Biomass total).
+ */
+export function createMultiplayerDraftStarterBlueprint(
+  coreBodyPlan: CoreBodyPlanId = "DRIFTER"
+): CreatureBlueprint {
+  const horn = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "BONE_SPIKE",
+    attachAngleRad: 0,
+    coreBodyPlan,
+  });
+  const jetLeft = buildAttachedNode({
+    nodeId: "n2",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 145 * DEG,
+    coreBodyPlan,
+  });
+  const jetRight = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -145 * DEG,
+    coreBodyPlan,
+  });
+  return {
+    id: `mp-draft-starter-${coreBodyPlan.toLowerCase()}`,
+    name: "Abyssal Hunter",
+    color: "#22d3ee",
+    coreBodyPlan,
+    organs: [horn, jetLeft, jetRight],
+    mutations: [],
+  };
+}
+
 function buildScorpionWhipOrgans(): OrganNode[] {
   // True lean DART silhouette: sleek nose lance + depth-3 Spine->Spine->Spike scorpion whip + Pinball Jets
   const core: CoreBodyPlanId = "DART";

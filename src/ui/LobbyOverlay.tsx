@@ -194,12 +194,13 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
 
   const handleSelectMode = (nextMode: MultiplayerMode) => {
     if (!isHost) return;
+    const minHumans = Math.max(2, members.length);
     const nextMaxSlots =
       nextMode === "DUEL"
-        ? 2
+        ? Math.max(2, members.length)
         : nextMode === "DRAFT_GAUNTLET"
-        ? Math.max(2, Math.min(6, roomConfig.maxSlots))
-        : Math.max(4, Math.min(6, roomConfig.maxSlots < 4 ? 4 : roomConfig.maxSlots));
+        ? Math.max(minHumans, roomConfig.maxSlots < 4 ? 4 : Math.min(6, roomConfig.maxSlots))
+        : Math.max(minHumans, roomConfig.maxSlots < 4 ? 4 : Math.min(6, roomConfig.maxSlots));
     onUpdateRoomConfig({
       ...roomConfig,
       mode: nextMode,
@@ -309,7 +310,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                 {roomConfig.mode === "DUEL"
                   ? `1v1 Abyssal Duel · Shared ${roomConfig.biomassBudget} Biomass Cap`
                   : roomConfig.mode === "DRAFT_GAUNTLET"
-                  ? `Draft Gauntlet (${roomConfig.totalRounds ?? 5} Rounds) · Pick Core & evolve each round`
+                  ? `${roomConfig.maxSlots}P Draft Gauntlet (${roomConfig.totalRounds ?? 5} Rounds) · Pick Core & evolve each round`
                   : `Chaos Pit Free-for-All (up to ${roomConfig.maxSlots} predators) · Shared ${roomConfig.biomassBudget} Biomass Cap`}
               </p>
             </div>
@@ -659,10 +660,11 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                     {(roomConfig.mode === "DRAFT_GAUNTLET" ? [2, 3, 4, 6] : [4, 5, 6]).map(
                       (slots) => {
                         const active = roomConfig.maxSlots === slots;
+                        const tooSmall = slots < members.length;
                         return (
                           <button
                             key={slots}
-                            disabled={!isHost}
+                            disabled={!isHost || tooSmall}
                             onClick={() =>
                               onUpdateRoomConfig({ ...roomConfig, maxSlots: slots })
                             }
@@ -670,9 +672,13 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                               active
                                 ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
                                 : "bg-[#06101a] border-slate-800 text-slate-400 hover:text-slate-200"
-                            } ${isHost ? "cursor-pointer" : "cursor-default"}`}
+                            } ${
+                              isHost && !tooSmall
+                                ? "cursor-pointer"
+                                : "cursor-default opacity-50"
+                            }`}
                           >
-                            {slots} Slots
+                            {slots}P
                           </button>
                         );
                       }
@@ -706,8 +712,12 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                       );
                     })}
                   </div>
-                  <div className="text-[10px] font-mono text-slate-500">
-                    Biomass scales +5/round · Dual Milestones after R1 &amp; R3 · +1 Reroll on loss
+                  <div className="text-[10px] font-mono text-slate-400 leading-relaxed">
+                    {roomConfig.maxSlots >= 4
+                      ? "FFA Points: 1st 4 · 2nd 2 · 3rd 1 · 4th 0 (+2 Rerolls for last place)"
+                      : roomConfig.maxSlots === 3
+                      ? "3P FFA Points: 1st 3 · 2nd 1 · 3rd 0 (+1 Reroll on loss)"
+                      : "Biomass scales +5/round · Dual Milestones after R1 & R3 · +1 Reroll on loss"}
                   </div>
                 </div>
               ) : (

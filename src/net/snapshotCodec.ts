@@ -230,6 +230,8 @@ export interface PackedSnapshot {
   cr?: number;
   sd?: 0 | 1;
   m?: SnapshotMeta;
+  eo?: string[];
+  nb?: Record<number, [number, number]>; // creatureId -> [organIdx, damage]
   c: PackedCreatureTuple[];
   ty: PackedToyTuple[];
   sc: PackedScrapTuple[];
@@ -447,6 +449,23 @@ export class SnapshotPacker {
       ev: cues,
     };
     if (meta) packed.m = meta;
+    if (snapshot.winnerId !== null) {
+      if (snapshot.eliminationOrder && snapshot.eliminationOrder.length > 0) {
+        packed.eo = snapshot.eliminationOrder;
+      }
+      if (snapshot.nemesisByCreatureId) {
+        const nb: Record<number, [number, number]> = {};
+        let hasAny = false;
+        for (const [cidStr, info] of Object.entries(snapshot.nemesisByCreatureId)) {
+          const idx = ORGAN_ID_TO_IDX.get(info.organId);
+          if (idx !== undefined && info.damage > 0) {
+            nb[Number(cidStr)] = [idx, Math.round(info.damage)];
+            hasAny = true;
+          }
+        }
+        if (hasAny) packed.nb = nb;
+      }
+    }
     return packed;
   }
 }
@@ -732,6 +751,19 @@ export class SnapshotUnpacker {
       label: ev[8] || undefined,
     }));
 
+    let nemesisByCreatureId:
+      | Record<number, { organId: OrganId; damage: number }>
+      | undefined;
+    if (packed.nb) {
+      nemesisByCreatureId = {};
+      for (const [cidStr, tuple] of Object.entries(packed.nb)) {
+        const orgId = ALL_ORGAN_IDS[tuple[0]];
+        if (orgId && tuple[1] > 0) {
+          nemesisByCreatureId[Number(cidStr)] = { organId: orgId, damage: tuple[1] };
+        }
+      }
+    }
+
     return {
       tick: packed.t,
       seed: this.meta.seed,
@@ -747,8 +779,10 @@ export class SnapshotUnpacker {
       projectiles,
       tethers,
       winnerId: packed.w,
+      eliminationOrder: packed.eo,
       playerNemesisOrganId: null,
       playerNemesisDamage: 0,
+      nemesisByCreatureId,
       hitStopTicks: packed.hs,
       cues,
       maxPenetrationSeen: 0,

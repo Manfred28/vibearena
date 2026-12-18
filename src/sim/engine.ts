@@ -132,7 +132,9 @@ export class ArenaSimulation {
   private chainDepth = 0;
   private cooldownFractions = new Map<string, number>();
   private apexBloomSpawned = false;
+  private eliminationOrder: string[] = [];
   private playerDamageByEnemyOrgan: Partial<Record<OrganId, number>> = {};
+  private damageByEnemyOrganByCreature: Record<number, Partial<Record<OrganId, number>>> = {};
   private wakeNodes: Array<{
     ownerId: number;
     x: number;
@@ -533,11 +535,23 @@ export class ArenaSimulation {
       target.hitFlashTicks = Math.max(target.hitFlashTicks, 9);
       target.wobbleAmp = Math.min(0.28, target.wobbleAmp + 0.12);
       if (target.hp <= 0) {
-        target.alive = false;
-        this.emitCue("CREATURE_KO", target.x, target.y, 1.35, 85, target.color, "KO!");
-        if (!target.isClone) {
-          this.hitStopTicks = Math.max(this.hitStopTicks, 5);
-        }
+        this.markCreatureEliminated(target);
+      }
+    }
+  }
+
+  private markCreatureEliminated(
+    target: CreatureEntity,
+    cueColor?: string,
+    cueLabel = "KO!"
+  ): void {
+    if (!target.alive) return;
+    target.alive = false;
+    this.emitCue("CREATURE_KO", target.x, target.y, 1.35, 85, cueColor ?? target.color, cueLabel);
+    if (!target.isClone) {
+      this.hitStopTicks = Math.max(this.hitStopTicks, 5);
+      if (!this.eliminationOrder.includes(target.blueprintId)) {
+        this.eliminationOrder.push(target.blueprintId);
       }
     }
   }
@@ -719,10 +733,16 @@ export class ArenaSimulation {
       hitOrgan.flashTicks = Math.max(hitOrgan.flashTicks, armorCracked ? 14 : 8);
     }
 
-    // Track enemy organ dealing damage to player for Gauntlet Nemesis Hint
-    if (target.isPlayer && sourceOrganId && attacker && !attacker.isPlayer) {
-      this.playerDamageByEnemyOrgan[sourceOrganId] =
-        (this.playerDamageByEnemyOrgan[sourceOrganId] ?? 0) + finalDamage;
+    // Track enemy organ dealing damage to each creature for Gauntlet & 4p Draft Nemesis Hints
+    if (!target.isClone && sourceOrganId && attacker && attacker.id !== target.id) {
+      if (target.isPlayer && !attacker.isPlayer) {
+        this.playerDamageByEnemyOrgan[sourceOrganId] =
+          (this.playerDamageByEnemyOrgan[sourceOrganId] ?? 0) + finalDamage;
+      }
+      const bucket =
+        this.damageByEnemyOrganByCreature[target.id] ??
+        (this.damageByEnemyOrganByCreature[target.id] = {});
+      bucket[sourceOrganId] = (bucket[sourceOrganId] ?? 0) + finalDamage;
     }
 
     // Emit distinct fleshy ichor/amber hit burst on non-Chitin organ or Core strikes
@@ -774,11 +794,7 @@ export class ArenaSimulation {
     }
 
     if (target.hp <= 0 && target.alive) {
-      target.alive = false;
-      this.emitCue("CREATURE_KO", target.x, target.y, 1.35, 85, target.color, "KO!");
-      if (!target.isClone) {
-        this.hitStopTicks = Math.max(this.hitStopTicks, 5);
-      }
+      this.markCreatureEliminated(target);
     }
 
     return finalDamage;
@@ -1270,9 +1286,7 @@ export class ArenaSimulation {
             this.emitCue("ACID_HIT", c.x, c.y, 0.75, 22, "#f97316");
           }
           if (c.hp <= 0 && c.alive) {
-            c.alive = false;
-            this.emitCue("CREATURE_KO", c.x, c.y, 1.35, 85, "#f97316", "SCORCHED!");
-            if (!c.isClone) this.hitStopTicks = Math.max(this.hitStopTicks, 5);
+            this.markCreatureEliminated(c, "#f97316", "SCORCHED!");
           }
         }
       }
@@ -2069,6 +2083,27 @@ export class ArenaSimulation {
       }
     }
 
+    let nemesisByCreatureId:
+      | Record<number, { organId: OrganId; damage: number }>
+      | undefined;
+    if (this.winnerId !== null) {
+      nemesisByCreatureId = {};
+      for (const [cidStr, dmgMap] of Object.entries(this.damageByEnemyOrganByCreature)) {
+        const cid = Number(cidStr);
+        let topOrg: OrganId | null = null;
+        let topDmg = 0;
+        for (const [orgId, dmg] of Object.entries(dmgMap) as Array<[OrganId, number]>) {
+          if (dmg > topDmg) {
+            topDmg = dmg;
+            topOrg = orgId;
+          }
+        }
+        if (topOrg && topDmg > 0) {
+          nemesisByCreatureId[cid] = { organId: topOrg, damage: Math.round(topDmg) };
+        }
+      }
+    }
+
     return {
       tick: this.tick,
       seed: this.seed,
@@ -2092,8 +2127,10 @@ export class ArenaSimulation {
       })),
       tethers: this.tethers.map((t) => ({ ...t })),
       winnerId: this.winnerId,
+      eliminationOrder: this.eliminationOrder.slice(),
       playerNemesisOrganId,
       playerNemesisDamage,
+      nemesisByCreatureId,
       hitStopTicks: this.hitStopTicks,
       cues: this.tickCues.map((cue) => ({ ...cue })),
       maxPenetrationSeen: this.maxPenetrationSeen,

@@ -108,6 +108,8 @@ interface ArenaViewProps {
   onMpMatchEnd?: (result: {
     matchId: string;
     winnerBlueprintId: string | null;
+    eliminationOrder?: string[];
+    survivorHpFracByBlueprintId?: Record<string, number>;
     nemesisOrganId: OrganId | null;
     nemesisDamage: number;
   }) => void;
@@ -599,11 +601,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             koCause = resolveKoCause(unpacked);
             syncHud(unpacked);
             if (matchId) {
+              const localNem =
+                localCreatureId !== undefined
+                  ? unpacked.nemesisByCreatureId?.[localCreatureId]
+                  : undefined;
               simPropsRef.current.onMpMatchEnd?.({
                 matchId,
                 winnerBlueprintId: unpacked.winnerId,
-                nemesisOrganId: unpacked.playerNemesisOrganId ?? null,
-                nemesisDamage: unpacked.playerNemesisDamage ?? 0,
+                eliminationOrder: unpacked.eliminationOrder,
+                nemesisOrganId: localNem?.organId ?? unpacked.playerNemesisOrganId ?? null,
+                nemesisDamage: localNem?.damage ?? unpacked.playerNemesisDamage ?? 0,
               });
             }
           }
@@ -892,11 +899,24 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               koCause = resolveKoCause(latestSnap);
               syncHud(latestSnap);
               if (isMultiplayer && matchId) {
+                const localNem =
+                  localCreatureId !== undefined
+                    ? latestSnap.nemesisByCreatureId?.[localCreatureId]
+                    : undefined;
+                const survivorHpFracByBlueprintId: Record<string, number> = {};
+                for (const c of latestSnap.creatures) {
+                  if (!c.isClone && c.alive) {
+                    survivorHpFracByBlueprintId[c.blueprintId] =
+                      c.maxHp > 0 ? c.hp / c.maxHp : 0;
+                  }
+                }
                 simPropsRef.current.onMpMatchEnd?.({
                   matchId,
                   winnerBlueprintId: latestSnap.winnerId,
-                  nemesisOrganId: latestSnap.playerNemesisOrganId ?? null,
-                  nemesisDamage: latestSnap.playerNemesisDamage ?? 0,
+                  eliminationOrder: latestSnap.eliminationOrder,
+                  survivorHpFracByBlueprintId,
+                  nemesisOrganId: localNem?.organId ?? latestSnap.playerNemesisOrganId ?? null,
+                  nemesisDamage: localNem?.damage ?? latestSnap.playerNemesisDamage ?? 0,
                 });
               }
             }
@@ -1105,12 +1125,17 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       )}
 
       {/* Spectator Notice when eliminated early in Multiplayer FFA */}
-      {isSpectating && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-10 pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-[#07131e]/85 border border-slate-700/80 text-xs font-mono text-slate-300">
-          <Eye className="w-3.5 h-3.5 text-cyan-300" />
-          Eliminated · Spectating Survivors
-        </div>
-      )}
+      {isSpectating && (() => {
+        const aliveSurvivors = hud.opponents.filter((o) => o.alive).length;
+        return (
+          <div className="absolute bottom-12 left-1/2 -translate-x-1/2 z-10 pointer-events-none flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-[#07131e]/90 border border-slate-700/80 text-xs font-mono text-slate-200 shadow-lg">
+            <Eye className="w-3.5 h-3.5 text-cyan-300" />
+            <span>
+              Eliminated · {aliveSurvivors} Alive · Spectating Survivors
+            </span>
+          </div>
+        );
+      })()}
 
       {/* Top Frameless Game HUD */}
       <div className="absolute top-0 left-0 right-0 px-5 pt-4 pb-10 flex items-start justify-between gap-4 pointer-events-none bg-gradient-to-b from-[#040b12]/75 via-[#040b12]/25 to-transparent">
@@ -1279,13 +1304,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
         {/* Rival Gauges + Network Indicator (MP) + Menu/Pause Button (Top-Right) */}
         <div className="flex items-start gap-2.5">
-          <div className="w-60 flex flex-col gap-2">
+          <div
+            className={`w-60 flex flex-col ${
+              hud.opponents.length >= 3 ? "gap-1.5" : "gap-2"
+            }`}
+          >
             {hud.opponents.map((opp) => {
               const oppPct = Math.max(0, Math.min(100, (opp.hp / opp.maxHp) * 100));
+              const compactRival = hud.opponents.length >= 3;
               return (
                 <div
                   key={opp.id}
-                  className={`flex flex-col gap-1 transition-opacity ${
+                  className={`flex flex-col ${compactRival ? "gap-0.5" : "gap-1"} transition-opacity ${
                     !opp.alive ? "opacity-35" : ""
                   }`}
                 >
@@ -1300,7 +1330,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                       {opp.alive ? `${Math.ceil(opp.hp)}/${opp.maxHp}` : "KO"}
                     </span>
                   </div>
-                  <div className="relative h-2 rounded-sm bg-slate-950/85 border border-slate-700/70 overflow-hidden">
+                  <div
+                    className={`relative ${
+                      compactRival ? "h-1.5" : "h-2"
+                    } rounded-sm bg-slate-950/85 border border-slate-700/70 overflow-hidden`}
+                  >
                     <div
                       className="absolute inset-y-0 right-0 bg-white/50 transition-[width] duration-500 ease-out"
                       style={{ width: `${oppPct}%` }}
@@ -1665,6 +1699,27 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   isMultiplayer &&
                   !!draftSeries?.seriesFinished &&
                   draftSeries.championSlotId === localPeerId;
+                const selfStanding =
+                  isMultiplayer && draftSeries
+                    ? draftSeries.standings.find((s) => s.slotId === localPeerId)
+                    : undefined;
+                const isMultiFfaDraft =
+                  isMultiplayer &&
+                  !!draftSeries &&
+                  draftSeries.standings.length >= 3 &&
+                  draftSeries.lastRoundMatchId === matchId &&
+                  !!selfStanding?.lastPlacement;
+                const place = selfStanding?.lastPlacement ?? null;
+                const placeLabel =
+                  place === 1
+                    ? "1st Place"
+                    : place === 2
+                    ? "2nd Place"
+                    : place === 3
+                    ? "3rd Place"
+                    : place !== null
+                    ? `${place}th Place`
+                    : null;
                 return (
                   <>
                     <div
@@ -1673,10 +1728,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                           ? "bg-amber-500/20 text-amber-300 border border-amber-400/50"
                           : playerWon
                           ? "bg-cyan-500/18 text-cyan-300 border border-cyan-400/45"
+                          : isMultiFfaDraft && place === 2
+                          ? "bg-sky-500/18 text-sky-300 border border-sky-400/45"
                           : "bg-rose-500/18 text-rose-300 border border-rose-400/45"
                       }`}
                     >
-                      {isMpSeriesChamp || playerWon ? (
+                      {isMpSeriesChamp || playerWon || (isMultiFfaDraft && place === 2) ? (
                         <Trophy className="w-7 h-7" />
                       ) : (
                         <Skull className="w-7 h-7" />
@@ -1689,6 +1746,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                         ? "Draw"
                         : isGauntletFinalWin
                         ? "Apex Hunter"
+                        : isMultiFfaDraft && placeLabel
+                        ? placeLabel
                         : playerWon
                         ? "Victory"
                         : "Eliminated"}
@@ -1755,32 +1814,51 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
             {/* Multiplayer Draft Gauntlet Standings */}
             {isMultiplayer && draftSeries && (() => {
-              const sorted = draftSeries.standings.slice().sort((a, b) => b.wins - a.wins);
-              const leaderWins = sorted[0]?.wins ?? 0;
+              const useFfaPoints = draftSeries.standings.length >= 3;
+              const sorted = draftSeries.standings.slice().sort((a, b) => {
+                const ptsDiff = (b.points ?? b.wins) - (a.points ?? a.wins);
+                if (ptsDiff !== 0) return ptsDiff;
+                if (b.wins !== a.wins) return b.wins - a.wins;
+                return (a.lastPlacement ?? 99) - (b.lastPlacement ?? 99);
+              });
+              const leaderScore = useFfaPoints
+                ? sorted[0]?.points ?? sorted[0]?.wins ?? 0
+                : sorted[0]?.wins ?? 0;
+              const selfEntry = draftSeries.standings.find((s) => s.slotId === localPeerId);
+              const isLastPlace4p =
+                draftSeries.standings.length >= 4 &&
+                selfEntry?.lastPlacement !== undefined &&
+                selfEntry?.lastPlacement !== null &&
+                selfEntry.lastPlacement >= draftSeries.standings.length;
+              const ordinal = (n: number) =>
+                n === 1 ? "1st" : n === 2 ? "2nd" : n === 3 ? "3rd" : `${n}th`;
               return (
                 <div className="rounded-xl bg-[#06101a]/90 border border-slate-800 px-3.5 py-3 text-left flex flex-col gap-2">
-                  <div className="flex items-center justify-between text-[11px] font-mono">
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
                     <span className="text-amber-300 font-semibold flex items-center gap-1.5">
                       <Crown className="w-3.5 h-3.5" />
                       {draftSeries.seriesFinished
                         ? draftSeries.championName
                           ? `Champion: ${draftSeries.championName}`
                           : "Series Complete"
-                        : `Series Standings · Round ${draftSeries.roundIndex + 1}/${draftSeries.totalRounds}`}
+                        : `Standings · Round ${draftSeries.roundIndex + 1}/${draftSeries.totalRounds}`}
                     </span>
                     {!draftSeries.seriesFinished && !playerWon && (
-                      <span className="text-cyan-300">+1 Reroll next draft</span>
+                      <span className="text-cyan-300">
+                        {isLastPlace4p ? "+2 Rerolls next draft" : "+1 Reroll next draft"}
+                      </span>
                     )}
                   </div>
                   <div className="flex flex-col gap-1">
-                    {sorted.map((s) => {
+                    {sorted.map((s, rankIdx) => {
                       const isSelf = s.slotId === localPeerId;
                       const isChamp =
                         draftSeries.seriesFinished && draftSeries.championSlotId === s.slotId;
+                      const score = useFfaPoints ? s.points ?? s.wins : s.wins;
                       return (
                         <div
                           key={s.slotId}
-                          className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between text-xs ${
+                          className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-2 text-xs ${
                             isChamp
                               ? "bg-amber-500/15 border-amber-400/50"
                               : isSelf
@@ -1789,6 +1867,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                           }`}
                         >
                           <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-[10px] text-slate-500 w-3.5 shrink-0">
+                              {rankIdx + 1}.
+                            </span>
                             <span
                               className="w-2.5 h-2.5 rounded-full shrink-0"
                               style={{ backgroundColor: s.color }}
@@ -1801,15 +1882,27 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                               <span className="text-[10px] font-mono text-slate-500">AI</span>
                             )}
                           </div>
-                          <span
-                            className={`font-mono font-bold tabular-nums shrink-0 ${
-                              s.wins > 0 && s.wins === leaderWins
-                                ? "text-amber-300"
-                                : "text-slate-300"
-                            }`}
-                          >
-                            {s.wins} {s.wins === 1 ? "Win" : "Wins"}
-                          </span>
+                          <div className="flex items-center gap-2 font-mono tabular-nums shrink-0">
+                            {useFfaPoints && s.lastPlacement && (
+                              <span className="text-[10px] text-slate-400">
+                                {ordinal(s.lastPlacement)}
+                                {s.lastPointsDelta && s.lastPointsDelta > 0
+                                  ? ` +${s.lastPointsDelta}`
+                                  : ""}
+                              </span>
+                            )}
+                            <span
+                              className={`font-bold ${
+                                score > 0 && score === leaderScore
+                                  ? "text-amber-300"
+                                  : "text-slate-300"
+                              }`}
+                            >
+                              {useFfaPoints
+                                ? `${score} pts`
+                                : `${s.wins} ${s.wins === 1 ? "Win" : "Wins"}`}
+                            </span>
+                          </div>
                         </div>
                       );
                     })}

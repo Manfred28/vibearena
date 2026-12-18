@@ -58,6 +58,9 @@ export interface DraftPlayerStanding {
   name: string;
   color: string;
   wins: number;
+  points: number;
+  lastPlacement?: number | null; // 1-based placement from the most recent round (1 = 1st)
+  lastPointsDelta?: number;
   roundReady: boolean;
   bonusBiomass: number;
   coreBodyPlan?: CoreBodyPlanId;
@@ -75,6 +78,29 @@ export interface DraftSeriesState {
   seriesFinished: boolean;
   championSlotId?: string | null;
   championName?: string | null;
+}
+
+export function computeDraftPlacementPoints(placement: number, playerCount: number): number {
+  if (playerCount <= 2) {
+    return placement === 1 ? 1 : 0;
+  }
+  if (playerCount === 3) {
+    if (placement === 1) return 3;
+    if (placement === 2) return 1;
+    return 0;
+  }
+  if (playerCount === 4) {
+    if (placement === 1) return 4;
+    if (placement === 2) return 2;
+    if (placement === 3) return 1;
+    return 0;
+  }
+  // 5-6 players
+  if (placement === 1) return 5;
+  if (placement === 2) return 3;
+  if (placement === 3) return 2;
+  if (placement === 4) return 1;
+  return 0;
 }
 
 export interface LobbyMember {
