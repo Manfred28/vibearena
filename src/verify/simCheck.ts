@@ -629,7 +629,7 @@ function checkInvariant10ProximitySynergies(): InvariantResult {
     [{ blueprint: bombBp, isPlayer: true, x: 0, y: 0, angle: 0 }],
     { seed: 701, enableArenaToys: false, enableBlooms: false, testDriveMode: true }
   );
-  bombSim.step({
+  const fireInput = {
     [bombSim.creatures[0].id]: {
       moveX: 0,
       moveY: 0,
@@ -637,10 +637,16 @@ function checkInvariant10ProximitySynergies(): InvariantResult {
       turn: 0,
       boost: false,
       firePrimary: true,
-      scheme: "MOUSE_AIM",
+      scheme: "MOUSE_AIM" as const,
     },
-  });
+  };
+  bombSim.step(fireInput);
+  const chargingOnTick1 = (bombSim.creatures[0].organs[0].telegraphTicks ?? 0) > 0 && bombSim.projectiles.length === 0;
+  for (let t = 0; t < SIM_CONFIG.heavyWeaponTelegraphTicks; t++) {
+    bombSim.step(fireInput);
+  }
   const spawnedBombGlob =
+    chargingOnTick1 &&
     bombSim.projectiles.length === 1 &&
     bombSim.projectiles[0].kind === "BOMB_GLOB" &&
     (bombSim.projectiles[0].explosionRadius ?? 0) > 0;
@@ -1970,8 +1976,118 @@ function checkInvariant22MapsBilliardMinesAndSuddenDeath(): InvariantResult {
   };
 }
 
+function checkInvariant23HeavyWeaponTelegraphs(): InvariantResult {
+  const windup = SIM_CONFIG.heavyWeaponTelegraphTicks;
+
+  function testTelegraphFire(bp: CreatureBlueprint, expectKind: string, seed: number): {
+    chargedOnTick1: boolean;
+    emittedCue: boolean;
+    firedAfterWindup: boolean;
+  } {
+    const sim = new ArenaSimulation(
+      [{ blueprint: bp, isPlayer: true, x: 0, y: 0, angle: 0 }],
+      { seed, enableArenaToys: false, enableBlooms: false, testDriveMode: true }
+    );
+    const id = sim.creatures[0].id;
+    const fireInput: Record<number, ControlInput> = {
+      [id]: { moveX: 0, moveY: 0, throttle: 0, turn: 0, boost: false, firePrimary: true, scheme: "MOUSE_AIM" },
+    };
+    const snap1 = sim.step(fireInput);
+    const organ = sim.creatures[0].organs[0];
+    const chargedOnTick1 = (organ.telegraphTicks ?? 0) === windup && sim.projectiles.length === 0;
+    const emittedCue = snap1.cues.some((ev) => ev.kind === "WEAPON_CHARGE");
+
+    // Step windup - 1 ticks: still charging, not yet fired
+    let firedTooEarly = false;
+    for (let t = 0; t < windup - 1; t++) {
+      sim.step({ [id]: { moveX: 0, moveY: 0, throttle: 0, turn: 0, boost: false, firePrimary: false, scheme: "MOUSE_AIM" } });
+      if (sim.projectiles.length > 0) firedTooEarly = true;
+    }
+    // Final release tick (even if firePrimary is no longer held, committed shot releases)
+    sim.step({ [id]: { moveX: 0, moveY: 0, throttle: 0, turn: 0, boost: false, firePrimary: false, scheme: "MOUSE_AIM" } });
+    const firedAfterWindup =
+      !firedTooEarly &&
+      sim.projectiles.length === 1 &&
+      sim.projectiles[0].kind === expectKind &&
+      (organ.telegraphTicks ?? 0) === 0;
+    return { chargedOnTick1, emittedCue, firedAfterWindup };
+  }
+
+  // Part A: HARPOON_TENDRIL telegraphs for windup ticks then fires HARPOON
+  const harpoonBp: CreatureBlueprint = {
+    id: "tel-harpoon",
+    name: "Harpoon",
+    color: "#38bdf8",
+    organs: [buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "HARPOON_TENDRIL", attachAngleRad: 0 })],
+  };
+  const harpoonRes = testTelegraphFire(harpoonBp, "HARPOON", 2301);
+
+  // Part B: SIEGE_MORTAR (RECOIL_SPITTER + CHITIN_PLATE) telegraphs then fires SIEGE_SLUG
+  const mortarSpitter = buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "RECOIL_SPITTER", attachAngleRad: 0 });
+  const mortarPlate = buildAttachedNode({ nodeId: "n2", parent: mortarSpitter, organId: "CHITIN_PLATE", attachAngleRad: 60 * DEG });
+  const mortarBp: CreatureBlueprint = {
+    id: "tel-mortar",
+    name: "Mortar",
+    color: "#f59e0b",
+    organs: [mortarSpitter, mortarPlate],
+  };
+  const mortarRes = testTelegraphFire(mortarBp, "SIEGE_SLUG", 2302);
+
+  // Part C: Plain un-synergized RECOIL_SPITTER fires immediately on tick 1 without telegraph delay
+  const plainSpitterBp: CreatureBlueprint = {
+    id: "tel-plain",
+    name: "Plain Spitter",
+    color: "#22c55e",
+    organs: [buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "RECOIL_SPITTER", attachAngleRad: 0 })],
+  };
+  const plainSim = new ArenaSimulation(
+    [{ blueprint: plainSpitterBp, isPlayer: true, x: 0, y: 0, angle: 0 }],
+    { seed: 2303, enableArenaToys: false, enableBlooms: false, testDriveMode: true }
+  );
+  plainSim.step({
+    [plainSim.creatures[0].id]: { moveX: 0, moveY: 0, throttle: 0, turn: 0, boost: false, firePrimary: true, scheme: "MOUSE_AIM" },
+  });
+  const plainFiredImmediately =
+    plainSim.projectiles.length === 1 &&
+    plainSim.projectiles[0].kind === "ACID_GLOB" &&
+    (plainSim.creatures[0].organs[0].telegraphTicks ?? 0) === 0;
+
+  // Part D: Severing a charging heavy weapon cancels its telegraph without firing
+  const cancelSim = new ArenaSimulation(
+    [{ blueprint: harpoonBp, isPlayer: true, x: 0, y: 0, angle: 0 }],
+    { seed: 2304, enableArenaToys: false, enableBlooms: false, testDriveMode: true }
+  );
+  const cancelId = cancelSim.creatures[0].id;
+  cancelSim.step({
+    [cancelId]: { moveX: 0, moveY: 0, throttle: 0, turn: 0, boost: false, firePrimary: true, scheme: "MOUSE_AIM" },
+  });
+  const startedCharge = (cancelSim.creatures[0].organs[0].telegraphTicks ?? 0) > 0;
+  cancelSim.creatures[0].organs[0].severed = true;
+  for (let t = 0; t < windup + 2; t++) cancelSim.step({});
+  const severCanceled =
+    startedCharge &&
+    (cancelSim.creatures[0].organs[0].telegraphTicks ?? 0) === 0 &&
+    cancelSim.projectiles.length === 0;
+
+  const passed =
+    harpoonRes.chargedOnTick1 &&
+    harpoonRes.emittedCue &&
+    harpoonRes.firedAfterWindup &&
+    mortarRes.chargedOnTick1 &&
+    mortarRes.emittedCue &&
+    mortarRes.firedAfterWindup &&
+    plainFiredImmediately &&
+    severCanceled;
+
+  return {
+    name: "23. Heavy Weapon Telegraphs (Harpoon, Bomb/Mortar Wind-Up, Plain Instant, Sever Cancel)",
+    passed,
+    detail: `harpoon=${harpoonRes.chargedOnTick1 && harpoonRes.emittedCue && harpoonRes.firedAfterWindup}, mortar=${mortarRes.chargedOnTick1 && mortarRes.emittedCue && mortarRes.firedAfterWindup}, plainInstant=${plainFiredImmediately}, severCancel=${severCanceled} (windup=${windup}t)`,
+  };
+}
+
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (22 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (23 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -1994,6 +2110,7 @@ function main(): void {
   const r20 = checkInvariant20ArchetypeCounterplayCoverage();
   const r21 = checkInvariant21ArmorCrackAndWakeSlipstream();
   const r22 = checkInvariant22MapsBilliardMinesAndSuddenDeath();
+  const r23 = checkInvariant23HeavyWeaponTelegraphs();
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
@@ -2008,9 +2125,10 @@ function main(): void {
       r19.passed &&
       r20.passed &&
       r21.passed &&
-      r22.passed,
+      r22.passed &&
+      r23.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 22 unit proofs and 100+ open-water matches"
+      ? "0 NaN/Infinity values across all 23 unit proofs and 100+ open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -2037,6 +2155,7 @@ function main(): void {
     r20,
     r21,
     r22,
+    r23,
   ];
 
   let allPassed = true;
@@ -2049,7 +2168,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 22 PHYSICS, MAP, MODULE, ARCHETYPE, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 23 PHYSICS, MAP, TELEGRAPH, MODULE, ARCHETYPE, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

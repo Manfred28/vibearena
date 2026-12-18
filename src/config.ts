@@ -296,6 +296,7 @@ export const SIM_CONFIG = {
   chitinCrackTurnTorqueMult: 0.22,     // 22% turn torque while staggered
   chitinCrackSpinImpulse: 1800,        // Tangential wrench impulse turning struck Bulwark aside
   chitinMawArmorShredMult: 1.5,        // Leviathan Maw chews 1.5x harder into Chitin Bulwark HP
+  heavyWeaponTelegraphTicks: 7,        // 0.117s readable charge-glow before Harpoon / Bomb Lobber / Siege Mortar fires
 
   // Open-Water Wake Slipstream Drafting
   wakeMinSpeed: 190,                 // Creatures faster than 190 px/s leave a hydrodynamic wake

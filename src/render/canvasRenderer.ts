@@ -2215,6 +2215,44 @@ function drawMountedOrgan(
     ctx.stroke();
   }
 
+  // STATE 2c: Heavy weapon charge-glow telegraph sightline & contracting muzzle halo
+  if (organ.telegraphTicks && organ.telegraphTicks > 0) {
+    const maxT = Math.max(1, organ.telegraphMaxTicks ?? SIM_CONFIG.heavyWeaponTelegraphTicks);
+    const prog = Math.max(0, Math.min(1, 1 - organ.telegraphTicks / maxT));
+    const chargeColor =
+      organ.node.organId === "HARPOON_TENDRIL" ? "#2dd4bf" : "#f97316";
+
+    ctx.save();
+    ctx.rotate(organ.worldAngle);
+
+    // Short tapered aiming sight-ray along muzzle (+X in organ-local space)
+    const rayLen = 95 + prog * 55;
+    const rayGrad = ctx.createLinearGradient(r, 0, r + rayLen, 0);
+    rayGrad.addColorStop(0, hexToRgba(chargeColor, 0.45 + prog * 0.45));
+    rayGrad.addColorStop(1, hexToRgba(chargeColor, 0));
+    ctx.strokeStyle = rayGrad;
+    ctx.lineWidth = 1.8 + prog * 2.2;
+    ctx.beginPath();
+    ctx.moveTo(r, 0);
+    ctx.lineTo(r + rayLen, 0);
+    ctx.stroke();
+
+    // Contracting charge ring + glowing muzzle core
+    const haloR = r * (1.75 - prog * 0.85);
+    ctx.strokeStyle = hexToRgba(chargeColor, 0.5 + prog * 0.45);
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.arc(r * 0.7, 0, haloR, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = hexToRgba("#ffffff", 0.35 + prog * 0.55);
+    ctx.beginPath();
+    ctx.arc(r * 0.85, 0, 2.5 + prog * 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
   // Limb HP integrity arc when damaged (< 75% HP)
   if (hpFrac < 0.75) {
     ctx.strokeStyle = isDamaged ? "#fb7185" : "#fbbf24";

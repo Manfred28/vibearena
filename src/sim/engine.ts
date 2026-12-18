@@ -1371,7 +1371,10 @@ export class ArenaSimulation {
         if (organ.readyPulseTicks > 0) organ.readyPulseTicks--;
         if (organ.synergyCooldownTicks > 0) organ.synergyCooldownTicks--;
 
-        if (organ.severed) continue;
+        if (organ.severed) {
+          organ.telegraphTicks = 0;
+          continue;
+        }
 
         if (organ.cooldownTicks > 0) {
           const prevCd = organ.cooldownTicks;
@@ -1387,6 +1390,7 @@ export class ArenaSimulation {
         }
 
         if (organ.disabledTicks > 0) {
+          organ.telegraphTicks = 0;
           organ.disabledTicks--;
           if (organ.disabledTicks === 0) {
             recomputeMassProperties(c);
@@ -1407,9 +1411,17 @@ export class ArenaSimulation {
           organ.superheated = false;
         }
 
+        let telegraphReleased = false;
+        if (organ.telegraphTicks && organ.telegraphTicks > 0) {
+          organ.telegraphTicks--;
+          if (organ.telegraphTicks === 0) {
+            telegraphReleased = true;
+          }
+        }
+
         const plugin = ORGAN_PLUGINS[organ.node.organId];
         if (plugin.onTickActive) {
-          plugin.onTickActive(hookCtx, c, organ, o, input, false);
+          plugin.onTickActive(hookCtx, c, organ, o, input, false, telegraphReleased);
         }
       }
 
