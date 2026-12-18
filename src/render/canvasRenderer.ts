@@ -892,26 +892,71 @@ function drawArenaToys(
         ctx.stroke();
       } else {
         const isArmed = Boolean(toy.armedTicks && toy.armedTicks > 0);
-        ctx.rotate(toy.angle + timeSec * (isArmed ? 2.4 : 0.45));
-        const pulse = 1 + Math.sin(timeSec * (isArmed ? 28 : 8) + toy.pulsePhase) * (isArmed ? 0.14 : 0.075);
-        const r = toy.radius * pulse;
+        const speed = Math.hypot(toy.vx, toy.vy);
 
+        // Armed billiard depth-charge: fiery velocity comet tail + blast preview + fuse arc
         if (isArmed) {
-          ctx.strokeStyle = "rgba(254, 240, 138, 0.92)";
-          ctx.lineWidth = 3;
+          const fuseFrac = Math.max(
+            0,
+            Math.min(1, (toy.armedTicks ?? 0) / Math.max(1, SIM_CONFIG.sporeMineArmFuseTicks))
+          );
+          if (speed > 60) {
+            const velAng = Math.atan2(toy.vy, toy.vx);
+            ctx.save();
+            ctx.rotate(velAng);
+            const tailLen = Math.min(130, 32 + speed * 0.22);
+            const tailGrad = ctx.createLinearGradient(0, 0, -tailLen, 0);
+            tailGrad.addColorStop(0, "rgba(254, 240, 138, 0.78)");
+            tailGrad.addColorStop(0.45, "rgba(249, 115, 22, 0.45)");
+            tailGrad.addColorStop(1, "rgba(239, 68, 68, 0)");
+            ctx.fillStyle = tailGrad;
+            ctx.beginPath();
+            ctx.moveTo(0, -toy.radius * 0.85);
+            ctx.lineTo(-tailLen, 0);
+            ctx.lineTo(0, toy.radius * 0.85);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // Pulsing blast-radius warning preview
+          const dangerPulse = 0.28 + Math.sin(timeSec * 24) * 0.14;
+          ctx.save();
+          ctx.strokeStyle = `rgba(248, 113, 113, ${dangerPulse.toFixed(2)})`;
+          ctx.lineWidth = 2;
+          ctx.setLineDash([10, 8]);
           ctx.beginPath();
-          ctx.arc(0, 0, r * 1.55, 0, Math.PI * 2);
+          ctx.arc(0, 0, SIM_CONFIG.sporeMineExplosionRadius * 0.52, 0, Math.PI * 2);
           ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Crisp fuse countdown ring around the live mine
+          ctx.strokeStyle = "rgba(254, 240, 138, 0.96)";
+          ctx.lineWidth = 3.5;
+          ctx.beginPath();
+          ctx.arc(
+            0,
+            0,
+            toy.radius * 1.65,
+            -Math.PI / 2,
+            -Math.PI / 2 + fuseFrac * Math.PI * 2
+          );
+          ctx.stroke();
+          ctx.restore();
         }
 
+        ctx.rotate(toy.angle + timeSec * (isArmed ? 2.8 : 0.45));
+        const pulse = 1 + Math.sin(timeSec * (isArmed ? 28 : 8) + toy.pulsePhase) * (isArmed ? 0.16 : 0.075);
+        const r = toy.radius * pulse;
+
         // Warm danger aura
-        const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, r * (isArmed ? 2.4 : 1.9));
-        glow.addColorStop(0, isArmed ? "rgba(239, 68, 68, 0.68)" : "rgba(251, 146, 60, 0.44)");
-        glow.addColorStop(0.55, isArmed ? "rgba(249, 115, 22, 0.28)" : "rgba(234, 88, 12, 0.14)");
+        const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, r * (isArmed ? 2.6 : 1.9));
+        glow.addColorStop(0, isArmed ? "rgba(239, 68, 68, 0.78)" : "rgba(251, 146, 60, 0.44)");
+        glow.addColorStop(0.55, isArmed ? "rgba(249, 115, 22, 0.34)" : "rgba(234, 88, 12, 0.14)");
         glow.addColorStop(1, "rgba(251, 146, 60, 0)");
         ctx.fillStyle = glow;
         ctx.beginPath();
-        ctx.arc(0, 0, r * (isArmed ? 2.4 : 1.9), 0, Math.PI * 2);
+        ctx.arc(0, 0, r * (isArmed ? 2.6 : 1.9), 0, Math.PI * 2);
         ctx.fill();
 
         // 8 tapered barbed trigger spines with glowing amber sensor tips
@@ -1094,37 +1139,76 @@ function drawCreature(
     ctx.restore();
   }
 
-  // 0c. Chitin Armor-Crack turn-stagger indicator (open flank window!)
+  // 0c. Chitin Armor-Crack turn-stagger indicator (drawn outside boundingRadius so never hidden by organs!)
   if (creature.turnStaggerTicks > 0) {
-    const pulse = 0.55 + Math.sin(timeSec * 28) * 0.25;
+    const pulse = 0.72 + Math.sin(timeSec * 28) * 0.25;
+    const ringR = Math.max(creature.coreRadius + 16, creature.boundingRadius + 9);
     ctx.save();
     ctx.translate(creature.x, creature.y);
-    ctx.strokeStyle = `rgba(245, 158, 11, ${pulse.toFixed(2)})`;
-    ctx.lineWidth = 3.2;
-    ctx.setLineDash([7, 7]);
-    ctx.rotate(-timeSec * 5.2);
+
+    // Outer fractured amber stagger halo
+    ctx.strokeStyle = `rgba(251, 191, 36, ${pulse.toFixed(2)})`;
+    ctx.lineWidth = 4.2;
+    ctx.setLineDash([12, 8]);
+    ctx.rotate(-timeSec * 6.4);
     ctx.beginPath();
-    ctx.arc(0, 0, creature.coreRadius + 13, 0, Math.PI * 2);
+    ctx.arc(0, 0, ringR, 0, Math.PI * 2);
     ctx.stroke();
     ctx.setLineDash([]);
+
+    // 3 amber fracture chevrons orbiting the staggered predator
+    ctx.strokeStyle = "#fde68a";
+    ctx.lineWidth = 2.6;
+    for (let k = 0; k < 3; k++) {
+      const a = (k / 3) * Math.PI * 2;
+      ctx.save();
+      ctx.rotate(a);
+      ctx.beginPath();
+      ctx.moveTo(ringR + 8, -6);
+      ctx.lineTo(ringR + 1, 0);
+      ctx.lineTo(ringR + 8, 6);
+      ctx.stroke();
+      ctx.restore();
+    }
     ctx.restore();
   }
 
-  // 0d. Hydrodynamic Wake Slipstream drafting streamlines
+  // 0d. Hydrodynamic Wake Slipstream drafting bow-wave & speed chevrons
   if (creature.slipstreamTicks > 0) {
     const spd = Math.hypot(creature.vx, creature.vy);
     const velAng = spd > 10 ? Math.atan2(creature.vy, creature.vx) : creature.angle;
+    const bowR = Math.max(creature.coreRadius + 10, creature.boundingRadius * 0.72);
+    const pulse = 0.72 + Math.sin(timeSec * 22) * 0.22;
     ctx.save();
     ctx.translate(creature.x, creature.y);
     ctx.rotate(velAng);
-    ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
-    ctx.lineWidth = 2;
+
+    // Luminous cyan bow-wave slipstream arc ahead of the creature
+    ctx.strokeStyle = `rgba(56, 189, 248, ${(pulse * 0.85).toFixed(2)})`;
+    ctx.lineWidth = 4.5;
     ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(4, 0, bowR, -Math.PI * 0.42, Math.PI * 0.42);
+    ctx.stroke();
+
+    // Crisp white-cyan inner speed chevron
+    ctx.strokeStyle = `rgba(224, 242, 254, ${(pulse * 0.92).toFixed(2)})`;
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(bowR + 11, 0);
+    ctx.lineTo(bowR - 2, -13);
+    ctx.moveTo(bowR + 11, 0);
+    ctx.lineTo(bowR - 2, 13);
+    ctx.stroke();
+
+    // Twin swept hydrodynamic slipstream ribbons along the flanks
     for (const side of [-1, 1]) {
-      const yOff = side * (creature.coreRadius + 7);
+      const yOff = side * (bowR * 0.88);
+      ctx.strokeStyle = `rgba(103, 232, 249, ${(pulse * 0.78).toFixed(2)})`;
+      ctx.lineWidth = 2.6;
       ctx.beginPath();
-      ctx.moveTo(creature.coreRadius * 0.4, yOff);
-      ctx.lineTo(-creature.coreRadius * 0.9, yOff + side * 4);
+      ctx.moveTo(bowR * 0.45, yOff * 0.72);
+      ctx.quadraticCurveTo(-bowR * 0.2, yOff * 1.08, -bowR * 1.25, yOff * 1.28);
       ctx.stroke();
     }
     ctx.restore();
@@ -2220,34 +2304,47 @@ function drawMountedOrgan(
     const maxT = Math.max(1, organ.telegraphMaxTicks ?? SIM_CONFIG.heavyWeaponTelegraphTicks);
     const prog = Math.max(0, Math.min(1, 1 - organ.telegraphTicks / maxT));
     const chargeColor =
-      organ.node.organId === "HARPOON_TENDRIL" ? "#2dd4bf" : "#f97316";
+      organ.node.organId === "HARPOON_TENDRIL" ? "#2dd4bf" : "#fb923c";
 
     ctx.save();
     ctx.rotate(organ.worldAngle);
 
-    // Short tapered aiming sight-ray along muzzle (+X in organ-local space)
-    const rayLen = 95 + prog * 55;
+    // Long luminous aiming sight-ray along muzzle (+X in organ-local space)
+    const rayLen = 210 + prog * 70;
     const rayGrad = ctx.createLinearGradient(r, 0, r + rayLen, 0);
-    rayGrad.addColorStop(0, hexToRgba(chargeColor, 0.45 + prog * 0.45));
+    rayGrad.addColorStop(0, hexToRgba(chargeColor, 0.72 + prog * 0.25));
+    rayGrad.addColorStop(0.65, hexToRgba(chargeColor, 0.36 + prog * 0.22));
     rayGrad.addColorStop(1, hexToRgba(chargeColor, 0));
+
+    // Soft outer beam
     ctx.strokeStyle = rayGrad;
-    ctx.lineWidth = 1.8 + prog * 2.2;
+    ctx.lineWidth = 5.5 + prog * 4;
     ctx.beginPath();
     ctx.moveTo(r, 0);
     ctx.lineTo(r + rayLen, 0);
     ctx.stroke();
 
-    // Contracting charge ring + glowing muzzle core
-    const haloR = r * (1.75 - prog * 0.85);
-    ctx.strokeStyle = hexToRgba(chargeColor, 0.5 + prog * 0.45);
-    ctx.lineWidth = 2.2;
+    // Crisp dashed white-hot aiming core
+    ctx.strokeStyle = hexToRgba("#ffffff", 0.55 + prog * 0.4);
+    ctx.lineWidth = 1.8 + prog * 1.2;
+    ctx.setLineDash([12, 8]);
     ctx.beginPath();
-    ctx.arc(r * 0.7, 0, haloR, 0, Math.PI * 2);
+    ctx.moveTo(r + 2, 0);
+    ctx.lineTo(r + rayLen * 0.92, 0);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Contracting outer lock-on ring + glowing muzzle core
+    const haloR = r * (2.25 - prog * 1.15);
+    ctx.strokeStyle = hexToRgba(chargeColor, 0.65 + prog * 0.35);
+    ctx.lineWidth = 2.8;
+    ctx.beginPath();
+    ctx.arc(r * 0.75, 0, haloR, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.fillStyle = hexToRgba("#ffffff", 0.35 + prog * 0.55);
+    ctx.fillStyle = hexToRgba("#ffffff", 0.55 + prog * 0.45);
     ctx.beginPath();
-    ctx.arc(r * 0.85, 0, 2.5 + prog * 3.5, 0, Math.PI * 2);
+    ctx.arc(r * 0.9, 0, 3.5 + prog * 4.5, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();

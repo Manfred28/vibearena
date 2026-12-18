@@ -44,7 +44,20 @@ Applies to `src/config.ts`, `src/sim/types.ts`, `src/sim/organs.ts`, `src/sim/sy
      1. The mechanic activates and works as intended.
      2. A realistic counter-build beats a creature built around the new mechanic **>50%**.
 
-## 4. Mandatory Verification Gate
+## 4. Tutorial & Visual Readability Rule
+
+Whenever adding or modifying a **combat mechanic, arena hazard, map feature, or visual telegraph**:
+
+1. **In-Game Legibility:** Every tactical mechanic must have a clear, unmistakable in-game visual cue (never hidden behind organs or too brief for a human eye to read).
+2. **Keep the Illustrated Combat Guide Updated:**
+   - Update `src/ui/CombatGuideModal.tsx` so its entries and `SIM_CONFIG`-derived numbers accurately explain what to look for and how to use/counter the mechanic.
+   - Update or add a deterministic scene in `src/ui/TutorialShotStage.tsx` and regenerate `public/tutorial/*.png` by running:
+     ```bash
+     python3 scripts/capture-tutorial-shots.py
+     ```
+   - Inspect the updated screenshot(s) to confirm the mechanic is clearly visible.
+
+## 5. Mandatory Verification Gate
 
 Before committing or opening a PR for any archetype or module change, run and pass all three checks:
 

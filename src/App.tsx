@@ -48,6 +48,7 @@ import { ArenaView } from "./ui/ArenaView.tsx";
 import { CreatureLab, type DraftBatch, type DraftOffer } from "./ui/CreatureLab.tsx";
 import { LobbyOverlay } from "./ui/LobbyOverlay.tsx";
 import { SettingsPopover } from "./ui/SettingsPopover.tsx";
+import { CombatGuideModal } from "./ui/CombatGuideModal.tsx";
 import { TitleScreen } from "./ui/TitleScreen.tsx";
 
 type ScreenState =
@@ -320,6 +321,7 @@ export function App() {
   const [nemesisHint, setNemesisHint] = useState<NemesisHint | null>(null);
   const [rerollNonce, setRerollNonce] = useState<number>(1);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
 
   const [blueprint, setBlueprint] = useState<CreatureBlueprint>(() =>
     cloneBlueprint(PLAYER_STARTER_BLUEPRINT)
@@ -2334,6 +2336,7 @@ export function App() {
           onChangeControlScheme={handleChangeControlScheme}
           onToggleMute={handleToggleMute}
           onStartGame={handleStartFromTitle}
+          onOpenGuide={() => setGuideOpen(true)}
           onJoinMultiplayer={handleJoinMultiplayer}
         />
       ) : screen === "LAB" ? (
@@ -2545,9 +2548,12 @@ export function App() {
           onToggleMute={handleToggleMute}
           onChangeVolume={handleVolumeChange}
           onChangeControlScheme={handleChangeControlScheme}
+          onOpenGuide={() => setGuideOpen(true)}
           onClose={() => setSettingsOpen(false)}
         />
       )}
+
+      {guideOpen && <CombatGuideModal onClose={() => setGuideOpen(false)} />}
     </div>
   );
 }
