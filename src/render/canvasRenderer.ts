@@ -196,7 +196,7 @@ export function renderArenaSnapshot(
   drawBiomassBlooms(ctx, snapshot.biomassBlooms, timeSec);
 
   // 3. Edible Scrap (Drifting Severed Limbs)
-  drawEdibleScrap(ctx, snapshot.edibleScrap, timeSec);
+  drawEdibleScrap(ctx, snapshot.edibleScrap, snapshot.creatures, localCreatureId, timeSec);
 
   // 4. Physical Arena Toys (Abyssal Reef Rocks & Drifting Spore Mines)
   drawArenaToys(ctx, snapshot.arenaToys, timeSec);
@@ -648,37 +648,75 @@ function drawBiomassBlooms(
 function drawEdibleScrap(
   ctx: CanvasRenderingContext2D,
   scraps: readonly EdibleScrapEntity[],
+  creatures: readonly CreatureEntity[],
+  localCreatureId: number | undefined,
   timeSec: number
 ): void {
+  const realCount = creatures.filter((c) => !c.isClone).length;
+
   for (let i = 0; i < scraps.length; i++) {
     const s = scraps[i];
     const fade = Math.min(1, s.ticksRemaining / 90);
-    const pulse = 1 + Math.sin(timeSec * 8 + s.id) * 0.12;
+    const pulse = 1 + Math.sin(timeSec * 8 + s.id) * 0.11;
     const readyToGrab = s.pickupImmunityTicks === 0;
+    const owner = creatures.find((c) => c.id === s.sourceCreatureId);
+    const isOwn = owner
+      ? localCreatureId !== undefined
+        ? owner.id === localCreatureId
+        : owner.isPlayer
+      : false;
+    const ownerColor = owner?.color ?? (isOwn ? "#22d3ee" : "#fb7185");
+
+    // Brief dissolving severance tether back to the victim for the first ~1.5s so you immediately see who lost it
+    const ageTicks = SIM_CONFIG.scrapLifetimeTicks - s.ticksRemaining;
+    if (owner && owner.alive && ageTicks >= 0 && ageTicks < 95) {
+      const distToOwner = Math.hypot(owner.x - s.x, owner.y - s.y);
+      if (distToOwner > s.radius + 10 && distToOwner < 260) {
+        const traceAlpha = (1 - ageTicks / 95) * 0.55 * fade;
+        ctx.save();
+        ctx.globalAlpha = traceAlpha;
+        ctx.strokeStyle = ownerColor;
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 6]);
+        ctx.beginPath();
+        ctx.moveTo(owner.x, owner.y);
+        ctx.lineTo(s.x, s.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+    }
 
     ctx.save();
     ctx.globalAlpha = fade;
     ctx.translate(s.x, s.y);
 
-    // Bright emerald edible pickup halo
-    const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, s.radius * 2.5 * pulse);
-    glow.addColorStop(0, readyToGrab ? "rgba(52, 211, 153, 0.58)" : "rgba(251, 113, 133, 0.45)");
-    glow.addColorStop(0.6, "rgba(16, 185, 129, 0.18)");
-    glow.addColorStop(1, "rgba(52, 211, 153, 0)");
+    // Owner-colored ambient halo so YOUR severed limbs vs. RIVAL severed limbs read instantly
+    const glow = ctx.createRadialGradient(0, 0, 3, 0, 0, s.radius * 2.55 * pulse);
+    glow.addColorStop(0, hexToRgba(ownerColor, readyToGrab ? 0.52 : 0.62));
+    glow.addColorStop(0.58, hexToRgba(ownerColor, 0.2));
+    glow.addColorStop(1, hexToRgba(ownerColor, 0));
     ctx.fillStyle = glow;
     ctx.beginPath();
-    ctx.arc(0, 0, s.radius * 2.5 * pulse, 0, Math.PI * 2);
+    ctx.arc(0, 0, s.radius * 2.55 * pulse, 0, Math.PI * 2);
     ctx.fill();
 
-    // Unmistakable rotating pickup ring once fling grace finishes
+    // Crisp solid inner ownership ring in the victim creature's hull color
+    ctx.strokeStyle = ownerColor;
+    ctx.lineWidth = isOwn ? 2.4 : 2.1;
+    ctx.beginPath();
+    ctx.arc(0, 0, s.radius * 1.16, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Rotating dashed emerald edible ring once fling grace finishes (signals anyone can eat it to heal/regrow)
     if (readyToGrab) {
       ctx.save();
       ctx.rotate(timeSec * 2.1 + s.id);
       ctx.strokeStyle = "rgba(110, 231, 183, 0.85)";
-      ctx.lineWidth = 1.8;
-      ctx.setLineDash([6, 5]);
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 5]);
       ctx.beginPath();
-      ctx.arc(0, 0, s.radius * 1.42 * pulse, 0, Math.PI * 2);
+      ctx.arc(0, 0, s.radius * 1.54 * pulse, 0, Math.PI * 2);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.restore();
@@ -687,8 +725,8 @@ function drawEdibleScrap(
     ctx.save();
     ctx.rotate(s.angle);
 
-    // Trailing severed tissue wisps
-    ctx.strokeStyle = hexToRgba(s.color, 0.65);
+    // Trailing severed tissue wisps tinted with owner hull color
+    ctx.strokeStyle = hexToRgba(ownerColor, 0.72);
     ctx.lineWidth = 1.6;
     ctx.lineCap = "round";
     for (const wy of [-4, 4]) {
@@ -703,10 +741,10 @@ function drawEdibleScrap(
       ctx.stroke();
     }
 
-    // Recognizable severed-organ silhouette inside the glowing pickup ring
+    // Recognizable severed-organ silhouette inside the ownership ring
     ctx.fillStyle = s.color;
-    ctx.strokeStyle = "#ecfdf5";
-    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = ownerColor;
+    ctx.lineWidth = 1.7;
     const sr = s.radius;
     switch (s.organId) {
       case "BONE_SPIKE":
@@ -760,17 +798,33 @@ function drawEdibleScrap(
     }
     ctx.restore();
 
-    // Crisp unrotated organ pickup tag so severed limbs are immediately processable!
-    if (readyToGrab) {
-      const label = ORGAN_SPECS[s.organId]?.shortLabel?.toUpperCase() ?? "LIMB";
-      ctx.font = '800 9.5px "Outfit", system-ui, sans-serif';
-      ctx.textAlign = "center";
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = "rgba(4, 10, 16, 0.88)";
-      ctx.strokeText(`+ ${label}`, 0, s.radius * 1.95 + 7);
-      ctx.fillStyle = "#a7f3d0";
-      ctx.fillText(`+ ${label}`, 0, s.radius * 1.95 + 7);
-    }
+    // Unmistakable owner + organ tag visible immediately on sever (not hidden behind immunity)
+    const organShort = ORGAN_SPECS[s.organId]?.shortLabel?.toUpperCase() ?? "LIMB";
+    const ownerPrefix = isOwn
+      ? "YOUR"
+      : realCount > 2 && owner
+      ? owner.name.split(" ")[0].toUpperCase().slice(0, 6)
+      : "FOE";
+    const tagText = `${ownerPrefix} ${organShort}`;
+    const tagY = s.radius * 1.9 + 8;
+
+    ctx.font = '800 9.5px "Outfit", system-ui, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const textW = ctx.measureText(tagText).width;
+    const pillW = textW + 10;
+    const pillH = 14;
+
+    ctx.fillStyle = "rgba(4, 11, 18, 0.82)";
+    ctx.strokeStyle = hexToRgba(ownerColor, 0.88);
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.roundRect(-pillW / 2, tagY - pillH / 2, pillW, pillH, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = isOwn ? "#e0f2fe" : ownerColor;
+    ctx.fillText(tagText, 0, tagY + 0.5);
 
     ctx.restore();
   }

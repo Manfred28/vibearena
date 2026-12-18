@@ -403,7 +403,21 @@ export interface SimEventCue {
   intensity: number; // 0..1.5+
   radius?: number;
   color?: string;
-  label?: string;    // Floating combat callout text (e.g. "-34", "SEVERED!", "APEX SURGE!")
+  label?: string;            // Floating combat callout text (e.g. "-34", "SEVERED!", "APEX SURGE!")
+  sourceCreatureId?: number; // Creature that caused / triggered this cue
+  targetCreatureId?: number; // Creature that received / suffered this cue
+  organId?: OrganId;         // Optional organ context for HUD ticker icon
+}
+
+export interface CreatureMatchStats {
+  damageDealt: number;
+  damageTaken: number;
+  healingDone: number;
+  biggestHit: number;
+  limbsSeveredDealt: number;
+  limbsLost: number;
+  damageByOrgan: Partial<Record<OrganId, number>>;
+  synergyProcs: Partial<Record<SynergyId, number>>;
 }
 
 export interface SimSnapshot {
@@ -427,6 +441,7 @@ export interface SimSnapshot {
   playerNemesisOrganId: OrganId | null;
   playerNemesisDamage: number;
   nemesisByCreatureId?: Record<number, { organId: OrganId; damage: number }>;
+  matchStatsByCreatureId?: Record<number, CreatureMatchStats>;
   hitStopTicks: number;
   cues: SimEventCue[];
   maxPenetrationSeen: number;

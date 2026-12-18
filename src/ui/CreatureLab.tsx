@@ -31,11 +31,13 @@ import {
   ALL_CORE_BODY_PLAN_IDS,
   ALL_MUTATION_IDS,
   ALL_ORGAN_IDS,
+  ALL_SYNERGY_IDS,
   CORE_BODY_PLANS,
   MUTATION_SPECS,
   ORGAN_SPECS,
   SIM_CONFIG,
   SYNERGY_SPECS,
+  type SynergySpec,
 } from "../config.ts";
 import { soundEngine } from "../audio/soundEngine.ts";
 import type { DraftSeriesState } from "../net/network.ts";
@@ -726,6 +728,8 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
     };
   }, [blueprint]);
 
+  const [hoveredOrganId, setHoveredOrganId] = useState<OrganId | null>(null);
+
   const activeSynergies = useMemo(
     () => computeActiveSynergies(blueprint.organs, corePlanId),
     [blueprint.organs, corePlanId]
@@ -750,6 +754,105 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
       corePlanId
     );
   }, [dragPreview, blueprint.organs, corePlanId]);
+
+  // Synergy discovery: when hovering a palette/bench organ or dragging, softly highlight compatible mounted organs
+  const compatibleDiscovery = useMemo(() => {
+    const candidateOrganId: OrganId | null = dragPreview
+      ? dragPreview.node.organId
+      : hoveredOrganId;
+    const partnerNodes = new Map<string, SynergySpec>();
+    const conduitNodeIds = new Set<string>();
+    const summaries: Array<{ partnerOrganId: OrganId; synergy: SynergySpec }> = [];
+
+    if (!candidateOrganId) {
+      return { candidateOrganId: null, partnerNodes, conduitNodeIds, summaries };
+    }
+
+    const ignoredIds = new Set<string>();
+    if (dragPreview?.source.kind === "NODE") {
+      ignoredIds.add(dragPreview.source.nodeId);
+      for (const dId of getDescendantNodeIds(blueprint.organs, dragPreview.source.nodeId)) {
+        ignoredIds.add(dId);
+      }
+    }
+
+    const possible = getPossibleSynergiesForOrgan(candidateOrganId);
+    const seenSyn = new Set<string>();
+
+    if (candidateOrganId === "CALCIFIED_SPINE") {
+      // Highlight mounted organs that could bridge to another mounted organ via a spine
+      for (let i = 0; i < blueprint.organs.length; i++) {
+        const a = blueprint.organs[i];
+        if (ignoredIds.has(a.nodeId)) continue;
+        const aSyns = getPossibleSynergiesForOrgan(a.organId);
+        for (const p of aSyns) {
+          const match = blueprint.organs.find(
+            (b) => !ignoredIds.has(b.nodeId) && b.nodeId !== a.nodeId && b.organId === p.partnerOrganId
+          );
+          if (match) {
+            partnerNodes.set(a.nodeId, p.synergy);
+            partnerNodes.set(match.nodeId, p.synergy);
+            if (!seenSyn.has(p.synergy.id)) {
+              seenSyn.add(p.synergy.id);
+              summaries.push({ partnerOrganId: a.organId, synergy: p.synergy });
+            }
+          }
+        }
+      }
+    } else {
+      for (const entry of possible) {
+        for (const mounted of blueprint.organs) {
+          if (ignoredIds.has(mounted.nodeId)) continue;
+          if (mounted.organId === entry.partnerOrganId) {
+            partnerNodes.set(mounted.nodeId, entry.synergy);
+            if (!seenSyn.has(entry.synergy.id)) {
+              seenSyn.add(entry.synergy.id);
+              summaries.push({ partnerOrganId: entry.partnerOrganId, synergy: entry.synergy });
+            }
+          }
+        }
+      }
+      // Also subtly highlight any Calcified Spine connected to a compatible partner (1-hop bridge)
+      for (const mounted of blueprint.organs) {
+        if (ignoredIds.has(mounted.nodeId) || mounted.organId !== "CALCIFIED_SPINE") continue;
+        const bridgesPartner = blueprint.organs.some(
+          (other) =>
+            partnerNodes.has(other.nodeId) &&
+            (other.parentId === mounted.nodeId || mounted.parentId === other.nodeId)
+        );
+        if (bridgesPartner) conduitNodeIds.add(mounted.nodeId);
+      }
+    }
+
+    return { candidateOrganId, partnerNodes, conduitNodeIds, summaries };
+  }, [dragPreview, hoveredOrganId, blueprint.organs]);
+
+  // "One Organ Away" potential combos based on organs currently mounted on the creature
+  const potentialSynergies = useMemo(() => {
+    const activeIds = new Set(activeSynergies.map((s) => s.id));
+    const mountedOrganIds = new Set(blueprint.organs.map((o) => o.organId));
+    const result: Array<{
+      synergy: SynergySpec;
+      haveOrganId: OrganId;
+      needOrganId: OrganId;
+      bothMounted: boolean;
+    }> = [];
+
+    for (const synId of ALL_SYNERGY_IDS) {
+      if (activeIds.has(synId)) continue;
+      const spec = SYNERGY_SPECS[synId];
+      const hasA = mountedOrganIds.has(spec.organA);
+      const hasB = mountedOrganIds.has(spec.organB);
+      if (!hasA && !hasB) continue;
+      result.push({
+        synergy: spec,
+        haveOrganId: hasA ? spec.organA : spec.organB,
+        needOrganId: hasA ? spec.organB : spec.organA,
+        bothMounted: hasA && hasB,
+      });
+    }
+    return result.sort((a, b) => Number(b.bothMounted) - Number(a.bothMounted));
+  }, [activeSynergies, blueprint.organs]);
 
   // Convert pointer client coords to SVG blueprint local space
   const clientToSvgLocal = useCallback(
@@ -1692,8 +1795,13 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                       return (
                         <div
                           key={`bench-${benchIndex}-${organId}`}
+                          onMouseEnter={() => setHoveredOrganId(organId)}
+                          onMouseLeave={() =>
+                            setHoveredOrganId((cur) => (cur === organId ? null : cur))
+                          }
                           onPointerDown={(e) => {
                             e.preventDefault();
+                            setHoveredOrganId(null);
                             dragSourceRef.current = {
                               kind: "PALETTE",
                               organId,
@@ -1762,8 +1870,13 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     return (
                       <div
                         key={organId}
+                        onMouseEnter={() => setHoveredOrganId(organId)}
+                        onMouseLeave={() =>
+                          setHoveredOrganId((cur) => (cur === organId ? null : cur))
+                        }
                         onPointerDown={(e) => {
                           e.preventDefault();
+                          setHoveredOrganId(null);
                           dragSourceRef.current = { kind: "PALETTE", organId };
                           dragMovedRef.current = false;
                           dragStartClientRef.current = {
@@ -1850,11 +1963,11 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
             {leftTab === "SYNERGIES" && (
               <>
                 <div className="text-[11px] text-slate-400 px-0.5 pb-1">
-                  Connect compatible organs directly, within 12px proximity, or across a Calcified Spine.
+                  Link compatible organs directly, within 12px proximity, or across a Calcified Spine.
                 </div>
                 {activeSynergies.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/35 p-4 text-center text-xs text-slate-400 leading-relaxed">
-                    No active combos yet. Drag organs near each other to preview gold synergy arcs live.
+                  <div className="rounded-xl border border-dashed border-slate-800 bg-slate-900/35 p-3.5 text-center text-xs text-slate-400 leading-relaxed">
+                    No active combos yet. Hover or drag any organ to pulse compatible partners on your hull.
                   </div>
                 ) : (
                   activeSynergies.map((syn, i) => {
@@ -1865,18 +1978,64 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                         className="p-3 rounded-xl bg-[#0a1826] border"
                         style={{ borderColor: `${spec.color}55` }}
                       >
-                        <div
-                          className="text-xs font-display font-bold"
-                          style={{ color: spec.color }}
-                        >
-                          {spec.name}
+                        <div className="flex items-baseline justify-between gap-2">
+                          <div
+                            className="text-xs font-display font-bold"
+                            style={{ color: spec.color }}
+                          >
+                            {spec.name}
+                          </div>
+                          <span className="text-[10px] text-slate-400 shrink-0">
+                            {ORGAN_SPECS[spec.organA].shortLabel} +{" "}
+                            {ORGAN_SPECS[spec.organB].shortLabel}
+                          </span>
                         </div>
-                        <div className="text-[11px] text-slate-300 mt-1 leading-snug">
+                        <div className="text-[11px] text-slate-100 mt-1 leading-snug">
+                          {spec.plainEffect}
+                        </div>
+                        <div className="text-[10px] text-slate-400 mt-1 leading-snug">
                           {spec.shortRule}
                         </div>
                       </div>
                     );
                   })
+                )}
+
+                {potentialSynergies.length > 0 && (
+                  <div className="mt-2 pt-2.5 border-t border-slate-800/80 flex flex-col gap-1.5">
+                    <div className="text-[11px] font-semibold text-slate-400 px-0.5">
+                      Ready to Combine
+                    </div>
+                    {potentialSynergies.slice(0, 6).map((item) => (
+                      <div
+                        key={`pot-${item.synergy.id}`}
+                        onMouseEnter={() => setHoveredOrganId(item.needOrganId)}
+                        onMouseLeave={() =>
+                          setHoveredOrganId((cur) =>
+                            cur === item.needOrganId ? null : cur
+                          )
+                        }
+                        className="p-2.5 rounded-xl bg-[#07131e]/85 border border-slate-800/85 hover:border-amber-400/50 transition-colors"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span
+                            className="text-xs font-display font-semibold truncate"
+                            style={{ color: item.synergy.color }}
+                          >
+                            {item.synergy.name}
+                          </span>
+                          <span className="text-[10px] text-slate-400 whitespace-nowrap shrink-0">
+                            {item.bothMounted
+                              ? "Move closer"
+                              : `Add ${ORGAN_SPECS[item.needOrganId].shortLabel}`}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-300/90 mt-0.5 leading-snug">
+                          {item.synergy.plainEffect}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </>
             )}
@@ -2638,6 +2797,11 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 const isSelected = node.nodeId === selectedNodeId;
                 const isSpinJet = isSpinJetNode(node);
                 const angleDeg = node.mountAngleRad * RAD_TO_DEG;
+                const matchedSynergy = compatibleDiscovery.partnerNodes.get(node.nodeId);
+                const isBridgeConduit = compatibleDiscovery.conduitNodeIds.has(node.nodeId);
+                const hasAnyDiscovery = compatibleDiscovery.partnerNodes.size > 0;
+                const nodeDimmed =
+                  hasAnyDiscovery && !matchedSynergy && !isBridgeConduit && !isSelected;
 
                 const showThrustArrow = node.organId === "JET_FLAGELLA";
                 const thrustAngle = node.mountAngleRad + Math.PI;
@@ -2647,6 +2811,7 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   <g
                     key={node.nodeId}
                     transform={`translate(${node.localX}, ${node.localY})`}
+                    opacity={nodeDimmed ? 0.72 : 1}
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       e.preventDefault();
@@ -2663,6 +2828,44 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                     }}
                     className="cursor-grab active:cursor-grabbing"
                   >
+                    {matchedSynergy && (
+                      <g pointerEvents="none" className="animate-pulse">
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={spec.radius + 9}
+                          fill={matchedSynergy.color}
+                          fillOpacity={0.14}
+                          stroke={matchedSynergy.color}
+                          strokeOpacity={0.85}
+                          strokeWidth={2}
+                        />
+                        <circle
+                          cx={0}
+                          cy={0}
+                          r={spec.radius + 14}
+                          fill="none"
+                          stroke={matchedSynergy.color}
+                          strokeOpacity={0.38}
+                          strokeWidth={1.2}
+                          strokeDasharray="3 4"
+                        />
+                      </g>
+                    )}
+                    {!matchedSynergy && isBridgeConduit && (
+                      <circle
+                        cx={0}
+                        cy={0}
+                        r={spec.radius + 7}
+                        fill="none"
+                        stroke="#fbbf24"
+                        strokeOpacity={0.55}
+                        strokeWidth={1.4}
+                        strokeDasharray="3 3"
+                        pointerEvents="none"
+                        className="animate-pulse"
+                      />
+                    )}
                     {isSelected && (
                       <circle
                         cx={0}
@@ -2680,9 +2883,15 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                       r={spec.radius}
                       fill="#0b1722"
                       fillOpacity={0.65}
-                      stroke={isSelected ? "#67e8f9" : spec.accentColor}
-                      strokeOpacity={isSelected ? 0.95 : 0.45}
-                      strokeWidth={isSelected ? 1.6 : 1}
+                      stroke={
+                        matchedSynergy
+                          ? matchedSynergy.color
+                          : isSelected
+                          ? "#67e8f9"
+                          : spec.accentColor
+                      }
+                      strokeOpacity={matchedSynergy || isSelected ? 0.95 : 0.45}
+                      strokeWidth={matchedSynergy || isSelected ? 1.8 : 1}
                     />
                     <g transform={`rotate(${angleDeg})`}>
                       {renderOrganGlyphSvg(node.organId, spec.radius, spec.accentColor)}
@@ -2866,26 +3075,74 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
               )}
             </svg>
 
-            {/* Floating Live Drag Feedback */}
-            {dragPreview && (
-              <div className="absolute top-11 left-1/2 -translate-x-1/2 pointer-events-none z-20">
+            {/* Floating Live Drag & Hover Synergy Discovery Feedback */}
+            {dragPreview ? (
+              <div className="absolute top-11 left-1/2 -translate-x-1/2 pointer-events-none z-20 max-w-md">
                 {!dragPreview.valid ? (
                   <div className="px-3 py-1 rounded-lg bg-rose-950/92 border border-rose-500/60 text-xs font-medium text-rose-200 whitespace-nowrap">
                     {dragPreview.reason ?? "Cannot place here"}
                   </div>
-                ) : previewSynergies.length > 0 ? (
-                  <div className="px-3 py-1 rounded-lg bg-amber-950/92 border border-amber-400/70 text-xs font-semibold text-amber-200 whitespace-nowrap flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                    Synergy: {previewSynergies.map((p) => p.synergy.name).join(" + ")}
-                  </div>
-                ) : (
+                ) : previewSynergies.length > 0 ? (() => {
+                  const uniqueSyns: SynergySpec[] = [];
+                  const seen = new Set<string>();
+                  for (const p of previewSynergies) {
+                    if (!seen.has(p.synergy.id)) {
+                      seen.add(p.synergy.id);
+                      uniqueSyns.push(p.synergy);
+                    }
+                  }
+                  return (
+                    <div className="px-3.5 py-1.5 rounded-xl bg-[#181207]/95 border border-amber-400/70 shadow-lg flex flex-col items-center gap-0.5 text-center">
+                      {uniqueSyns.map((syn) => (
+                        <div
+                          key={syn.id}
+                          className="flex items-center gap-1.5 text-xs leading-snug"
+                        >
+                          <Sparkles
+                            className="w-3.5 h-3.5 shrink-0"
+                            style={{ color: syn.color }}
+                          />
+                          <span className="font-display font-bold" style={{ color: syn.color }}>
+                            {syn.name}
+                          </span>
+                          <span className="text-slate-400" aria-hidden="true">
+                            —
+                          </span>
+                          <span className="text-amber-100/95">{syn.plainEffect}</span>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })() : (
                   <div className="px-3 py-1 rounded-lg bg-emerald-950/90 border border-emerald-400/50 text-xs font-medium text-emerald-200 whitespace-nowrap">
                     Depth {dragPreview.node.depth} · Release to attach
                     {dragPreview.mirrorNode ? " (+ Mirror Twin)" : ""}
                   </div>
                 )}
               </div>
-            )}
+            ) : hoveredOrganId && compatibleDiscovery.summaries.length > 0 ? (
+              <div className="absolute top-11 left-1/2 -translate-x-1/2 pointer-events-none z-20 max-w-md">
+                <div className="px-3.5 py-1.5 rounded-xl bg-[#091522]/94 border border-amber-400/45 shadow-lg flex flex-col gap-0.5">
+                  {compatibleDiscovery.summaries.slice(0, 2).map((item) => (
+                    <div
+                      key={item.synergy.id}
+                      className="flex items-center gap-1.5 text-[11px] leading-snug"
+                    >
+                      <span
+                        className="font-display font-bold shrink-0"
+                        style={{ color: item.synergy.color }}
+                      >
+                        {item.synergy.name}
+                      </span>
+                      <span className="text-slate-500" aria-hidden="true">
+                        —
+                      </span>
+                      <span className="text-slate-200">{item.synergy.plainEffect}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
 
             {/* Quick Sandbox Presets (Compact scrollable bottom-left strip above inspector) */}
             {mode !== "GAUNTLET" && (
@@ -2937,17 +3194,40 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                           {ORGAN_SPECS[selectedNode.organId].limbMaxHp} HP
                         </span>
                       </div>
-                      <div className="text-[10px] text-amber-300/85 truncate mt-0.5">
-                        {selectedNode.organId === "CALCIFIED_SPINE"
-                          ? "1-Hop Neural Conduit: Bridges synergies between any two compatible organs mounted on it."
-                          : `Synergizes with: ${getPossibleSynergiesForOrgan(
-                              selectedNode.organId
-                            )
-                              .map(
-                                (s) =>
-                                  `${ORGAN_SPECS[s.partnerOrganId].shortLabel} (${s.synergy.name})`
-                              )
-                              .join(" · ")}`}
+                      <div className="text-[10.5px] text-amber-200/90 truncate mt-0.5">
+                        {selectedNode.organId === "CALCIFIED_SPINE" ? (
+                          "Neural Conduit — bridges synergies between any two compatible organs mounted on it."
+                        ) : (() => {
+                          const possibilities = getPossibleSynergiesForOrgan(selectedNode.organId);
+                          const activeOnNode = activeSynergies.find(
+                            (s) =>
+                              s.nodeIdA === selectedNode.nodeId ||
+                              s.nodeIdB === selectedNode.nodeId
+                          );
+                          if (activeOnNode) {
+                            const spec = SYNERGY_SPECS[activeOnNode.id];
+                            return (
+                              <>
+                                <span className="font-semibold" style={{ color: spec.color }}>
+                                  {spec.name}:
+                                </span>{" "}
+                                <span className="text-slate-200">{spec.plainEffect}</span>
+                              </>
+                            );
+                          }
+                          return possibilities.map((s, idx) => (
+                            <span key={s.synergy.id}>
+                              {idx > 0 && <span className="text-slate-500"> · </span>}
+                              <span
+                                className="font-semibold"
+                                style={{ color: s.synergy.color }}
+                              >
+                                +{ORGAN_SPECS[s.partnerOrganId].shortLabel} ({s.synergy.name}):
+                              </span>{" "}
+                              <span className="text-slate-300">{s.synergy.plainEffect}</span>
+                            </span>
+                          ));
+                        })()}
                       </div>
                     </div>
                   </div>

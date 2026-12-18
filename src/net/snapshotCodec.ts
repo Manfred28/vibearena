@@ -8,6 +8,7 @@ import type {
   BiomassBloomEntity,
   CoreBodyPlanId,
   CreatureEntity,
+  CreatureMatchStats,
   EdibleScrapEntity,
   ElectricArcVisual,
   InkCloudEntity,
@@ -260,7 +261,7 @@ export type PackedElectricArcTuple = [
   string,
 ];
 
-// [id, tick, kindIdx, x, y, intensity, radius, color, label]
+// [id, tick, kindIdx, x, y, intensity, radius, color, label, sourceCreatureId?, targetCreatureId?, organIdx?]
 export type PackedCueTuple = [
   number,
   number,
@@ -271,6 +272,9 @@ export type PackedCueTuple = [
   number,
   string,
   string,
+  number?,
+  number?,
+  number?,
 ];
 
 export interface PackedSnapshot {
@@ -282,6 +286,7 @@ export interface PackedSnapshot {
   m?: SnapshotMeta;
   eo?: string[];
   nb?: Record<number, [number, number]>; // creatureId -> [organIdx, damage]
+  ms?: Record<number, CreatureMatchStats>;
   c: PackedCreatureTuple[];
   ty: PackedToyTuple[];
   sc: PackedScrapTuple[];
@@ -516,6 +521,9 @@ export class SnapshotPacker {
       ev.radius ? r1(ev.radius) : 0,
       ev.color ?? "",
       ev.label ?? "",
+      ev.sourceCreatureId ?? 0,
+      ev.targetCreatureId ?? 0,
+      ev.organId !== undefined ? (ORGAN_ID_TO_IDX.get(ev.organId) ?? -1) : -1,
     ]);
 
     const packed: PackedSnapshot = {
@@ -550,6 +558,9 @@ export class SnapshotPacker {
           }
         }
         if (hasAny) packed.nb = nb;
+      }
+      if (snapshot.matchStatsByCreatureId) {
+        packed.ms = snapshot.matchStatsByCreatureId;
       }
     }
     return packed;
@@ -870,17 +881,24 @@ export class SnapshotUnpacker {
       color: ea[8] || undefined,
     }));
 
-    const cues: SimEventCue[] = packed.ev.map((ev) => ({
-      id: ev[0],
-      tick: ev[1],
-      kind: CUE_KINDS[ev[2]] ?? "COLLISION_THUD",
-      x: ev[3],
-      y: ev[4],
-      intensity: ev[5],
-      radius: ev[6] > 0 ? ev[6] : undefined,
-      color: ev[7] || undefined,
-      label: ev[8] || undefined,
-    }));
+    const cues: SimEventCue[] = packed.ev.map((ev) => {
+      const orgIdx = ev[11];
+      return {
+        id: ev[0],
+        tick: ev[1],
+        kind: CUE_KINDS[ev[2]] ?? "COLLISION_THUD",
+        x: ev[3],
+        y: ev[4],
+        intensity: ev[5],
+        radius: ev[6] > 0 ? ev[6] : undefined,
+        color: ev[7] || undefined,
+        label: ev[8] || undefined,
+        sourceCreatureId: ev[9] && ev[9] > 0 ? ev[9] : undefined,
+        targetCreatureId: ev[10] && ev[10] > 0 ? ev[10] : undefined,
+        organId:
+          orgIdx !== undefined && orgIdx >= 0 ? ALL_ORGAN_IDS[orgIdx] : undefined,
+      };
+    });
 
     let nemesisByCreatureId:
       | Record<number, { organId: OrganId; damage: number }>
@@ -916,6 +934,7 @@ export class SnapshotUnpacker {
       playerNemesisOrganId: null,
       playerNemesisDamage: 0,
       nemesisByCreatureId,
+      matchStatsByCreatureId: packed.ms,
       hitStopTicks: packed.hs,
       cues,
       maxPenetrationSeen: 0,

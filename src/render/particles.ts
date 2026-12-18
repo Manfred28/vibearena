@@ -25,11 +25,25 @@ interface FloatingCallout {
   x: number;
   y: number;
   vy: number;
+  offsetX: number;
+  offsetY: number;
+  anchorCreatureId: number | null;
+  borderColor: string | null;
+  damageAccum: number; // >0 for damage number callouts so rapid multi-hits merge cleanly
   text: string;
   color: string;
   life: number;
   maxLife: number;
   scale: number;
+}
+
+interface TrackedCreatureMeta {
+  x: number;
+  y: number;
+  color: string;
+  name: string;
+  isLocal: boolean;
+  coreRadius: number;
 }
 
 interface WhipPoint {
@@ -65,6 +79,7 @@ export class ParticlePool {
   private readonly callouts: FloatingCallout[];
   private readonly whipTrails = new Map<string, WhipTrail>();
   private readonly wakeTrails = new Map<number, WakePoint[]>();
+  private readonly trackedCreatures = new Map<number, TrackedCreatureMeta>();
   private cursor = 0;
   private calloutCursor = 0;
   private lastProcessedCueId = 0;
@@ -92,11 +107,16 @@ export class ParticlePool {
       active: false,
       x: 0,
       y: 0,
-      vy: -36,
+      vy: -24,
+      offsetX: 0,
+      offsetY: -24,
+      anchorCreatureId: null,
+      borderColor: null,
+      damageAccum: 0,
       text: "",
       color: "#ffffff",
       life: 0,
-      maxLife: 0.75,
+      maxLife: 1.25,
       scale: 1,
     }));
   }
@@ -106,6 +126,7 @@ export class ParticlePool {
     for (let i = 0; i < MAX_CALLOUTS; i++) this.callouts[i].active = false;
     this.whipTrails.clear();
     this.wakeTrails.clear();
+    this.trackedCreatures.clear();
     this.cursor = 0;
     this.calloutCursor = 0;
     this.lastProcessedCueId = 0;
@@ -149,17 +170,60 @@ export class ParticlePool {
     p.lineWidth = params.lineWidth ?? 4.5;
   }
 
-  private spawnCallout(x: number, y: number, text: string, color: string, scale = 1): void {
-    const cx = x + (this.rand() - 0.5) * 14;
-    let cy = y;
+  private spawnCallout(
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    scale = 1,
+    opts?: {
+      anchorCreatureId?: number;
+      borderColor?: string;
+      maxLife?: number;
+      damageNumber?: number;
+    }
+  ): void {
+    const anchorId = opts?.anchorCreatureId ?? null;
+    const dmgNum = opts?.damageNumber ?? 0;
 
-    for (let pass = 0; pass < 5; pass++) {
+    // Coalesce rapid sequential damage hits on the same creature so numbers stay readable
+    if (anchorId !== null && dmgNum > 0) {
+      for (let i = 0; i < MAX_CALLOUTS; i++) {
+        const existing = this.callouts[i];
+        if (
+          existing.active &&
+          existing.anchorCreatureId === anchorId &&
+          existing.damageAccum > 0 &&
+          existing.maxLife - existing.life < 0.24
+        ) {
+          existing.damageAccum += dmgNum;
+          const total = Math.round(existing.damageAccum);
+          const isHeavy = total >= 18;
+          existing.text = isHeavy ? `-${total}!` : `-${total}`;
+          if (isHeavy) {
+            existing.color = "#fbbf24";
+            existing.scale = Math.max(existing.scale, 1.12);
+          }
+          existing.life = existing.maxLife;
+          return;
+        }
+      }
+    }
+
+    const tracked = anchorId !== null ? this.trackedCreatures.get(anchorId) : undefined;
+    const baseX = tracked ? tracked.x : x;
+    const baseY = tracked ? tracked.y - tracked.coreRadius - 14 : y;
+    const jitterX = (this.rand() - 0.5) * 18;
+    let cx = baseX + jitterX;
+    let cy = baseY;
+
+    for (let pass = 0; pass < 6; pass++) {
       let overlapped = false;
       for (let i = 0; i < MAX_CALLOUTS; i++) {
         const other = this.callouts[i];
         if (!other.active) continue;
-        if (Math.abs(other.x - cx) < 44 && Math.abs(other.y - cy) < 20) {
-          cy -= 19;
+        if (Math.abs(other.x - cx) < 62 && Math.abs(other.y - cy) < 22) {
+          cy -= 22;
           overlapped = true;
           break;
         }
@@ -167,16 +231,22 @@ export class ParticlePool {
       if (!overlapped) break;
     }
 
+    const life = opts?.maxLife ?? (dmgNum > 0 ? 1.12 : 1.48);
     const c = this.callouts[this.calloutCursor];
     this.calloutCursor = (this.calloutCursor + 1) % MAX_CALLOUTS;
     c.active = true;
     c.x = cx;
     c.y = cy;
-    c.vy = -38;
+    c.vy = dmgNum > 0 ? -26 : -18;
+    c.anchorCreatureId = anchorId;
+    c.offsetX = tracked ? cx - tracked.x : 0;
+    c.offsetY = tracked ? cy - tracked.y : 0;
+    c.borderColor = opts?.borderColor ?? tracked?.color ?? null;
+    c.damageAccum = dmgNum;
     c.text = text;
     c.color = color;
-    c.life = 0.88;
-    c.maxLife = 0.88;
+    c.life = life;
+    c.maxLife = life;
     c.scale = scale;
   }
 
@@ -186,8 +256,16 @@ export class ParticlePool {
 
     for (let i = 0; i < snapshot.creatures.length; i++) {
       const c = snapshot.creatures[i];
-      if (!c.alive) continue;
       const isLocal = localCreatureId !== undefined ? c.id === localCreatureId : c.isPlayer;
+      this.trackedCreatures.set(c.id, {
+        x: c.x,
+        y: c.y,
+        color: c.color,
+        name: c.name,
+        isLocal,
+        coreRadius: c.coreRadius,
+      });
+      if (!c.alive) continue;
 
       // Subtle hydrodynamic swim wake bubbles behind fast-gliding creatures
       const swimSpeed = Math.hypot(c.vx, c.vy);
@@ -408,24 +486,64 @@ export class ParticlePool {
 
   private handleCue(cue: SimEventCue): void {
     if (cue.label) {
-      const isBig =
-        cue.label.includes("MEGA") ||
-        cue.label.includes("BOOM") ||
-        cue.label.includes("SUPER") ||
-        cue.label.includes("APEX") ||
-        cue.label.includes("SEVERED") ||
-        cue.label.includes("WHIP") ||
-        cue.label.includes("PENDULUM") ||
-        cue.label.includes("DEPTH") ||
-        cue.label.includes("FARADAY") ||
-        cue.label.includes("CHAIN");
-      this.spawnCallout(
-        cue.x,
-        cue.y - 12,
-        cue.label,
-        cue.color ?? "#f8fafc",
-        isBig ? 1.24 : 1.0
-      );
+      // Routine firing/status cues are shown cleanly in the persistent HUD event feed;
+      // keep on-canvas popups crisp, attributed, and focused on impacts & high-drama moments.
+      const hudOnlyLabels =
+        cue.label === "BOMB LOB!" ||
+        cue.label === "SIEGE!" ||
+        cue.label === "BRACED!" ||
+        cue.label === "INK CLOUD!" ||
+        cue.label === "WHIRLPOOL!" ||
+        cue.label === "MEAT HOOK!" ||
+        cue.label === "ANCHORED!" ||
+        cue.label === "RIM ANCHOR!";
+
+      if (!hudOnlyLabels) {
+        const dmgMatch = /^-(\d+)!?$/.exec(cue.label);
+        const dmgVal = dmgMatch ? Number(dmgMatch[1]) : 0;
+
+        // Pick which creature this world stamp belongs to:
+        // Damage, severs, cracks, blocks, disrupts & KOs belong to the VICTIM; buffs/slingshots belong to the ACTOR
+        const anchorId =
+          cue.targetCreatureId !== undefined
+            ? cue.targetCreatureId
+            : cue.sourceCreatureId;
+        const subjectMeta =
+          anchorId !== undefined ? this.trackedCreatures.get(anchorId) : undefined;
+
+        let displayText = cue.label;
+        if (cue.kind === "LIMB_SEVER" && subjectMeta) {
+          displayText = `${subjectMeta.isLocal ? "YOUR " : "FOE "}${cue.label}`;
+        }
+
+        const isBig =
+          cue.label.includes("MEGA") ||
+          cue.label.includes("BOOM") ||
+          cue.label.includes("SUPER") ||
+          cue.label.includes("APEX") ||
+          cue.label.includes("SEVERED") ||
+          cue.label.includes("WHIP") ||
+          cue.label.includes("PENDULUM") ||
+          cue.label.includes("DEPTH") ||
+          cue.label.includes("FARADAY") ||
+          cue.label.includes("SLINGSHOT") ||
+          cue.label.includes("CRACK") ||
+          cue.label.includes("KO");
+
+        this.spawnCallout(
+          cue.x,
+          cue.y - 12,
+          displayText,
+          cue.color ?? "#f8fafc",
+          isBig ? 1.14 : 0.98,
+          {
+            anchorCreatureId: anchorId,
+            borderColor: subjectMeta?.color,
+            damageNumber: dmgVal,
+            maxLife: dmgVal > 0 ? 1.15 : isBig ? 1.55 : 1.32,
+          }
+        );
+      }
     }
 
     switch (cue.kind) {
@@ -1343,8 +1461,20 @@ export class ParticlePool {
         c.active = false;
         continue;
       }
-      c.y += c.vy * dt;
-      c.vy *= Math.pow(0.92, dt * 60);
+      const dy = c.vy * dt;
+      c.vy *= Math.pow(0.91, dt * 60);
+      if (c.anchorCreatureId !== null) {
+        const tracked = this.trackedCreatures.get(c.anchorCreatureId);
+        c.offsetY += dy;
+        if (tracked) {
+          c.x = tracked.x + c.offsetX;
+          c.y = tracked.y + c.offsetY;
+        } else {
+          c.y += dy;
+        }
+      } else {
+        c.y += dy;
+      }
     }
   }
 
@@ -1540,20 +1670,37 @@ export class ParticlePool {
         let alpha: number;
         if (t < 0.08) {
           alpha = t / 0.08;
-        } else if (t < 0.35) {
+        } else if (t < 0.65) {
           alpha = 1;
         } else {
-          const u = (t - 0.35) / 0.65;
+          const u = (t - 0.65) / 0.35;
           alpha = (1 - u) * (1 - u);
         }
         ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-        const fontSize = Math.round(14 * c.scale);
+        const fontSize = Math.round(13.5 * c.scale);
         ctx.font = `800 ${fontSize}px "Outfit", system-ui, sans-serif`;
-        ctx.lineWidth = 3.5;
-        ctx.strokeStyle = "rgba(4, 10, 16, 0.92)";
-        ctx.strokeText(c.text, c.x, c.y);
+
+        // Crisp compact dark scrim with subject creature's hull color border so ownership is unmistakable
+        if (c.borderColor) {
+          const textW = ctx.measureText(c.text).width;
+          const padX = c.damageAccum > 0 ? 7 : 9;
+          const boxW = textW + padX * 2;
+          const boxH = fontSize + 7;
+          ctx.fillStyle = "rgba(4, 11, 18, 0.8)";
+          ctx.strokeStyle = c.borderColor;
+          ctx.lineWidth = c.damageAccum > 0 ? 1.3 : 1.7;
+          ctx.beginPath();
+          ctx.roundRect(c.x - boxW / 2, c.y - boxH / 2, boxW, boxH, 5);
+          ctx.fill();
+          ctx.stroke();
+        } else {
+          ctx.lineWidth = 3.5;
+          ctx.strokeStyle = "rgba(4, 10, 16, 0.92)";
+          ctx.strokeText(c.text, c.x, c.y);
+        }
+
         ctx.fillStyle = c.color;
-        ctx.fillText(c.text, c.x, c.y);
+        ctx.fillText(c.text, c.x, c.y + 0.5);
       }
     }
 

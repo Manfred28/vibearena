@@ -110,6 +110,7 @@ export interface SynergySpec {
   organA: OrganId;
   organB: OrganId;
   color: string;
+  plainEffect: string;
   shortRule: string;
   description: string;
 }
@@ -831,6 +832,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "VOLATILE_BLISTER",
     organB: "RECOIL_SPITTER",
     color: "#f97316",
+    plainEffect: "Acid shots explode into a knockback blast",
     shortRule: "Explosive AoE globs + 1.22x recoil (1.25x CD)",
     description:
       "Linked Blister infuses Recoil Spitter shots into glowing explosive bombs that detonate on hit or expiry for AoE knockback and 1.22x self-recoil (+25% cooldown).",
@@ -841,6 +843,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "JET_FLAGELLA",
     organB: "BONE_SPIKE",
     color: "#38bdf8",
+    plainEffect: "High-speed spikes ignite with plasma bursts",
     shortRule: "+55% lance knockback & scorch at high speed",
     description:
       "During Boost or above 310 px/s, the linked Bone Spike ignites with plasma, dealing +55% puncture knockback and a bonus scorch burst.",
@@ -851,6 +854,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "HARPOON_TENDRIL",
     organB: "BUMPER_SAC",
     color: "#fbbf24",
+    plainEffect: "Reeling prey triggers a free shockwave blast",
     shortRule: "Auto-fires overcharged Bumper blast on reeled foes",
     description:
       "When a harpooned enemy is pulled within Bumper range, the linked Bumper Sac automatically fires a free overcharged shockwave blast.",
@@ -861,6 +865,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "CHITIN_PLATE",
     organB: "VOLATILE_BLISTER",
     color: "#f43f5e",
+    plainEffect: "Blocking fires an outward counter-blast",
     shortRule: "Blocking on Bulwark triggers zero-recoil blast",
     description:
       "Blocking an attack on Chitin Bulwark unleashes a directional outward blast from the linked Blister with zero self-recoil (2.2s cooldown, no regrow loss).",
@@ -871,6 +876,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "GRINDER_MAW",
     organB: "HARPOON_TENDRIL",
     color: "#fb7185",
+    plainEffect: "Harpooned prey shred faster and heal you",
     shortRule: "Bonus shred & +12 HP/s leech on tethered prey",
     description:
       "Tethered enemies contacting Leviathan Maw suffer bonus shred bursts and heal you for 12 HP per second of contact.",
@@ -881,6 +887,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "JET_FLAGELLA",
     organB: "BUMPER_SAC",
     color: "#fde047",
+    plainEffect: "Bumper bounces reset Jet Boost and add spin",
     shortRule: "Bumper bounces reset Jet Boost & add spin",
     description:
       "Any Bumper Sac bounce above 120 px/s instantly resets the linked Jet Flagella's Boost cooldown and injects bonus spin impulse.",
@@ -891,6 +898,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "BONE_SPIKE",
     organB: "GRINDER_MAW",
     color: "#e879f9",
+    plainEffect: "Spike hits spin foes off-aim and shred",
     shortRule: "Spike hits violently spin victims + extra shred",
     description:
       "High-speed Bone Spike impacts impart a strong tangential spin impulse that whips targets off-aim plus extra shred damage.",
@@ -901,6 +909,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "RECOIL_SPITTER",
     organB: "CHITIN_PLATE",
     color: "#a3e635",
+    plainEffect: "Launches a piercing slug with braced recoil",
     shortRule: "Piercing 1.22x KB slug (1.3x CD); Bulwark braces 55% recoil",
     description:
       "Spitter launches a faster piercing slug with 1.22x knockback (+30% cooldown) while the linked Chitin Bulwark braces 55% of the self-recoil.",
@@ -911,6 +920,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "BIO_ANCHOR",
     organB: "BONE_SPIKE",
     color: "#2dd4bf",
+    plainEffect: "Swinging on an anchor supercharges spike hits",
     shortRule: "+42% whip dmg & spin while anchored at speed",
     description:
       "While your Bio-Anchor is latched to terrain and swinging past 155 px/s, the linked Bone Spike ignites for +42% damage and extra tangential whip spin.",
@@ -921,6 +931,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "BIO_ANCHOR",
     organB: "RECOIL_SPITTER",
     color: "#34d399",
+    plainEffect: "Anchoring steadies recoil for faster shots",
     shortRule: "-72% recoil & +25% shot velocity while anchored",
     description:
       "While Bio-Anchor is braced on terrain, linked Recoil Spitters suffer 72% less recoil and fire 25% faster, longer-range projectiles.",
@@ -931,6 +942,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "VOLTAIC_NODE",
     organB: "HARPOON_TENDRIL",
     color: "#818cf8",
+    plainEffect: "Electrifies your harpoon line with shock pulses",
     shortRule: "Electrifies Harpoon cable for periodic shock pulses",
     description:
       "Linked Voltaic Node energizes your Harpoon cable, pulsing shock damage into tethered foes and disrupting anyone crossing the line.",
@@ -941,6 +953,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "VOLTAIC_NODE",
     organB: "CHITIN_PLATE",
     color: "#60a5fa",
+    plainEffect: "Blocks charge Voltaic and zap the attacker",
     shortRule: "Bulwark blocks charge Voltaic +45% & fire arc counter",
     description:
       "Blocking an attack on Chitin Bulwark supercharges the linked Voltaic Node by +45% and unleashes a directional arc bolt back at the attacker.",
@@ -951,6 +964,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "INK_VENT",
     organB: "VOLATILE_BLISTER",
     color: "#e879f9",
+    plainEffect: "Blister blasts ignite ink clouds into shockwaves",
     shortRule: "Blister blasts ignite Ink Clouds into delayed shockwaves",
     description:
       "Triggering a Volatile Blister blast near an Ink Cloud ignites the entire plume after a brief 0.36s glow for a wide secondary shockwave.",
@@ -961,6 +975,7 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "INK_VENT",
     organB: "GRINDER_MAW",
     color: "#c084fc",
+    plainEffect: "Ink clouds swirl scrap and prey into your jaws",
     shortRule: "Ink Clouds swirl inward, pulling scrap & prey toward Maw",
     description:
       "Ink Clouds vented near Leviathan Maw form a gentle hydrodynamic vortex that pulls Edible Scrap and nearby foes toward your jaws.",

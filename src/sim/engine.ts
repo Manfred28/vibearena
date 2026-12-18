@@ -47,6 +47,7 @@ import type {
   ControlInput,
   CreatureBlueprint,
   CreatureEntity,
+  CreatureMatchStats,
   EdibleScrapEntity,
   ElectricArcVisual,
   InkCloudEntity,
@@ -57,6 +58,7 @@ import type {
   SimEventCue,
   SimEventCueKind,
   SimSnapshot,
+  SynergyId,
   TetherConstraint,
 } from "./types.ts";
 
@@ -141,6 +143,7 @@ export class ArenaSimulation {
   private eliminationOrder: string[] = [];
   private playerDamageByEnemyOrgan: Partial<Record<OrganId, number>> = {};
   private damageByEnemyOrganByCreature: Record<number, Partial<Record<OrganId, number>>> = {};
+  private matchStatsByCreatureId: Record<number, CreatureMatchStats> = {};
   private wakeNodes: Array<{
     ownerId: number;
     x: number;
@@ -345,6 +348,30 @@ export class ArenaSimulation {
     return this.lastContacts;
   }
 
+  private getOrInitMatchStats(creatureId: number): CreatureMatchStats {
+    let stats = this.matchStatsByCreatureId[creatureId];
+    if (!stats) {
+      stats = {
+        damageDealt: 0,
+        damageTaken: 0,
+        healingDone: 0,
+        biggestHit: 0,
+        limbsSeveredDealt: 0,
+        limbsLost: 0,
+        damageByOrgan: {},
+        synergyProcs: {},
+      };
+      this.matchStatsByCreatureId[creatureId] = stats;
+    }
+    return stats;
+  }
+
+  private recordSynergyProc(creatureId: number, synergyId: SynergyId): void {
+    if (this.testDriveMode) return;
+    const stats = this.getOrInitMatchStats(creatureId);
+    stats.synergyProcs[synergyId] = (stats.synergyProcs[synergyId] ?? 0) + 1;
+  }
+
   private emitCue(
     kind: SimEventCueKind,
     x: number,
@@ -352,7 +379,10 @@ export class ArenaSimulation {
     intensity: number,
     radius?: number,
     color?: string,
-    label?: string
+    label?: string,
+    sourceCreatureId?: number,
+    targetCreatureId?: number,
+    organId?: OrganId
   ): void {
     this.tickCues.push({
       id: this.nextCueId++,
@@ -364,6 +394,9 @@ export class ArenaSimulation {
       radius,
       color,
       label,
+      sourceCreatureId,
+      targetCreatureId,
+      organId,
     });
   }
 
@@ -389,14 +422,21 @@ export class ArenaSimulation {
         1.1,
         0,
         "#fbbf24",
-        "MEGA LAUNCH!"
+        "MEGA LAUNCH!",
+        undefined,
+        target.id
       );
     }
   }
 
   private healCreature(target: CreatureEntity, amount: number): void {
     if (!target.alive || amount <= 0) return;
+    const before = target.hp;
     target.hp = Math.min(target.maxHp, target.hp + amount);
+    const healed = target.hp - before;
+    if (!this.testDriveMode && !target.isClone && healed > 0) {
+      this.getOrInitMatchStats(target.id).healingDone += healed;
+    }
   }
 
   /**
@@ -440,7 +480,10 @@ export class ArenaSimulation {
       0.95,
       34,
       "#34d399",
-      "REGROW!"
+      "REGROW!",
+      target.id,
+      target.id,
+      bestOrgan.node.organId
     );
     return true;
   }
@@ -453,7 +496,11 @@ export class ArenaSimulation {
    * - Applies 10 HP structural shock to the Core
    * - Recomputes mass, inertia, boundingRadius, and proximity synergies
    */
-  private severLimbCascade(target: CreatureEntity, rootOrgan: MountedOrganState): void {
+  private severLimbCascade(
+    target: CreatureEntity,
+    rootOrgan: MountedOrganState,
+    attacker?: CreatureEntity
+  ): void {
     if (rootOrgan.severed) return;
 
     const allNodes = target.organs.map((o) => o.node);
@@ -519,6 +566,14 @@ export class ArenaSimulation {
     recomputeMassProperties(target);
     recomputeCreatureSynergies(target);
 
+    if (!this.testDriveMode && !target.isClone) {
+      this.getOrInitMatchStats(target.id).limbsLost += newlySevered.length;
+      if (attacker && attacker.id !== target.id) {
+        const creditId = attacker.isClone && attacker.ownerCreatureId ? attacker.ownerCreatureId : attacker.id;
+        this.getOrInitMatchStats(creditId).limbsSeveredDealt += newlySevered.length;
+      }
+    }
+
     const rootLabel = ORGAN_SPECS[rootOrgan.node.organId].shortLabel.toUpperCase();
     this.emitCue(
       "LIMB_SEVER",
@@ -529,7 +584,10 @@ export class ArenaSimulation {
       "#fb7185",
       newlySevered.length > 1
         ? `${rootLabel} +${newlySevered.length - 1} SEVERED!`
-        : `${rootLabel} SEVERED!`
+        : `${rootLabel} SEVERED!`,
+      attacker?.id,
+      target.id,
+      rootOrgan.node.organId
     );
 
     if (!this.testDriveMode) {
@@ -554,7 +612,17 @@ export class ArenaSimulation {
   ): void {
     if (!target.alive) return;
     target.alive = false;
-    this.emitCue("CREATURE_KO", target.x, target.y, 1.35, 85, cueColor ?? target.color, cueLabel);
+    this.emitCue(
+      "CREATURE_KO",
+      target.x,
+      target.y,
+      1.35,
+      85,
+      cueColor ?? target.color,
+      cueLabel,
+      undefined,
+      target.id
+    );
     if (!target.isClone) {
       this.hitStopTicks = Math.max(this.hitStopTicks, 5);
       if (!this.eliminationOrder.includes(target.blueprintId)) {
@@ -624,7 +692,9 @@ export class ArenaSimulation {
       1.0,
       36,
       "#38bdf8",
-      "MITOSIS!"
+      "MITOSIS!",
+      owner.id,
+      owner.id
     );
   }
 
@@ -707,7 +777,10 @@ export class ArenaSimulation {
                 Math.min(1.25, preMitigationDamage / 20),
                 32,
                 "#f59e0b",
-                "CRACK!"
+                "CRACK!",
+                attacker?.id,
+                target.id,
+                "CHITIN_PLATE"
               );
             } else {
               this.emitCue(
@@ -717,7 +790,10 @@ export class ArenaSimulation {
                 Math.min(0.95, preMitigationDamage / 25),
                 22,
                 ORGAN_SPECS.CHITIN_PLATE.accentColor,
-                preMitigationDamage >= 8 ? "BLOCKED" : undefined
+                preMitigationDamage >= 8 ? "BLOCKED" : undefined,
+                attacker?.id,
+                target.id,
+                "CHITIN_PLATE"
               );
             }
           }
@@ -742,7 +818,9 @@ export class ArenaSimulation {
             Math.min(1.05, preMitigationDamage / 24),
             24,
             targetPlan.accentColor,
-            preMitigationDamage >= 8 ? "SHELL!" : undefined
+            preMitigationDamage >= 8 ? "SHELL!" : undefined,
+            attacker?.id,
+            target.id
           );
         }
       }
@@ -763,7 +841,27 @@ export class ArenaSimulation {
       hitOrgan.flashTicks = Math.max(hitOrgan.flashTicks, armorCracked ? 14 : 8);
     }
 
-    // Track enemy organ dealing damage to each creature for Gauntlet & 4p Draft Nemesis Hints
+    // Track enemy organ dealing damage & per-creature post-match breakdown stats
+    if (!target.isClone && !this.testDriveMode) {
+      const victimStats = this.getOrInitMatchStats(target.id);
+      victimStats.damageTaken += finalDamage;
+      if (attacker && attacker.id !== target.id) {
+        const creditId =
+          attacker.isClone && attacker.ownerCreatureId
+            ? attacker.ownerCreatureId
+            : attacker.id;
+        const atkStats = this.getOrInitMatchStats(creditId);
+        atkStats.damageDealt += finalDamage;
+        if (finalDamage > atkStats.biggestHit) {
+          atkStats.biggestHit = finalDamage;
+        }
+        if (sourceOrganId) {
+          atkStats.damageByOrgan[sourceOrganId] =
+            (atkStats.damageByOrgan[sourceOrganId] ?? 0) + finalDamage;
+        }
+      }
+    }
+
     if (!target.isClone && sourceOrganId && attacker && attacker.id !== target.id) {
       if (target.isPlayer && !attacker.isPlayer) {
         this.playerDamageByEnemyOrgan[sourceOrganId] =
@@ -783,7 +881,11 @@ export class ArenaSimulation {
         hitOrgan ? hitOrgan.worldY : target.y,
         Math.min(1.2, finalDamage / 22),
         18,
-        hitOrgan ? ORGAN_SPECS[hitOrgan.node.organId].accentColor : target.color
+        hitOrgan ? ORGAN_SPECS[hitOrgan.node.organId].accentColor : target.color,
+        undefined,
+        attacker?.id,
+        target.id,
+        sourceOrganId
       );
     }
 
@@ -802,13 +904,16 @@ export class ArenaSimulation {
         blockedByChitin ? 0.65 : Math.min(1.3, finalDamage / 22),
         0,
         blockedByChitin ? "#94a3b8" : isHeavyHit ? "#fbbf24" : "#f8fafc",
-        isHeavyHit ? `-${Math.round(finalDamage)}!` : `-${Math.round(finalDamage)}`
+        isHeavyHit ? `-${Math.round(finalDamage)}!` : `-${Math.round(finalDamage)}`,
+        attacker?.id,
+        target.id,
+        sourceOrganId
       );
     }
 
     // Check limb severing AFTER core bleed so structural shock stacks cleanly
     if (hitOrgan && hitOrgan.hp <= 0 && !hitOrgan.severed) {
-      this.severLimbCascade(target, hitOrgan);
+      this.severLimbCascade(target, hitOrgan, attacker);
     }
 
     // MITOSIS_BUD trigger: heavy hit or crossing below 50% HP
@@ -870,7 +975,9 @@ export class ArenaSimulation {
           1.15,
           56,
           "#f97316",
-          "CHAIN!"
+          "CHAIN!",
+          creature.id,
+          creature.id
         );
       }
     } finally {
@@ -1026,7 +1133,10 @@ export class ArenaSimulation {
           1.05,
           cloud.radius,
           "#e879f9",
-          "IGNITED!"
+          "IGNITED!",
+          owner.id,
+          undefined,
+          "INK_VENT"
         );
       }
     }
@@ -1083,7 +1193,21 @@ export class ArenaSimulation {
       }
     }
 
-    this.emitCue("BOMB_EXPLODE", cloud.x, cloud.y, 1.25, radius, "#e879f9", "DEPTH CHARGE!");
+    if (owner) {
+      this.recordSynergyProc(owner.id, "DEPTH_CHARGE_PLUME");
+    }
+    this.emitCue(
+      "BOMB_EXPLODE",
+      cloud.x,
+      cloud.y,
+      1.25,
+      radius,
+      "#e879f9",
+      "DEPTH CHARGE!",
+      cloud.ownerCreatureId,
+      undefined,
+      "INK_VENT"
+    );
     if (!this.testDriveMode) {
       this.hitStopTicks = Math.max(this.hitStopTicks, 2);
     }
@@ -1176,6 +1300,9 @@ export class ArenaSimulation {
       color: opts?.fromFaraday ? "#60a5fa" : spec.accentColor,
     });
 
+    if (opts?.fromFaraday) {
+      this.recordSynergyProc(owner.id, "FARADAY_SHELL");
+    }
     this.emitCue(
       "VOLTAIC_ZAP",
       bestTarget.x,
@@ -1183,7 +1310,10 @@ export class ArenaSimulation {
       0.95,
       36,
       opts?.fromFaraday ? "#60a5fa" : spec.accentColor,
-      opts?.fromFaraday ? "FARADAY!" : "DISRUPT!"
+      opts?.fromFaraday ? "FARADAY!" : "DISRUPT!",
+      owner.id,
+      bestTarget.id,
+      "VOLTAIC_NODE"
     );
     return true;
   }
@@ -1218,7 +1348,10 @@ export class ArenaSimulation {
           1.05,
           38,
           ORGAN_SPECS.BIO_ANCHOR.accentColor,
-          "SLINGSHOT!"
+          "SLINGSHOT!",
+          owner.id,
+          owner.id,
+          "BIO_ANCHOR"
         );
       }
     }
@@ -1272,8 +1405,32 @@ export class ArenaSimulation {
       },
       triggerChainReaction: (creature, originNodeId) =>
         this.triggerChainReaction(creature, originNodeId),
-      emitCue: (kind, x, y, intensity, radius, color, label) =>
-        this.emitCue(kind, x, y, intensity, radius, color, label),
+      emitCue: (
+        kind,
+        x,
+        y,
+        intensity,
+        radius,
+        color,
+        label,
+        sourceCreatureId,
+        targetCreatureId,
+        organId
+      ) =>
+        this.emitCue(
+          kind,
+          x,
+          y,
+          intensity,
+          radius,
+          color,
+          label,
+          sourceCreatureId,
+          targetCreatureId,
+          organId
+        ),
+      recordSynergyProc: (creatureId, synergyId) =>
+        this.recordSynergyProc(creatureId, synergyId),
       requestHitStop: (ticks) => {
         if (!this.testDriveMode) {
           this.hitStopTicks = Math.max(this.hitStopTicks, ticks);
@@ -1434,7 +1591,10 @@ export class ArenaSimulation {
             0.85,
             28,
             "#34d399",
-            regrew ? undefined : `+${SIM_CONFIG.scrapHealAmount} HP`
+            regrew ? undefined : `+${SIM_CONFIG.scrapHealAmount} HP`,
+            cr.id,
+            cr.id,
+            s.organId
           );
           eaten = true;
           break;
@@ -1484,7 +1644,9 @@ export class ArenaSimulation {
               1.35,
               90,
               "#fbbf24",
-              "APEX SURGE!"
+              "APEX SURGE!",
+              cr.id,
+              cr.id
             );
           } else {
             this.healCreature(cr, SIM_CONFIG.bloomHealAmount);
@@ -1497,7 +1659,9 @@ export class ArenaSimulation {
               1.1,
               64,
               "#34d399",
-              "SUPERCHARGE!"
+              "SUPERCHARGE!",
+              cr.id,
+              cr.id
             );
           }
           eaten = true;
@@ -2075,7 +2239,8 @@ export class ArenaSimulation {
               0.95,
               30,
               "#f97316",
-              isBatOrgan ? "BATTED!" : "ARMED!"
+              isBatOrgan ? "BATTED!" : "ARMED!",
+              tc.creatureId
             );
           } else if (tc.closingSpeed > 55) {
             this.emitCue("BUMPER_BOING", tc.worldX, tc.worldY, 0.65, 24, "#fb923c");
@@ -2161,7 +2326,9 @@ export class ArenaSimulation {
         0.75,
         28,
         "#fb7185",
-        `+${Math.round(heal)} HP`
+        `+${Math.round(heal)} HP`,
+        attacker.id,
+        attacker.id
       );
     }
   }
@@ -2353,7 +2520,10 @@ export class ArenaSimulation {
                 0.85,
                 28,
                 voltSpec.accentColor,
-                "TRIPWIRE!"
+                "TRIPWIRE!",
+                owner.id,
+                enemy.id,
+                "VOLTAIC_NODE"
               );
               break;
             }
@@ -2397,7 +2567,19 @@ export class ArenaSimulation {
           "VOLTAIC_NODE"
         );
         tgt.hydroDisruptTicks = Math.max(tgt.hydroDisruptTicks, 32);
-        this.emitCue("VOLTAIC_ZAP", tgt.x, tgt.y, 0.7, 24, "#818cf8", "TESLA!");
+        this.recordSynergyProc(src.id, "TESLA_TETHER");
+        this.emitCue(
+          "VOLTAIC_ZAP",
+          tgt.x,
+          tgt.y,
+          0.7,
+          24,
+          "#818cf8",
+          "TESLA!",
+          src.id,
+          tgt.id,
+          "VOLTAIC_NODE"
+        );
       }
     }
   }
@@ -2517,7 +2699,18 @@ export class ArenaSimulation {
                 applyImpulseAtWorldPoint(owner, pullX * reel, pullY * reel, owner.x, owner.y);
               }
               toy.flashTicks = 10;
-              this.emitCue("ANCHOR_LATCH", ax, ay, 1.0, 30, anchorSpec.accentColor, "ANCHORED!");
+              this.emitCue(
+                "ANCHOR_LATCH",
+                ax,
+                ay,
+                1.0,
+                30,
+                anchorSpec.accentColor,
+                "ANCHORED!",
+                p.ownerCreatureId,
+                p.ownerCreatureId,
+                "BIO_ANCHOR"
+              );
               consumed = true;
             } else if (p.kind === "BOMB_GLOB") {
               this.detonateBombGlob(p);
@@ -2542,7 +2735,10 @@ export class ArenaSimulation {
                 1.0,
                 32,
                 "#2dd4bf",
-                "MINE LATCH!"
+                "MINE LATCH!",
+                p.ownerCreatureId,
+                undefined,
+                "HARPOON_TENDRIL"
               );
               consumed = true;
             } else {
@@ -2587,7 +2783,18 @@ export class ArenaSimulation {
             const reel = SIM_CONFIG.anchorLatchReelImpulse;
             applyImpulseAtWorldPoint(owner, pullX * reel, pullY * reel, owner.x, owner.y);
           }
-          this.emitCue("ANCHOR_LATCH", ax, ay, 0.95, 28, anchorSpec.accentColor, "RIM ANCHOR!");
+          this.emitCue(
+            "ANCHOR_LATCH",
+            ax,
+            ay,
+            0.95,
+            28,
+            anchorSpec.accentColor,
+            "RIM ANCHOR!",
+            p.ownerCreatureId,
+            p.ownerCreatureId,
+            "BIO_ANCHOR"
+          );
           continue;
         }
       }
@@ -2696,7 +2903,10 @@ export class ArenaSimulation {
               0.85,
               24,
               ORGAN_SPECS.BIO_ANCHOR.accentColor,
-              "GRAPPLE!"
+              "GRAPPLE!",
+              p.ownerCreatureId,
+              target.id,
+              "BIO_ANCHOR"
             );
             consumed = true;
           } else if (p.kind === "HARPOON" && p.sourceNodeId !== undefined) {
@@ -2710,6 +2920,9 @@ export class ArenaSimulation {
               targetCreatureId: target.id,
               electrified,
             });
+            if (electrified && owner) {
+              this.recordSynergyProc(owner.id, "TESLA_TETHER");
+            }
             this.emitCue(
               "HARPOON_LATCH",
               p.x,
@@ -2717,7 +2930,10 @@ export class ArenaSimulation {
               1.0,
               28,
               electrified ? "#818cf8" : ORGAN_SPECS.HARPOON_TENDRIL.accentColor,
-              electrified ? "TESLA HOOK!" : "WHIP!"
+              electrified ? "TESLA HOOK!" : "WHIP!",
+              p.ownerCreatureId,
+              target.id,
+              "HARPOON_TENDRIL"
             );
             consumed = true;
           }
@@ -2771,6 +2987,34 @@ export class ArenaSimulation {
       }
     }
 
+    let matchStatsByCreatureId: Record<number, CreatureMatchStats> | undefined;
+    if (this.winnerId !== null) {
+      matchStatsByCreatureId = {};
+      for (const c of this.creatures) {
+        if (c.isClone) continue;
+        const raw = this.matchStatsByCreatureId[c.id];
+        const damageByOrgan: Partial<Record<OrganId, number>> = {};
+        if (raw) {
+          for (const [orgId, dmg] of Object.entries(raw.damageByOrgan) as Array<
+            [OrganId, number]
+          >) {
+            const rounded = Math.round(dmg);
+            if (rounded > 0) damageByOrgan[orgId] = rounded;
+          }
+        }
+        matchStatsByCreatureId[c.id] = {
+          damageDealt: Math.round(raw?.damageDealt ?? 0),
+          damageTaken: Math.round(raw?.damageTaken ?? 0),
+          healingDone: Math.round(raw?.healingDone ?? 0),
+          biggestHit: Math.round(raw?.biggestHit ?? 0),
+          limbsSeveredDealt: raw?.limbsSeveredDealt ?? 0,
+          limbsLost: raw?.limbsLost ?? 0,
+          damageByOrgan,
+          synergyProcs: raw ? { ...raw.synergyProcs } : {},
+        };
+      }
+    }
+
     return {
       tick: this.tick,
       seed: this.seed,
@@ -2800,6 +3044,7 @@ export class ArenaSimulation {
       playerNemesisOrganId,
       playerNemesisDamage,
       nemesisByCreatureId,
+      matchStatsByCreatureId,
       hitStopTicks: this.hitStopTicks,
       cues: this.tickCues.map((cue) => ({ ...cue })),
       maxPenetrationSeen: this.maxPenetrationSeen,

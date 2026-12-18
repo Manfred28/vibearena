@@ -56,14 +56,17 @@ import type {
   ControlInput,
   ControlScheme,
   CreatureBlueprint,
+  CreatureMatchStats,
   GameMode,
   OrganId,
   SimEventCue,
   SimSnapshot,
+  SynergyId,
 } from "../sim/types.ts";
 import { useKeyboardInput } from "./useKeyboardInput.ts";
 import { OrganIcon } from "./OrganIcons.tsx";
 import { NetworkDiagnosticsModal, getTransportLabel } from "./NetworkDiagnosticsModal.tsx";
+import { RivalInspectorModal, type InspectableRival } from "./RivalInspectorModal.tsx";
 
 interface ArenaViewProps {
   mode: GameMode;
@@ -117,11 +120,27 @@ interface ArenaViewProps {
   onHostNewDraftSeries?: () => void;
 }
 
+interface HudFeedEntry {
+  id: number;
+  side: "LEFT" | "RIGHT";
+  text: string;
+  accentColor: string;
+  subjectTag?: string;
+  subjectColor?: string;
+  organId?: OrganId;
+  createdAtSec: number;
+  isMajor: boolean;
+}
+
+const FEED_LINGER_SEC = 3.1;
+const FEED_MAX_PER_SIDE = 4;
+
 interface HudState {
   tick: number;
   winnerId: string | null;
   winnerName: string | null;
   winnerColor: string | null;
+  localCreatureIdResolved: number;
   playerHp: number;
   playerMaxHp: number;
   playerAlive: boolean;
@@ -129,13 +148,22 @@ interface HudState {
   playerTotalLimbs: number;
   playerOrgans: Array<{
     nodeId: string;
+    organId: OrganId;
     label: string;
     color: string;
     severed: boolean;
     damaged: boolean;
+    disabled: boolean;
+    cooldownFrac: number;
+    cooldownSec: number;
+    voltaicCharge?: number;
   }>;
   playerSuperchargeSec: number;
   playerApexSurgeSec: number;
+  playerSlipstreamSec: number;
+  playerDisruptSec: number;
+  playerStaggerSec: number;
+  playerAnchored: boolean;
   activeBloomCount: number;
   apexBloomActive: boolean;
   opponents: Array<{
@@ -149,15 +177,265 @@ interface HudState {
     totalLimbs: number;
     supercharged: boolean;
     apexSurged: boolean;
+    slipstream: boolean;
+    disrupted: boolean;
+    staggered: boolean;
+    anchored: boolean;
   }>;
+  leftFeed: HudFeedEntry[];
+  rightFeed: HudFeedEntry[];
   koCause: string | null;
   nemesisOrganId: OrganId | null;
   nemesisDamage: number;
+  matchStatsByCreatureId?: Record<number, CreatureMatchStats>;
 }
 
 interface BufferedSnapshot {
   recvTime: number;
   snap: SimSnapshot;
+}
+
+function classifyCueForFeed(
+  cue: SimEventCue,
+  snap: SimSnapshot,
+  localId: number
+): Omit<HudFeedEntry, "id" | "createdAtSec"> | null {
+  const lbl = (cue.label ?? "").trim();
+  const upper = lbl.toUpperCase();
+  // Skip raw damage numbers and routine hit ticks (these stay as world popups on the fighter)
+  if (lbl && /^[+-]?\d+!?$/.test(lbl)) return null;
+
+  let subjectCreatureId: number | undefined;
+  let text: string | null = null;
+  let accentColor = cue.color ?? "#e2e8f0";
+  let organId: OrganId | undefined = cue.organId;
+  let isMajor = false;
+
+  switch (cue.kind) {
+    case "LIMB_SEVER": {
+      subjectCreatureId = cue.targetCreatureId ?? cue.sourceCreatureId;
+      const orgName = cue.organId ? ORGAN_SPECS[cue.organId].shortLabel : "Limb";
+      text = `Lost ${orgName}`;
+      accentColor = "#fb7185";
+      isMajor = true;
+      break;
+    }
+    case "LIMB_REGROW": {
+      subjectCreatureId = cue.targetCreatureId ?? cue.sourceCreatureId;
+      const orgName = cue.organId ? ORGAN_SPECS[cue.organId].shortLabel : "Limb";
+      text = `Regrew ${orgName}`;
+      accentColor = "#34d399";
+      break;
+    }
+    case "ARMOR_CRACK": {
+      subjectCreatureId = cue.targetCreatureId ?? cue.sourceCreatureId;
+      text = "Armor Cracked";
+      accentColor = "#fb7185";
+      organId = organId ?? "CHITIN_PLATE";
+      isMajor = true;
+      break;
+    }
+    case "SHELL_DEFLECT": {
+      subjectCreatureId = cue.targetCreatureId ?? cue.sourceCreatureId;
+      text = "Shell Deflect";
+      accentColor = "#38bdf8";
+      break;
+    }
+    case "BLISTER_EXPLODE": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = "Blister Blast";
+      accentColor = "#f97316";
+      organId = organId ?? "VOLATILE_BLISTER";
+      isMajor = true;
+      break;
+    }
+    case "REACTIVE_BLAST": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = "Reactive Carapace";
+      accentColor = "#fb923c";
+      organId = organId ?? "VOLATILE_BLISTER";
+      isMajor = true;
+      break;
+    }
+    case "BOMB_EXPLODE": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = upper.includes("DEPTH") ? "Depth Charge" : "Bomb Detonation";
+      accentColor = "#f97316";
+      organId = organId ?? "RECOIL_SPITTER";
+      isMajor = upper.includes("DEPTH");
+      break;
+    }
+    case "SLINGSHOT_BLAST": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = "Slingshot Whip";
+      accentColor = "#fde047";
+      organId = organId ?? "HARPOON_TENDRIL";
+      isMajor = true;
+      break;
+    }
+    case "VOLTAIC_ZAP": {
+      organId = organId ?? "VOLTAIC_NODE";
+      accentColor = "#38bdf8";
+      if (upper.includes("FARADAY")) {
+        subjectCreatureId = cue.sourceCreatureId;
+        text = "Faraday Shell";
+        isMajor = true;
+      } else if (upper.includes("TRIPWIRE")) {
+        subjectCreatureId = cue.targetCreatureId ?? cue.sourceCreatureId;
+        text = "Tripwire Shock";
+      } else if (upper.includes("TESLA")) {
+        subjectCreatureId = cue.targetCreatureId ?? cue.sourceCreatureId;
+        text = "Tesla Shock";
+      } else if (cue.targetCreatureId !== undefined) {
+        subjectCreatureId = cue.targetCreatureId;
+        text = "Voltaic Disrupted";
+      } else {
+        return null;
+      }
+      break;
+    }
+    case "INK_VENT": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = upper.includes("WHIRLPOOL") ? "Whirlpool Ink" : "Ink Cloud";
+      accentColor = "#a78bfa";
+      organId = organId ?? "INK_VENT";
+      break;
+    }
+    case "INK_IGNITE": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = "Ignited Ink";
+      accentColor = "#fb923c";
+      organId = organId ?? "INK_VENT";
+      isMajor = true;
+      break;
+    }
+    case "ANCHOR_LATCH": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = "Bio-Anchor Latched";
+      accentColor = "#2dd4bf";
+      organId = organId ?? "BIO_ANCHOR";
+      break;
+    }
+    case "HARPOON_LATCH": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = upper.includes("TESLA") ? "Tesla Harpoon" : "Harpoon Latched";
+      accentColor = "#a78bfa";
+      organId = organId ?? "HARPOON_TENDRIL";
+      break;
+    }
+    case "MELEE_CRIT": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = upper.includes("PENDULUM") ? "Pendulum Scythe" : "Whip Crit";
+      accentColor = "#fbbf24";
+      organId = organId ?? "BONE_SPIKE";
+      isMajor = true;
+      break;
+    }
+    case "SUPERHEATED_HIT": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = "Superheated Lance";
+      accentColor = "#fb923c";
+      organId = organId ?? "BONE_SPIKE";
+      break;
+    }
+    case "BLOOM_CONSUME": {
+      subjectCreatureId = cue.sourceCreatureId;
+      const isApex = upper.includes("APEX");
+      text = isApex ? "Apex Bloom Surge" : "Biomass Surge";
+      accentColor = isApex ? "#facc15" : "#22d3ee";
+      isMajor = true;
+      break;
+    }
+    case "JET_BURST": {
+      if (!upper) return null;
+      subjectCreatureId = cue.sourceCreatureId;
+      if (upper.includes("SLINGSHOT")) {
+        text = "Anchor Slingshot";
+        accentColor = "#2dd4bf";
+        organId = organId ?? "BIO_ANCHOR";
+      } else if (upper.includes("PINBALL")) {
+        text = "Pinball Thrust";
+        accentColor = "#fde047";
+        organId = organId ?? "BUMPER_SAC";
+      } else if (upper.includes("SLIPSTREAM")) {
+        text = "Slipstream Surge";
+        accentColor = "#38bdf8";
+      } else {
+        return null;
+      }
+      break;
+    }
+    case "SPITTER_FIRE": {
+      if (!upper) return null;
+      subjectCreatureId = cue.sourceCreatureId;
+      organId = organId ?? "RECOIL_SPITTER";
+      if (upper.includes("SIEGE")) {
+        text = "Siege Mortar";
+        accentColor = "#fb923c";
+      } else if (upper.includes("BRACED")) {
+        text = "Braced Howitzer";
+        accentColor = "#2dd4bf";
+      } else if (upper.includes("BOMB")) {
+        text = "Bomb Lobber";
+        accentColor = "#fb923c";
+      } else {
+        return null;
+      }
+      break;
+    }
+    case "CHAIN_TRIGGER": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = "Chain Reaction";
+      accentColor = "#fbbf24";
+      break;
+    }
+    case "MITOSIS_SPAWN": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = "Mitosis Bud";
+      accentColor = "#34d399";
+      break;
+    }
+    case "CREATURE_KO": {
+      subjectCreatureId = cue.targetCreatureId ?? cue.sourceCreatureId;
+      text = "Neutralized";
+      accentColor = "#f43f5e";
+      isMajor = true;
+      break;
+    }
+    case "CALLOUT": {
+      if (!upper) return null;
+      if (upper.includes("SLIPSTREAM")) {
+        subjectCreatureId = cue.sourceCreatureId ?? cue.targetCreatureId;
+        text = "Slipstream";
+        accentColor = "#38bdf8";
+      } else if (upper.includes("DISRUPT")) {
+        subjectCreatureId = cue.targetCreatureId ?? cue.sourceCreatureId;
+        text = "Disrupted";
+        accentColor = "#38bdf8";
+      } else {
+        return null;
+      }
+      break;
+    }
+    default:
+      return null;
+  }
+
+  if (subjectCreatureId === undefined || !text) return null;
+  const side: "LEFT" | "RIGHT" = subjectCreatureId === localId ? "LEFT" : "RIGHT";
+  const subject = snap.creatures.find((c) => c.id === subjectCreatureId);
+  const nonCloneRivals = snap.creatures.filter((c) => !c.isClone && c.id !== localId);
+  const showSubjectTag = side === "RIGHT" && nonCloneRivals.length > 1 && Boolean(subject);
+
+  return {
+    side,
+    text,
+    accentColor,
+    organId,
+    subjectTag: showSubjectTag ? subject!.name : undefined,
+    subjectColor: subject?.color,
+    isMajor,
+  };
 }
 
 function applyCueShake(cues: readonly SimEventCue[], currentShake: number): number {
@@ -253,6 +531,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const [paused, setPaused] = useState(false);
   const [diagOpen, setDiagOpen] = useState(false);
   const [showCallouts, setShowCallouts] = useState(true);
+  const [inspectedRivalIdx, setInspectedRivalIdx] = useState<number | null>(null);
   const pausedRef = useRef(false);
   // In multiplayer, Esc opens a non-pausing menu overlay without freezing the match
   pausedRef.current = isMultiplayer ? false : paused;
@@ -260,6 +539,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   showCalloutsRef.current = showCallouts;
   const controlSchemeRef = useRef<ControlScheme>(controlScheme);
   controlSchemeRef.current = controlScheme;
+
+  const inspectableRivals = useMemo<InspectableRival[]>(() => {
+    if (isMultiplayer && multiplayerSpawns) {
+      return multiplayerSpawns
+        .filter((s) => s.creatureId !== localCreatureId)
+        .map((s) => ({ creatureId: s.creatureId, blueprint: s.blueprint }));
+    }
+    return opponentBlueprints.map((bp, i) => ({
+      creatureId: i + 2,
+      blueprint: bp,
+    }));
+  }, [isMultiplayer, multiplayerSpawns, localCreatureId, opponentBlueprints]);
 
   // Keep latest object props in a ref so parent re-renders (e.g. diagnostics/lobby heartbeat)
   // never tear down and restart an in-progress simulation or guest interpolation loop.
@@ -317,6 +608,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               totalLimbs: s.blueprint.organs.length,
               supercharged: false,
               apexSurged: false,
+              slipstream: false,
+              disrupted: false,
+              staggered: false,
+              anchored: false,
             };
           })
       : opponentBlueprints.map((bp, i) => {
@@ -332,6 +627,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             totalLimbs: bp.organs.length,
             supercharged: false,
             apexSurged: false,
+            slipstream: false,
+            disrupted: false,
+            staggered: false,
+            anchored: false,
           };
         });
 
@@ -340,6 +639,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       winnerId: null,
       winnerName: null,
       winnerColor: null,
+      localCreatureIdResolved: localCreatureId ?? 1,
       playerHp: playerPlan.maxHp,
       playerMaxHp: playerPlan.maxHp,
       playerAlive: true,
@@ -347,19 +647,31 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       playerTotalLimbs: activeLocalBlueprint.organs.length,
       playerOrgans: activeLocalBlueprint.organs.map((o) => ({
         nodeId: o.nodeId,
+        organId: o.organId,
         label: ORGAN_SPECS[o.organId].shortLabel,
         color: ORGAN_SPECS[o.organId].accentColor,
         severed: false,
         damaged: false,
+        disabled: false,
+        cooldownFrac: 0,
+        cooldownSec: 0,
+        voltaicCharge: o.organId === "VOLTAIC_NODE" ? 0 : undefined,
       })),
       playerSuperchargeSec: 0,
       playerApexSurgeSec: 0,
+      playerSlipstreamSec: 0,
+      playerDisruptSec: 0,
+      playerStaggerSec: 0,
+      playerAnchored: false,
       activeBloomCount: 0,
       apexBloomActive: false,
       opponents: initOpps,
+      leftFeed: [],
+      rightFeed: [],
       koCause: null,
       nemesisOrganId: null,
       nemesisDamage: 0,
+      matchStatsByCreatureId: undefined,
     };
   });
 
@@ -376,10 +688,20 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       .join(",")}`;
   }, [isMultiplayer, matchId, seed, multiplayerSpawns, playerBlueprint, opponentBlueprints]);
 
-  // Escape key opens Pause / Menu; Enter continues cleanly after match ends
+  // Reset Rival Inspector whenever a new match/seed begins
+  useEffect(() => {
+    setInspectedRivalIdx(null);
+  }, [spawnsKey]);
+
+  // Escape key opens Pause / Menu (or closes Rival Inspector); Enter continues cleanly after match ends
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === "Escape") {
+        if (inspectedRivalIdx !== null) {
+          e.preventDefault();
+          setInspectedRivalIdx(null);
+          return;
+        }
         if (diagOpen) {
           e.preventDefault();
           setDiagOpen(false);
@@ -389,7 +711,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           e.preventDefault();
           setPaused((p) => !p);
         }
-      } else if (e.code === "Enter" && hud.winnerId !== null) {
+      } else if (e.code === "Enter" && hud.winnerId !== null && inspectedRivalIdx === null) {
         if (isMultiplayer) {
           if (isHost) {
             if (draftSeries) {
@@ -419,6 +741,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    inspectedRivalIdx,
     diagOpen,
     hud.winnerId,
     hud.nemesisOrganId,
@@ -466,12 +789,63 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     let shakeAmp = 0;
     let hudSyncCounter = 0;
     let koCause: string | null = null;
+    let lastFeedCueId = 0;
+    let leftFeedBuf: HudFeedEntry[] = [];
+    let rightFeedBuf: HudFeedEntry[] = [];
+
+    const ingestFeedCues = (snap: SimSnapshot) => {
+      const localC =
+        localCreatureId !== undefined
+          ? snap.creatures.find((c) => c.id === localCreatureId)
+          : snap.creatures[0];
+      const resolvedLocalId = localC?.id ?? localCreatureId ?? 1;
+      const nowSec = snap.tick / SIM_CONFIG.tickRate;
+
+      for (let i = 0; i < snap.cues.length; i++) {
+        const cue = snap.cues[i];
+        if (cue.id <= lastFeedCueId) continue;
+        lastFeedCueId = cue.id;
+        const parsed = classifyCueForFeed(cue, snap, resolvedLocalId);
+        if (!parsed) continue;
+        const targetBuf = parsed.side === "LEFT" ? leftFeedBuf : rightFeedBuf;
+        // Deduplicate identical consecutive alerts within 0.55s
+        const duplicate = targetBuf.some(
+          (e) =>
+            e.text === parsed.text &&
+            e.subjectTag === parsed.subjectTag &&
+            nowSec - e.createdAtSec < 0.55
+        );
+        if (duplicate) continue;
+        targetBuf.push({
+          ...parsed,
+          id: cue.id,
+          createdAtSec: nowSec,
+        });
+        if (targetBuf.length > FEED_MAX_PER_SIDE) {
+          targetBuf.shift();
+        }
+      }
+    };
 
     const syncHud = (snap: SimSnapshot) => {
       const localC =
         localCreatureId !== undefined
           ? snap.creatures.find((c) => c.id === localCreatureId)
           : snap.creatures[0];
+      const resolvedLocalId = localC?.id ?? localCreatureId ?? 1;
+      const nowSec = snap.tick / SIM_CONFIG.tickRate;
+
+      leftFeedBuf = leftFeedBuf.filter((e) => nowSec - e.createdAtSec < FEED_LINGER_SEC);
+      rightFeedBuf = rightFeedBuf.filter((e) => nowSec - e.createdAtSec < FEED_LINGER_SEC);
+
+      const anchoredIds = new Set<number>();
+      for (let i = 0; i < snap.tethers.length; i++) {
+        const t = snap.tethers[i];
+        if (t.anchorWorldX !== undefined) {
+          anchoredIds.add(t.sourceCreatureId);
+        }
+      }
+
       const playerIntact = localC
         ? localC.organs.filter((o) => !o.severed).length
         : 0;
@@ -488,6 +862,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           totalLimbs: o.organs.length,
           supercharged: o.superchargeTicks > 0,
           apexSurged: o.apexSurgeTicks > 0,
+          slipstream: o.slipstreamTicks > 0,
+          disrupted: o.hydroDisruptTicks > 0,
+          staggered: o.turnStaggerTicks > 0,
+          anchored: anchoredIds.has(o.id),
         }));
       const activeBlooms = snap.biomassBlooms;
       const winnerCreature =
@@ -500,29 +878,61 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         winnerId: snap.winnerId,
         winnerName: winnerCreature?.name ?? null,
         winnerColor: winnerCreature?.color ?? null,
+        localCreatureIdResolved: resolvedLocalId,
         playerHp: localC?.hp ?? 0,
         playerMaxHp: localC?.maxHp ?? SIM_CONFIG.coreMaxHp,
         playerAlive: localC?.alive ?? false,
         playerIntactLimbs: playerIntact,
         playerTotalLimbs: localC?.organs.length ?? 0,
-        playerOrgans: (localC?.organs ?? []).map((o) => ({
-          nodeId: o.node.nodeId,
-          label: ORGAN_SPECS[o.node.organId].shortLabel,
-          color: ORGAN_SPECS[o.node.organId].accentColor,
-          severed: o.severed,
-          damaged:
-            !o.severed &&
-            o.maxHp > 0 &&
-            o.hp / o.maxHp < SIM_CONFIG.limbDamagedVisualThreshold,
-        })),
+        playerOrgans: (localC?.organs ?? []).map((o) => {
+          const spec = ORGAN_SPECS[o.node.organId];
+          const isDisabled = o.disabledTicks > 0;
+          let cooldownFrac = 0;
+          let cooldownSec = 0;
+          if (!o.severed) {
+            if (isDisabled) {
+              cooldownFrac = Math.min(1, o.disabledTicks / 360);
+              cooldownSec = o.disabledTicks / SIM_CONFIG.tickRate;
+            } else if (o.cooldownTicks > 0) {
+              const denom = Math.max(1, o.maxCooldownTicks || spec.cooldownTicks || 60);
+              cooldownFrac = Math.min(1, o.cooldownTicks / denom);
+              cooldownSec = o.cooldownTicks / SIM_CONFIG.tickRate;
+            }
+          }
+          return {
+            nodeId: o.node.nodeId,
+            organId: o.node.organId,
+            label: spec.shortLabel,
+            color: spec.accentColor,
+            severed: o.severed,
+            damaged:
+              !o.severed &&
+              o.maxHp > 0 &&
+              o.hp / o.maxHp < SIM_CONFIG.limbDamagedVisualThreshold,
+            disabled: isDisabled,
+            cooldownFrac,
+            cooldownSec,
+            voltaicCharge:
+              o.node.organId === "VOLTAIC_NODE"
+                ? Math.round(o.voltaicCharge ?? 0)
+                : undefined,
+          };
+        }),
         playerSuperchargeSec: localC ? localC.superchargeTicks / SIM_CONFIG.tickRate : 0,
         playerApexSurgeSec: localC ? localC.apexSurgeTicks / SIM_CONFIG.tickRate : 0,
+        playerSlipstreamSec: localC ? localC.slipstreamTicks / SIM_CONFIG.tickRate : 0,
+        playerDisruptSec: localC ? localC.hydroDisruptTicks / SIM_CONFIG.tickRate : 0,
+        playerStaggerSec: localC ? localC.turnStaggerTicks / SIM_CONFIG.tickRate : 0,
+        playerAnchored: localC ? anchoredIds.has(localC.id) : false,
         activeBloomCount: activeBlooms.length,
         apexBloomActive: activeBlooms.some((b) => b.isApex),
         opponents: opps,
+        leftFeed: leftFeedBuf.slice(),
+        rightFeed: rightFeedBuf.slice(),
         koCause,
         nemesisOrganId: snap.playerNemesisOrganId ?? null,
         nemesisDamage: snap.playerNemesisDamage ?? 0,
+        matchStatsByCreatureId: snap.matchStatsByCreatureId,
       });
     };
 
@@ -594,6 +1004,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           }
 
           particles.ingestSnapshot(unpacked, localCreatureId);
+          ingestFeedCues(unpacked);
           soundEngine.processSnapshot(unpacked);
           shakeAmp = applyCueShake(unpacked.cues, shakeAmp);
 
@@ -866,6 +1277,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
             latestSnap = sim.step(inputs);
             particles.ingestSnapshot(latestSnap, localCreatureId);
+            ingestFeedCues(latestSnap);
             soundEngine.processSnapshot(latestSnap);
             shakeAmp = applyCueShake(latestSnap.cues, shakeAmp);
 
@@ -1063,7 +1475,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     (o) =>
       o.organId === "HARPOON_TENDRIL" ||
       o.organId === "RECOIL_SPITTER" ||
-      o.organId === "VOLATILE_BLISTER"
+      o.organId === "VOLATILE_BLISTER" ||
+      o.organId === "BIO_ANCHOR" ||
+      o.organId === "INK_VENT"
   );
 
   const playerHpPct = Math.max(0, Math.min(100, (hud.playerHp / hud.playerMaxHp) * 100));
@@ -1195,8 +1609,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             />
           </div>
 
-          {/* Limb Integrity Pips + Active Surge Status */}
-          <div className="flex items-center justify-between gap-2">
+          {/* Limb Integrity Pips + Active Timed Statuses */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div
               className="flex items-center gap-1"
               title={`Intact Limbs: ${hud.playerIntactLimbs}/${hud.playerTotalLimbs}`}
@@ -1216,10 +1630,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               </span>
             </div>
 
-            {(hud.playerApexSurgeSec > 0 || hud.playerSuperchargeSec > 0) && (
-              <div className="flex items-center gap-2 text-[11px] font-mono font-semibold tabular-nums">
+            {(hud.playerApexSurgeSec > 0 ||
+              hud.playerSuperchargeSec > 0 ||
+              hud.playerSlipstreamSec > 0 ||
+              hud.playerAnchored ||
+              hud.playerDisruptSec > 0 ||
+              hud.playerStaggerSec > 0) && (
+              <div className="flex items-center flex-wrap justify-end gap-x-2 gap-y-0.5 text-[10.5px] font-mono font-semibold tabular-nums">
                 {hud.playerApexSurgeSec > 0 && (
-                  <span className="text-amber-300 flex items-center gap-1 drop-shadow">
+                  <span className="text-amber-300 flex items-center gap-0.5 drop-shadow">
                     <Sparkles className="w-3 h-3" />
                     APEX {hud.playerApexSurgeSec.toFixed(1)}s
                   </span>
@@ -1229,26 +1648,116 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     SURGE {hud.playerSuperchargeSec.toFixed(1)}s
                   </span>
                 )}
+                {hud.playerSlipstreamSec > 0 && (
+                  <span className="text-sky-300 drop-shadow">
+                    SLIPSTREAM {hud.playerSlipstreamSec.toFixed(1)}s
+                  </span>
+                )}
+                {hud.playerAnchored && (
+                  <span className="text-teal-300 drop-shadow">ANCHORED</span>
+                )}
+                {hud.playerDisruptSec > 0 && (
+                  <span className="text-violet-300 drop-shadow">
+                    DISRUPTED {hud.playerDisruptSec.toFixed(1)}s
+                  </span>
+                )}
+                {hud.playerStaggerSec > 0 && (
+                  <span className="text-rose-300 drop-shadow">
+                    STAGGER {hud.playerStaggerSec.toFixed(1)}s
+                  </span>
+                )}
               </div>
             )}
           </div>
 
           {hud.playerOrgans.length > 0 && (
             <div className="flex flex-wrap gap-1">
-              {hud.playerOrgans.map((org) => (
-                <span
-                  key={org.nodeId}
-                  className={`px-1.5 py-0.5 rounded text-[9.5px] font-mono leading-none border ${
-                    org.severed
-                      ? "bg-rose-950/50 border-rose-500/40 text-rose-400/75 line-through"
-                      : org.damaged
-                      ? "bg-amber-950/60 border-amber-400/70 text-amber-200 animate-pulse"
-                      : "bg-slate-900/80 border-slate-700/70 text-slate-300"
-                  }`}
-                >
-                  {org.label}
-                </span>
-              ))}
+              {hud.playerOrgans.map((org) => {
+                const showCd = !org.severed && org.cooldownFrac > 0.02;
+                const showCharge =
+                  !org.severed &&
+                  org.organId === "VOLTAIC_NODE" &&
+                  org.voltaicCharge !== undefined;
+                return (
+                  <span
+                    key={org.nodeId}
+                    className={`relative overflow-hidden px-1.5 py-0.5 rounded text-[9.5px] font-mono tabular-nums leading-none border ${
+                      org.severed
+                        ? "bg-rose-950/50 border-rose-500/40 text-rose-400/75 line-through"
+                        : org.disabled
+                        ? "bg-amber-950/50 border-amber-500/45 text-amber-200/80"
+                        : org.damaged
+                        ? "bg-amber-950/60 border-amber-400/70 text-amber-200 animate-pulse"
+                        : showCd
+                        ? "bg-slate-950/85 border-slate-700/80 text-slate-300"
+                        : "bg-slate-900/85 border-slate-700/75 text-slate-200"
+                    }`}
+                  >
+                    {showCd && (
+                      <span
+                        className="absolute inset-y-0 left-0 pointer-events-none opacity-30"
+                        style={{
+                          width: `${Math.round(org.cooldownFrac * 100)}%`,
+                          backgroundColor: org.disabled ? "#f59e0b" : org.color,
+                        }}
+                      />
+                    )}
+                    {showCharge && (org.voltaicCharge ?? 0) > 0 && (
+                      <span
+                        className="absolute bottom-0 left-0 h-[2px] pointer-events-none bg-sky-300"
+                        style={{ width: `${Math.min(100, org.voltaicCharge ?? 0)}%` }}
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center gap-1">
+                      <span>{org.label}</span>
+                      {showCd && org.cooldownSec >= 0.4 && (
+                        <span className="text-[8.5px] text-slate-400">
+                          {org.cooldownSec.toFixed(1)}s
+                        </span>
+                      )}
+                      {showCharge && (org.voltaicCharge ?? 0) >= 20 && (
+                        <span className="text-[8.5px] text-sky-300">
+                          {org.voltaicCharge}%
+                        </span>
+                      )}
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Side-Aligned Combat Event Ticker (Player Triggers & Limb Losses) */}
+          {showCallouts && !matchEnded && hud.leftFeed.length > 0 && (
+            <div className="mt-1 flex flex-col items-start gap-1">
+              {hud.leftFeed.map((entry) => {
+                const age = Math.max(0, elapsedSec - entry.createdAtSec);
+                const opacity =
+                  age > FEED_LINGER_SEC - 0.75
+                    ? Math.max(0, (FEED_LINGER_SEC - age) / 0.75)
+                    : 1;
+                return (
+                  <div
+                    key={entry.id}
+                    style={{ opacity }}
+                    className={`px-2 py-0.5 rounded-md bg-[#06111c]/82 border text-[11px] font-medium flex items-center gap-1.5 shadow-sm transition-opacity duration-150 ${
+                      entry.isMajor
+                        ? "border-slate-600/80 text-slate-50"
+                        : "border-slate-800/80 text-slate-200"
+                    }`}
+                  >
+                    {entry.organId ? (
+                      <OrganIcon organId={entry.organId} size={13} className="shrink-0" />
+                    ) : (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: entry.accentColor }}
+                      />
+                    )}
+                    <span style={{ color: entry.accentColor }}>{entry.text}</span>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -1348,12 +1857,24 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     />
                   </div>
                   {opp.alive && (
-                    <div className="flex items-center justify-end gap-1.5 text-[10px] font-mono tabular-nums text-slate-400">
+                    <div className="flex items-center justify-end flex-wrap gap-x-1.5 gap-y-0.5 text-[10px] font-mono tabular-nums text-slate-400">
                       {opp.apexSurged && (
                         <span className="text-amber-300 font-semibold">APEX</span>
                       )}
                       {!opp.apexSurged && opp.supercharged && (
                         <span className="text-cyan-300 font-semibold">SURGE</span>
+                      )}
+                      {opp.slipstream && (
+                        <span className="text-sky-300 font-semibold">SLIP</span>
+                      )}
+                      {opp.anchored && (
+                        <span className="text-teal-300 font-semibold">ANCHOR</span>
+                      )}
+                      {opp.disrupted && (
+                        <span className="text-violet-300 font-semibold">DISRUPT</span>
+                      )}
+                      {opp.staggered && (
+                        <span className="text-rose-300 font-semibold">STAGGER</span>
                       )}
                       <span>
                         {opp.intactLimbs}/{opp.totalLimbs} limbs
@@ -1363,6 +1884,48 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 </div>
               );
             })}
+
+            {/* Side-Aligned Combat Event Ticker (Rival Triggers & Limb Losses) */}
+            {showCallouts && !matchEnded && hud.rightFeed.length > 0 && (
+              <div className="mt-1 flex flex-col items-end gap-1">
+                {hud.rightFeed.map((entry) => {
+                  const age = Math.max(0, elapsedSec - entry.createdAtSec);
+                  const opacity =
+                    age > FEED_LINGER_SEC - 0.75
+                      ? Math.max(0, (FEED_LINGER_SEC - age) / 0.75)
+                      : 1;
+                  return (
+                    <div
+                      key={entry.id}
+                      style={{ opacity }}
+                      className={`px-2 py-0.5 rounded-md bg-[#06111c]/82 border text-[11px] font-medium flex items-center gap-1.5 shadow-sm transition-opacity duration-150 ${
+                        entry.isMajor
+                          ? "border-slate-600/80 text-slate-50"
+                          : "border-slate-800/80 text-slate-200"
+                      }`}
+                    >
+                      {entry.subjectTag && (
+                        <span
+                          className="text-[10px] font-mono truncate max-w-[78px]"
+                          style={{ color: entry.subjectColor ?? "#94a3b8" }}
+                        >
+                          {entry.subjectTag}
+                        </span>
+                      )}
+                      <span style={{ color: entry.accentColor }}>{entry.text}</span>
+                      {entry.organId ? (
+                        <OrganIcon organId={entry.organId} size={13} className="shrink-0" />
+                      ) : (
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: entry.accentColor }}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div className="flex flex-col items-end gap-1.5 shrink-0">
@@ -1692,7 +2255,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       {/* Match Outcome Modal */}
       {matchEnded && (
         <div className="absolute inset-0 z-30 bg-[#030910]/80 backdrop-blur-xs flex items-center justify-center p-4 animate-overlay-in">
-          <div className="bg-[#091622] border border-slate-700/90 rounded-2xl p-6 w-[400px] text-center flex flex-col gap-4 shadow-2xl animate-game-in">
+          <div className="bg-[#091622] border border-slate-700/90 rounded-2xl p-6 w-[480px] max-w-[94vw] max-h-[92vh] overflow-y-auto text-center flex flex-col gap-4 shadow-2xl animate-game-in">
             <div className="flex flex-col items-center gap-2">
               {(() => {
                 const isMpSeriesChamp =
@@ -1758,7 +2321,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               <p className="text-sm text-slate-300">{hud.koCause}</p>
             </div>
 
-            <div className="flex items-center justify-center gap-4 text-xs font-mono tabular-nums text-slate-400 py-2.5 border-y border-slate-800/80">
+            <div className="flex items-center justify-center gap-4 text-xs font-mono tabular-nums text-slate-400 py-2 border-y border-slate-800/80">
               <span>{elapsedSec.toFixed(1)}s</span>
               <span>·</span>
               <span>HP {Math.ceil(hud.playerHp)}</span>
@@ -1767,6 +2330,247 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 Limbs {hud.playerIntactLimbs}/{hud.playerTotalLimbs}
               </span>
             </div>
+
+            {/* Post-Match Combat Breakdown & Rival Blueprint Inspector */}
+            {(() => {
+              const statsMap = hud.matchStatsByCreatureId;
+              const localStats = statsMap?.[hud.localCreatureIdResolved];
+              const primaryRivalIdx = (() => {
+                if (inspectableRivals.length === 0) return -1;
+                if (hud.winnerId && hud.winnerId !== activeLocalBlueprint.id && hud.winnerId !== "DRAW") {
+                  const winIdx = inspectableRivals.findIndex(
+                    (r) => r.blueprint.id === hud.winnerId
+                  );
+                  if (winIdx >= 0) return winIdx;
+                }
+                if (statsMap) {
+                  let bestIdx = 0;
+                  let bestDmg = -1;
+                  for (let i = 0; i < inspectableRivals.length; i++) {
+                    const dmg = statsMap[inspectableRivals[i].creatureId]?.damageDealt ?? 0;
+                    if (dmg > bestDmg) {
+                      bestDmg = dmg;
+                      bestIdx = i;
+                    }
+                  }
+                  return bestIdx;
+                }
+                return 0;
+              })();
+              const primaryRival =
+                primaryRivalIdx >= 0 ? inspectableRivals[primaryRivalIdx] : undefined;
+              const rivalStats = primaryRival
+                ? statsMap?.[primaryRival.creatureId]
+                : undefined;
+
+              const topOrgans = (st?: CreatureMatchStats): Array<[OrganId, number]> => {
+                if (!st) return [];
+                return (Object.entries(st.damageByOrgan) as Array<[OrganId, number]>)
+                  .filter(([, v]) => v > 0.5)
+                  .sort((a, b) => b[1] - a[1])
+                  .slice(0, 3);
+              };
+              const playerTop = topOrgans(localStats);
+              const rivalTop = topOrgans(rivalStats);
+              const maxOrganDmg = Math.max(
+                1,
+                playerTop[0]?.[1] ?? 0,
+                rivalTop[0]?.[1] ?? 0
+              );
+
+              const formatProcs = (st?: CreatureMatchStats): Array<[SynergyId, number]> => {
+                if (!st) return [];
+                return (Object.entries(st.synergyProcs) as Array<[SynergyId, number]>)
+                  .filter(([, count]) => count > 0)
+                  .sort((a, b) => b[1] - a[1])
+                  .slice(0, 3);
+              };
+              const playerProcs = formatProcs(localStats);
+              const rivalProcs = formatProcs(rivalStats);
+
+              return (
+                <div className="rounded-xl bg-[#06101a]/90 border border-slate-800/90 px-3.5 py-3 text-left flex flex-col gap-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                      Combat Breakdown
+                    </span>
+                    {primaryRival && (
+                      <button
+                        onClick={() => setInspectedRivalIdx(primaryRivalIdx)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-cyan-500/35 text-[11px] font-medium text-cyan-200 flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <Eye className="w-3.5 h-3.5 text-cyan-300" />
+                        Inspect {inspectableRivals.length > 1 ? "Rivals" : primaryRival.blueprint.name}
+                      </button>
+                    )}
+                  </div>
+
+                  {localStats && (
+                    <>
+                      <div className="grid grid-cols-4 gap-2 text-center py-1.5 rounded-lg bg-slate-950/60 border border-slate-800/70">
+                        <div>
+                          <div className="text-[9.5px] font-mono uppercase text-slate-500">
+                            Damage
+                          </div>
+                          <div className="mt-0.5 text-xs font-mono font-bold tabular-nums text-cyan-200">
+                            {Math.round(localStats.damageDealt)}
+                            {rivalStats && (
+                              <span className="text-slate-500 font-normal">
+                                /{Math.round(rivalStats.damageDealt)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[9.5px] font-mono uppercase text-slate-500">
+                            Max Hit
+                          </div>
+                          <div className="mt-0.5 text-xs font-mono font-bold tabular-nums text-amber-200">
+                            {Math.round(localStats.biggestHit)}
+                            {rivalStats && (
+                              <span className="text-slate-500 font-normal">
+                                /{Math.round(rivalStats.biggestHit)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[9.5px] font-mono uppercase text-slate-500">
+                            Limbs Cut
+                          </div>
+                          <div className="mt-0.5 text-xs font-mono font-bold tabular-nums text-rose-300">
+                            {localStats.limbsSeveredDealt}
+                            {rivalStats && (
+                              <span className="text-slate-500 font-normal">
+                                /{rivalStats.limbsSeveredDealt}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[9.5px] font-mono uppercase text-slate-500">
+                            Healed
+                          </div>
+                          <div className="mt-0.5 text-xs font-mono font-bold tabular-nums text-emerald-300">
+                            {Math.round(localStats.healingDone)}
+                            {rivalStats && (
+                              <span className="text-slate-500 font-normal">
+                                /{Math.round(rivalStats.healingDone)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {(playerTop.length > 0 || rivalTop.length > 0) && (
+                        <div className="grid grid-cols-2 gap-3 text-[11px]">
+                          <div className="flex flex-col gap-1 min-w-0">
+                            <div className="text-[10px] font-mono text-cyan-300/85 truncate">
+                              You · Top Organs
+                            </div>
+                            {playerTop.length > 0 ? (
+                              playerTop.map(([organId, dmg]) => (
+                                <div key={organId} className="flex items-center gap-1.5 min-w-0">
+                                  <OrganIcon organId={organId} size={14} className="shrink-0" />
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                                      <span className="text-slate-200 truncate">
+                                        {ORGAN_SPECS[organId].shortLabel}
+                                      </span>
+                                      <span className="font-mono tabular-nums text-slate-400 shrink-0">
+                                        {Math.round(dmg)}
+                                      </span>
+                                    </div>
+                                    <div className="h-1 rounded-full bg-slate-800/90 overflow-hidden mt-0.5">
+                                      <div
+                                        className="h-full rounded-full"
+                                        style={{
+                                          width: `${Math.max(8, (dmg / maxOrganDmg) * 100)}%`,
+                                          backgroundColor: activeLocalBlueprint.color,
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
+                                </div>
+                              ))
+                            ) : (
+                              <div className="text-[10.5px] text-slate-500">Core rams only</div>
+                            )}
+                          </div>
+
+                          {primaryRival && (
+                            <div className="flex flex-col gap-1 min-w-0">
+                              <div
+                                className="text-[10px] font-mono truncate"
+                                style={{ color: primaryRival.blueprint.color }}
+                              >
+                                {primaryRival.blueprint.name}
+                              </div>
+                              {rivalTop.length > 0 ? (
+                                rivalTop.map(([organId, dmg]) => (
+                                  <div key={organId} className="flex items-center gap-1.5 min-w-0">
+                                    <OrganIcon organId={organId} size={14} className="shrink-0" />
+                                    <div className="flex-1 min-w-0">
+                                      <div className="flex items-center justify-between gap-1 text-[10.5px]">
+                                        <span className="text-slate-200 truncate">
+                                          {ORGAN_SPECS[organId].shortLabel}
+                                        </span>
+                                        <span className="font-mono tabular-nums text-slate-400 shrink-0">
+                                          {Math.round(dmg)}
+                                        </span>
+                                      </div>
+                                      <div className="h-1 rounded-full bg-slate-800/90 overflow-hidden mt-0.5">
+                                        <div
+                                          className="h-full rounded-full"
+                                          style={{
+                                            width: `${Math.max(8, (dmg / maxOrganDmg) * 100)}%`,
+                                            backgroundColor: primaryRival.blueprint.color,
+                                          }}
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                ))
+                              ) : (
+                                <div className="text-[10.5px] text-slate-500">Core rams only</div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {(playerProcs.length > 0 || rivalProcs.length > 0) && (
+                        <div className="pt-1.5 border-t border-slate-800/80 flex flex-col gap-1 text-[10.5px]">
+                          {playerProcs.length > 0 && (
+                            <div className="text-slate-300 truncate">
+                              <span className="font-mono text-amber-300/90 mr-1.5">
+                                Your Synergies:
+                              </span>
+                              {playerProcs
+                                .map(([id, count]) => `${SYNERGY_SPECS[id].name} ×${count}`)
+                                .join(" · ")}
+                            </div>
+                          )}
+                          {rivalProcs.length > 0 && primaryRival && (
+                            <div className="text-slate-400 truncate">
+                              <span
+                                className="font-mono mr-1.5"
+                                style={{ color: primaryRival.blueprint.color }}
+                              >
+                                {primaryRival.blueprint.name}:
+                              </span>
+                              {rivalProcs
+                                .map(([id, count]) => `${SYNERGY_SPECS[id].name} ×${count}`)
+                                .join(" · ")}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              );
+            })()}
 
             {!isMultiplayer && mode === "GAUNTLET" && !playerWon && (() => {
               const remainingHearts = Math.max(0, gauntletHearts - 1);
@@ -2064,6 +2868,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Rival Blueprint Inspector Overlay */}
+      {matchEnded && inspectedRivalIdx !== null && inspectableRivals.length > 0 && (
+        <RivalInspectorModal
+          rivals={inspectableRivals}
+          selectedIndex={inspectedRivalIdx}
+          onSelectIndex={setInspectedRivalIdx}
+          onClose={() => setInspectedRivalIdx(null)}
+        />
       )}
 
       {/* Network Diagnostics Modal */}

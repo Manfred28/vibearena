@@ -31,6 +31,7 @@ import type {
   OrganNode,
   ProjectileKind,
   SimEventCueKind,
+  SynergyId,
   TetherConstraint,
 } from "./types.ts";
 
@@ -86,8 +87,12 @@ export interface OrganHookContext {
     intensity: number,
     radius?: number,
     color?: string,
-    label?: string
+    label?: string,
+    sourceCreatureId?: number,
+    targetCreatureId?: number,
+    organId?: OrganId
   ): void;
+  recordSynergyProc(creatureId: number, synergyId: SynergyId): void;
   requestHitStop(ticks: number): void;
   spawnInkCloud(
     owner: CreatureEntity,
@@ -710,6 +715,9 @@ export function fireBumperBlast(
     applyImpulseToToy(toy, nx * impulse * 0.55 * falloff, ny * impulse * 0.55 * falloff);
   }
 
+  if (opts.overcharged) {
+    ctx.recordSynergyProc(creature.id, "SLINGSHOT_WHIP");
+  }
   ctx.emitCue(
     opts.overcharged ? "SLINGSHOT_BLAST" : "BUMPER_BLAST",
     organ.worldX,
@@ -717,7 +725,10 @@ export function fireBumperBlast(
     opts.overcharged ? 1.25 : 1.05,
     radius,
     spec.accentColor,
-    opts.overcharged ? "WHIP BLAST!" : undefined
+    opts.overcharged ? "WHIP BLAST!" : undefined,
+    creature.id,
+    undefined,
+    "BUMPER_SAC"
   );
 
   if (!opts.fromChain) {
@@ -829,6 +840,9 @@ export function detonateBlister(
     applyImpulseToToy(toy, nx * blastImpulse * 0.45 * falloff, ny * blastImpulse * 0.45 * falloff);
   }
 
+  if (isReactive) {
+    ctx.recordSynergyProc(owner.id, "REACTIVE_CARAPACE");
+  }
   ctx.emitCue(
     isReactive ? "REACTIVE_BLAST" : "BLISTER_EXPLODE",
     organ.worldX,
@@ -836,7 +850,10 @@ export function detonateBlister(
     isReactive ? 1.15 : 1.3,
     radius,
     spec.accentColor,
-    isReactive ? "REACTIVE!" : undefined
+    isReactive ? "REACTIVE!" : undefined,
+    owner.id,
+    undefined,
+    "VOLATILE_BLISTER"
   );
   ctx.requestHitStop(isReactive ? 2 : SIM_CONFIG.blisterHitStopTicks);
 
@@ -1121,6 +1138,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
           other.x + outNx * other.coreRadius,
           other.y + outNy * other.coreRadius
         );
+        ctx.recordSynergyProc(self.id, "SERRATED_RIPPER");
         ctx.emitCue(
           "GRINDER_SHRED",
           event.worldX,
@@ -1128,7 +1146,10 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
           0.95,
           26,
           "#e879f9",
-          "RIPPED!"
+          "RIPPED!",
+          self.id,
+          other.id,
+          "BONE_SPIKE"
         );
       }
 
@@ -1136,6 +1157,12 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       selfOrgan.maxCooldownTicks = spec.cooldownTicks;
       selfOrgan.flashTicks = 10;
       const intensity = Math.min(1.35, event.closingSpeed / 240);
+
+      if (hasPendulumScythe && dealt >= 10) {
+        ctx.recordSynergyProc(self.id, "PENDULUM_SCYTHE");
+      } else if (isSuperheated && dealt >= 10) {
+        ctx.recordSynergyProc(self.id, "SUPERHEATED_LANCE");
+      }
 
       const isSweetSpotCrit = isWhipHit && dealt >= 14;
       ctx.emitCue(
@@ -1151,7 +1178,10 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
             ? "SUPERHEATED!"
             : isSweetSpotCrit
               ? "WHIP CRIT!"
-              : undefined
+              : undefined,
+        self.id,
+        other.id,
+        "BONE_SPIKE"
       );
 
       if (dealt >= 14 && event.closingSpeed >= SIM_CONFIG.heavyImpactHitStopThreshold) {
@@ -1205,6 +1235,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
               jetOrgan.worldX,
               jetOrgan.worldY
             );
+            ctx.recordSynergyProc(self.id, "PINBALL_THRUSTER");
             ctx.emitCue(
               "JET_BURST",
               jetOrgan.worldX,
@@ -1212,7 +1243,10 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
               0.9,
               32,
               "#fde047",
-              "PINBALL!"
+              "PINBALL!",
+              self.id,
+              self.id,
+              "JET_FLAGELLA"
             );
           }
         }
@@ -1403,6 +1437,9 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         }
       }
       organ.flashTicks = 10;
+      if (hasBombLobber) ctx.recordSynergyProc(creature.id, "BOMB_LOBBER");
+      if (hasSiegeMortar) ctx.recordSynergyProc(creature.id, "SIEGE_MORTAR");
+      if (hasAnchoredHowitzer) ctx.recordSynergyProc(creature.id, "ANCHORED_HOWITZER");
       ctx.emitCue(
         "SPITTER_FIRE",
         organ.worldX,
@@ -1416,7 +1453,10 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
             ? "SIEGE!"
             : hasAnchoredHowitzer
               ? "BRACED!"
-              : undefined
+              : undefined,
+        creature.id,
+        undefined,
+        "RECOIL_SPITTER"
       );
     },
   },
@@ -1456,6 +1496,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
           SIM_CONFIG.synergyMeatHookHealPerSec *
           ((spec.grinderTickCooldown ?? 7) / SIM_CONFIG.tickRate);
         ctx.healCreature(self, heal);
+        ctx.recordSynergyProc(self.id, "MEAT_HOOK");
         ctx.emitCue(
           "VAMPIRISM_HEAL",
           self.x,
@@ -1463,7 +1504,10 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
           0.6,
           20,
           "#fb7185",
-          "MEAT HOOK!"
+          "MEAT HOOK!",
+          self.id,
+          self.id,
+          "GRINDER_MAW"
         );
       }
 
@@ -1701,6 +1745,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         organ.maxCooldownTicks = spec.cooldownTicks;
       }
       organ.flashTicks = 12;
+      if (hasWhirlpool) ctx.recordSynergyProc(creature.id, "WHIRLPOOL_GULLET");
       ctx.emitCue(
         "INK_VENT",
         organ.worldX,
@@ -1708,7 +1753,10 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         1.0,
         spec.inkCloudRadius ?? 128,
         spec.accentColor,
-        hasWhirlpool ? "WHIRLPOOL!" : "INK CLOUD!"
+        hasWhirlpool ? "WHIRLPOOL!" : "INK CLOUD!",
+        creature.id,
+        undefined,
+        "INK_VENT"
       );
     },
   },
