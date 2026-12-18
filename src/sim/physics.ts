@@ -951,11 +951,25 @@ export function stepPhysicsSubsteps(
   let maxPenetration = 0;
 
   for (let step = 0; step < SIM_CONFIG.substeps; step++) {
+    const currentLanes = options.currentLanes;
+
     // a. Gather Forces
     for (let i = 0; i < creatures.length; i++) {
       const body = creatures[i];
       if (!body.alive) continue;
       gatherSubstepForces(body, subDt);
+      if (currentLanes && currentLanes.length > 0) {
+        for (let l = 0; l < currentLanes.length; l++) {
+          const lane = currentLanes[l];
+          if (
+            Math.abs(body.x - lane.x) <= lane.halfLength &&
+            Math.abs(body.y - lane.y) <= lane.halfWidth
+          ) {
+            body.forceX += lane.dirX * lane.force;
+            body.forceY += lane.dirY * lane.force;
+          }
+        }
+      }
       if (arenaContainmentEnabled) {
         applyAbyssalCurrentContainment(body, arenaRadius, currentStartRadius);
       } else {
@@ -966,6 +980,18 @@ export function stepPhysicsSubsteps(
     for (let i = 0; i < arenaToys.length; i++) {
       const toy = arenaToys[i];
       if (toy.isStatic || toy.disabledTicks > 0) continue;
+      if (currentLanes && currentLanes.length > 0) {
+        for (let l = 0; l < currentLanes.length; l++) {
+          const lane = currentLanes[l];
+          if (
+            Math.abs(toy.x - lane.x) <= lane.halfLength &&
+            Math.abs(toy.y - lane.y) <= lane.halfWidth
+          ) {
+            toy.forceX += lane.dirX * lane.force * 0.55;
+            toy.forceY += lane.dirY * lane.force * 0.55;
+          }
+        }
+      }
       if (arenaContainmentEnabled) {
         applyToyAbyssalCurrent(toy, currentStartRadius);
       }

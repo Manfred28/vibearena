@@ -706,6 +706,23 @@ export class ParticlePool {
         }
         break;
       }
+      case "WEAPON_CHARGE": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 18,
+          maxRadius: 4,
+          maxLife: 0.17,
+          color: cue.color ?? "#f97316",
+          alpha: 0.85,
+          drag: 1,
+          lineWidth: 2.6,
+        });
+        break;
+      }
       case "SPITTER_FIRE":
       case "ACID_HIT":
       case "SIEGE_HIT": {
