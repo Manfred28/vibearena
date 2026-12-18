@@ -311,16 +311,18 @@ export const SIM_CONFIG = {
   synergyPinballSpinImpulse: 2200,
   synergyRipperSpinImpulse: 4200,
   synergyRipperBonusDamage: 5,
-  synergySiegeSpeedMult: 1.28,
-  synergySiegeKnockbackMult: 1.55,
+  synergySiegeSpeedMult: 1.18,
+  synergySiegeKnockbackMult: 1.22,
   synergySiegeRecoilMult: 0.45,
-  synergySiegeBonusDamage: 4,
+  synergySiegeBonusDamage: 2.5,
+  synergySiegeCooldownMult: 1.3,
 
   // Rule-Bender Core Mutation tuning constants
   mutationCentrifugeMaxMult: 3.0,
   mutationCentrifugeFullSpinRad: 9.0,
   mutationChainReactionCooldownTicks: 90,
   mutationDoubleTapDelayTicks: 10,
+  mutationDoubleTapCooldownMult: 1.45,
   mutationBouncyCoreRestitution: 1.15,
   mutationBouncySlamImpulse: 2800,
   mutationBouncySpinImpulse: 1800,
@@ -630,9 +632,9 @@ export const SYNERGY_SPECS: Record<SynergyId, SynergySpec> = {
     organA: "RECOIL_SPITTER",
     organB: "CHITIN_PLATE",
     color: "#a3e635",
-    shortRule: "Piercing 1.55x KB slug; Bulwark braces 55% recoil",
+    shortRule: "Piercing 1.22x KB slug (1.3x CD); Bulwark braces 55% recoil",
     description:
-      "Spitter launches a heavier, faster piercing slug with 1.55x knockback while the linked Chitin Bulwark braces 55% of the self-recoil.",
+      "Spitter launches a faster piercing slug with 1.22x knockback (+30% cooldown) while the linked Chitin Bulwark braces 55% of the self-recoil.",
   },
 };
 
@@ -664,9 +666,9 @@ export const MUTATION_SPECS: Record<MutationId, MutationSpec> = {
     name: "Double-Tap Reflex",
     shortLabel: "Double-Tap",
     color: "#a3e635",
-    shortRule: "Spitter & Harpoon fire a 2nd shot 10 ticks later",
+    shortRule: "Spitter & Harpoon fire a 2-shot burst (+45% CD)",
     description:
-      "Active Fire weapons (Recoil Spitter, Harpoon Tendril) fire a second follow-up shot 10 ticks later with full Newton's 3rd Law recoil.",
+      "Active Fire weapons (Recoil Spitter, Harpoon Tendril) fire a second follow-up shot 10 ticks later with full Newton's 3rd Law recoil, at +45% reload cooldown.",
   },
   BOUNCY_MEMBRANE: {
     id: "BOUNCY_MEMBRANE",

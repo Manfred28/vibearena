@@ -11,47 +11,67 @@ export interface LabPreset {
 }
 
 function buildSpinBladeOrgans(): OrganNode[] {
-  return [
-    buildAttachedNode({
-      nodeId: "n1",
-      parent: "CORE",
-      organId: "JET_FLAGELLA",
-      attachAngleRad: 0,
-      mountAngleRad: 90 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n2",
-      parent: "CORE",
-      organId: "JET_FLAGELLA",
-      attachAngleRad: 120 * DEG,
-      mountAngleRad: 210 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n3",
-      parent: "CORE",
-      organId: "JET_FLAGELLA",
-      attachAngleRad: -120 * DEG,
-      mountAngleRad: -30 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n4",
-      parent: "CORE",
-      organId: "BONE_SPIKE",
-      attachAngleRad: 60 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n5",
-      parent: "CORE",
-      organId: "BONE_SPIKE",
-      attachAngleRad: 180 * DEG,
-    }),
-    buildAttachedNode({
-      nodeId: "n6",
-      parent: "CORE",
-      organId: "BONE_SPIKE",
-      attachAngleRad: -60 * DEG,
-    }),
-  ];
+  const core: CoreBodyPlanId = "DART";
+  const n1 = buildAttachedNode({
+    nodeId: "n1",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 0,
+    mountAngleRad: 90 * DEG,
+    coreBodyPlan: core,
+  });
+  const n2 = buildAttachedNode({
+    nodeId: "n2",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: 120 * DEG,
+    mountAngleRad: 210 * DEG,
+    coreBodyPlan: core,
+  });
+  const n3 = buildAttachedNode({
+    nodeId: "n3",
+    parent: "CORE",
+    organId: "JET_FLAGELLA",
+    attachAngleRad: -120 * DEG,
+    mountAngleRad: -30 * DEG,
+    coreBodyPlan: core,
+  });
+  const n4 = buildAttachedNode({
+    nodeId: "n4",
+    parent: "CORE",
+    organId: "BONE_SPIKE",
+    attachAngleRad: 60 * DEG,
+    coreBodyPlan: core,
+  });
+  const n5 = buildAttachedNode({
+    nodeId: "n5",
+    parent: "CORE",
+    organId: "BONE_SPIKE",
+    attachAngleRad: 180 * DEG,
+    coreBodyPlan: core,
+  });
+  const n6 = buildAttachedNode({
+    nodeId: "n6",
+    parent: "CORE",
+    organId: "BUMPER_SAC",
+    attachAngleRad: -60 * DEG,
+    coreBodyPlan: core,
+  });
+  const n7 = buildAttachedNode({
+    nodeId: "n7",
+    parent: n4,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 60 * DEG,
+    coreBodyPlan: core,
+  });
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
+    parent: n5,
+    organId: "BONE_SPIKE",
+    attachAngleRad: 180 * DEG,
+    coreBodyPlan: core,
+  });
+  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 17 Biomass
 }
 
 function buildSiegeMortarOrgans(): OrganNode[] {
@@ -73,15 +93,15 @@ function buildSiegeMortarOrgans(): OrganNode[] {
   });
   const n3 = buildAttachedNode({
     nodeId: "n3",
-    parent: n2,
-    organId: "VOLATILE_BLISTER",
-    attachAngleRad: -48 * DEG,
+    parent: "CORE",
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: -42 * DEG,
     coreBodyPlan: core,
   });
   const n4 = buildAttachedNode({
     nodeId: "n4",
     parent: "CORE",
-    organId: "BUMPER_SAC",
+    organId: "BONE_SPIKE",
     attachAngleRad: -78 * DEG,
     coreBodyPlan: core,
   });
@@ -192,9 +212,8 @@ function buildAbyssalMawOrgans(): OrganNode[] {
   const n3 = buildAttachedNode({
     nodeId: "n3",
     parent: "CORE",
-    organId: "HARPOON_TENDRIL",
-    attachAngleRad: -48 * DEG,
-    mountAngleRad: -8 * DEG,
+    organId: "CALCIFIED_SPINE",
+    attachAngleRad: -52 * DEG,
     coreBodyPlan: core,
   });
   const n4 = buildAttachedNode({
@@ -467,14 +486,14 @@ function buildLabPresets(): LabPreset[] {
     },
     {
       label: "Spin Blade",
-      description: "Drifter (12 Bio) · Tri-jet Beyblade spinner with 3 radial Bone Spikes",
+      description: "Dart (17 Bio) · Tri-jet Beyblade with Superheated Lance, Pinball Thruster, and Centrifuge Overclock",
       bp: {
         id: "player-spin",
         name: "Abyssal Cyclone",
         color: "#22d3ee",
-        coreBodyPlan: "DRIFTER",
+        coreBodyPlan: "DART",
         organs: buildSpinBladeOrgans(),
-        mutations: [],
+        mutations: ["CENTRIFUGE_OVERCLOCK"],
       },
     },
     {
@@ -499,7 +518,7 @@ function buildLabPresets(): LabPreset[] {
     },
     {
       label: "Siege Mortar",
-      description: "Drifter (18 Bio) · Bulwark-braced Siege Mortar + Bomb Lobber artillery with Double-Tap Reflex",
+      description: "Drifter (16 Bio) · Bulwark-braced piercing Siege Mortar artillery with Double-Tap Reflex",
       bp: {
         id: "player-siege-mortar",
         name: "Siege Nautilus",
@@ -523,7 +542,7 @@ function buildLabPresets(): LabPreset[] {
     },
     {
       label: "Abyssal Maw",
-      description: "Leviathan (21 Bio) · Twin Harpoon Meat Hook + Serrated Ripper shredder with Gravity Stomach",
+      description: "Leviathan (19 Bio) · Harpoon Meat Hook + Serrated Ripper shredder with Gravity Stomach",
       bp: {
         id: "player-abyssal-maw",
         name: "Abyssal Maw",
@@ -547,14 +566,14 @@ function buildLabPresets(): LabPreset[] {
     },
     {
       label: "Hydra Flail",
-      description: "Drifter (18 Bio) · Twin depth-3 Spine whip arms + Serrated Maw prow with Current Rider",
+      description: "Drifter (18 Bio) · Twin depth-3 Spine whip arms + Serrated Maw prow with Kinetic Vampirism",
       bp: {
         id: "player-hydra-flail",
         name: "Hydra Flail",
         color: "#22d3ee",
         coreBodyPlan: "DRIFTER",
         organs: buildHydraFlailOrgans(),
-        mutations: ["RIM_WALKER"],
+        mutations: ["KINETIC_VAMPIRISM"],
       },
     },
     {
