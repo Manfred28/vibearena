@@ -280,6 +280,21 @@ export const SIM_CONFIG = {
   passiveImpactDamageScale: 0.025,
   spikeContactCooldownTicks: 10,
 
+  // Melee Clarity: Chitin Armor-Crack & Turn-Stagger
+  chitinCrackRawDamageThreshold: 15.5, // Heavy hit raw damage before 75% DR to crack & wrench a Bulwark
+  chitinCrackTurnStaggerTicks: 18,     // 0.30s rotational stagger opening a flank window
+  chitinCrackTurnTorqueMult: 0.22,     // 22% turn torque while staggered
+  chitinCrackSpinImpulse: 1800,        // Tangential wrench impulse turning struck Bulwark aside
+  chitinMawArmorShredMult: 1.5,        // Leviathan Maw chews 1.5x harder into Chitin Bulwark HP
+
+  // Open-Water Wake Slipstream Drafting
+  wakeMinSpeed: 190,                 // Creatures faster than 190 px/s leave a hydrodynamic wake
+  wakeSampleIntervalTicks: 3,        // Sample every 3 ticks (20 Hz)
+  wakeLifetimeTicks: 42,             // 0.70s wake ribbon lifetime
+  wakeCaptureRadius: 56,             // Capture radius around wake sample
+  wakeSlipstreamThrustMult: 1.14,    // Subtle +14% thrust while drafting an opponent's wake
+  wakeSlipstreamHoldTicks: 10,       // Smooth 10-tick grace while drafting
+
   // Spawn geometry
   duelSpawnDistance: 275,          // 550px apart so mid-water Reef Rocks & flanking approaches matter immediately
   ffaSpawnDistance: 350,

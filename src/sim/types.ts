@@ -232,6 +232,8 @@ export interface CreatureEntity {
   superchargeTicks: number;     // 5s Bloom Supercharge (+30% thrust & cooldown speed)
   apexSurgeTicks: number;       // 10s Apex Bloom Surge (+45% damage + +30% thrust)
   recentBlastHitTicks: number;  // Tracks 20-tick AoE blast dampening window
+  turnStaggerTicks: number;     // Brief turn-torque stagger after a heavy Chitin Armor Crack
+  slipstreamTicks: number;      // Active hydrodynamic wake-drafting boost window
   hitFlashTicks: number;
   wobblePhase: number;
   wobbleAmp: number;
@@ -277,6 +279,7 @@ export type SimEventCueKind =
   | "COLLISION_THUD"
   | "SPIKE_HIT"
   | "SUPERHEATED_HIT"
+  | "MELEE_CRIT"
   | "BUMPER_BOING"
   | "BUMPER_BLAST"
   | "SLINGSHOT_BLAST"
@@ -293,6 +296,7 @@ export type SimEventCueKind =
   | "MINE_EXPLODE"
   | "REEF_BOUNCE"
   | "CHITIN_BLOCK"
+  | "ARMOR_CRACK"
   | "FLESH_HIT"
   | "GRAVITY_PULL"
   | "CHAIN_TRIGGER"

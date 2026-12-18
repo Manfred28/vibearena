@@ -197,6 +197,8 @@ export function createCreatureEntity(params: {
     superchargeTicks: 0,
     apexSurgeTicks: 0,
     recentBlastHitTicks: 0,
+    turnStaggerTicks: 0,
+    slipstreamTicks: 0,
     hitFlashTicks: 0,
     wobblePhase: (params.id * 1.37) % (Math.PI * 2),
     wobbleAmp: 0.04,
@@ -631,12 +633,16 @@ export function applyCoreControlForces(
     );
   }
 
+  const staggerTurnMult =
+    body.turnStaggerTicks > 0 ? SIM_CONFIG.chitinCrackTurnTorqueMult : 1;
+
   // Rotational Control: Manual Q/E override OR Mouse-Aim PD Torque OR Keyboard Auto-Aim
   if (Math.abs(turn) >= 0.01) {
     const tau =
       turn *
       SIM_CONFIG.coreSteerTorque *
       body.turnTorqueMult *
+      staggerTurnMult *
       inertiaScale *
       (body.isClone ? 0.55 : 1);
     applyTorque(body, tau);
@@ -662,8 +668,9 @@ export function applyCoreControlForces(
         const rawTau =
           body.momentOfInertia *
           (wn * wn * angleErr - 2 * zeta * wn * body.angularVelocity) *
+          staggerTurnMult *
           (body.isClone ? 0.65 : 1);
-        const maxTau = SIM_CONFIG.maxMouseTurnTorque * body.turnTorqueMult;
+        const maxTau = SIM_CONFIG.maxMouseTurnTorque * body.turnTorqueMult * staggerTurnMult;
         const clampedTau = Math.max(-maxTau, Math.min(maxTau, rawTau));
         applyTorque(body, clampedTau);
       }
@@ -692,10 +699,12 @@ export function applyCoreControlForces(
         (angleErr * SIM_CONFIG.directionalAutoFaceKp -
           body.angularVelocity * SIM_CONFIG.directionalAutoFaceKd) *
         body.turnTorqueMult *
+        staggerTurnMult *
         inertiaScale *
         spinFade *
         (body.isClone ? 0.6 : 1);
-      const maxTau = SIM_CONFIG.coreSteerTorque * 1.75 * body.turnTorqueMult * inertiaScale;
+      const maxTau =
+        SIM_CONFIG.coreSteerTorque * 1.75 * body.turnTorqueMult * staggerTurnMult * inertiaScale;
       const clampedTau = Math.max(-maxTau, Math.min(maxTau, rawTau));
       applyTorque(body, clampedTau);
     }

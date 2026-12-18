@@ -919,6 +919,102 @@ export class ParticlePool {
         }
         break;
       }
+      case "ARMOR_CRACK": {
+        // Bold amber-gold fracture shock ring + bright core glint + flying chitin shards
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 8,
+          maxRadius: 48,
+          maxLife: 0.28,
+          color: "#f59e0b",
+          alpha: 0.95,
+          drag: 1,
+          lineWidth: 4.2,
+        });
+        this.spawn({
+          kind: "GLINT",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 18,
+          maxRadius: 24,
+          maxLife: 0.22,
+          color: "#fef08a",
+          alpha: 0.98,
+          drag: 1,
+          lineWidth: 2.8,
+        });
+        for (let i = 0; i < 18; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 160 + this.rand() * 270;
+          this.spawn({
+            kind: "SPARK",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.8,
+            maxLife: 0.28 + this.rand() * 0.14,
+            color: i % 3 === 0 ? "#fef08a" : i % 3 === 1 ? "#f59e0b" : "#cbd5e1",
+            alpha: 0.98,
+            drag: 0.86,
+          });
+        }
+        break;
+      }
+      case "MELEE_CRIT": {
+        // High-energy golden sweet-spot whip-crit burst
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 8,
+          maxRadius: 44,
+          maxLife: 0.24,
+          color: "#fde047",
+          alpha: 0.92,
+          drag: 1,
+          lineWidth: 3.6,
+        });
+        this.spawn({
+          kind: "GLINT",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 17,
+          maxRadius: 22,
+          maxLife: 0.2,
+          color: "#ffffff",
+          alpha: 0.98,
+          drag: 1,
+          lineWidth: 2.5,
+        });
+        for (let i = 0; i < 16; i++) {
+          const a = this.rand() * Math.PI * 2;
+          const spd = 170 + this.rand() * 250;
+          this.spawn({
+            kind: "SPARK",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.5,
+            maxLife: 0.24 + this.rand() * 0.12,
+            color: i % 2 === 0 ? "#fde047" : "#ffffff",
+            alpha: 0.96,
+            drag: 0.85,
+          });
+        }
+        break;
+      }
       case "FLESH_HIT": {
         // Glossy bioluminescent ichor & amber droplets for fleshy limb/Core hits
         const count = Math.min(13, Math.max(7, Math.round(6 + cue.intensity * 6)));

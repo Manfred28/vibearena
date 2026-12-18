@@ -39,6 +39,7 @@ const CUE_KINDS: readonly SimEventCueKind[] = [
   "COLLISION_THUD",
   "SPIKE_HIT",
   "SUPERHEATED_HIT",
+  "MELEE_CRIT",
   "BUMPER_BOING",
   "BUMPER_BLAST",
   "SLINGSHOT_BLAST",
@@ -55,6 +56,7 @@ const CUE_KINDS: readonly SimEventCueKind[] = [
   "MINE_EXPLODE",
   "REEF_BOUNCE",
   "CHITIN_BLOCK",
+  "ARMOR_CRACK",
   "FLESH_HIT",
   "GRAVITY_PULL",
   "CHAIN_TRIGGER",
@@ -88,6 +90,8 @@ const FLAG_IN_CURRENT = 1 << 1;
 const FLAG_LAST_BOOST = 1 << 2;
 const FLAG_IS_PLAYER = 1 << 3;
 const FLAG_IS_HUMAN = 1 << 4;
+const FLAG_TURN_STAGGER = 1 << 5;
+const FLAG_SLIPSTREAM = 1 << 6;
 
 export interface PackedCreatureMeta {
   id: number;
@@ -313,6 +317,8 @@ export class SnapshotPacker {
       if (c.lastBoost) flags |= FLAG_LAST_BOOST;
       if (c.isPlayer) flags |= FLAG_IS_PLAYER;
       if (c.isHuman) flags |= FLAG_IS_HUMAN;
+      if (c.turnStaggerTicks > 0) flags |= FLAG_TURN_STAGGER;
+      if (c.slipstreamTicks > 0) flags |= FLAG_SLIPSTREAM;
 
       const organsCompact: PackedOrganTuple[] = c.organs.map((o) => [
         r1(o.hp),
@@ -598,6 +604,8 @@ export class SnapshotUnpacker {
         superchargeTicks,
         apexSurgeTicks,
         recentBlastHitTicks: 0,
+        turnStaggerTicks: (flags & FLAG_TURN_STAGGER) !== 0 ? 1 : 0,
+        slipstreamTicks: (flags & FLAG_SLIPSTREAM) !== 0 ? 1 : 0,
         hitFlashTicks,
         wobblePhase,
         wobbleAmp,

@@ -127,6 +127,14 @@ export class ArenaSimulation {
   private cooldownFractions = new Map<string, number>();
   private apexBloomSpawned = false;
   private playerDamageByEnemyOrgan: Partial<Record<OrganId, number>> = {};
+  private wakeNodes: Array<{
+    ownerId: number;
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    ticksRemaining: number;
+  }> = [];
 
   constructor(spawns: CreatureSpawnSpec[], options: ArenaInitOptions) {
     this.seed = (options.seed >>> 0) || 1;
@@ -622,6 +630,8 @@ export class ArenaSimulation {
 
     let hitOrgan: MountedOrganState | null = null;
     let blockedByChitin = false;
+    let armorCracked = false;
+    const preMitigationDamage = finalDamage;
     if (hitPart.kind === "ORGAN" && hitPart.organIndex !== null && hitPart.organId !== null) {
       const organ = target.organs[hitPart.organIndex];
       const plugin = ORGAN_PLUGINS[hitPart.organId];
@@ -638,15 +648,54 @@ export class ArenaSimulation {
           );
           if (reduced < finalDamage) {
             blockedByChitin = true;
-            this.emitCue(
-              "CHITIN_BLOCK",
-              organ.worldX,
-              organ.worldY,
-              Math.min(1, finalDamage / 25),
-              24,
-              ORGAN_SPECS.CHITIN_PLATE.accentColor,
-              finalDamage >= 10 ? "BLOCKED" : undefined
-            );
+            if (preMitigationDamage >= SIM_CONFIG.chitinCrackRawDamageThreshold) {
+              armorCracked = true;
+              target.turnStaggerTicks = Math.max(
+                target.turnStaggerTicks,
+                SIM_CONFIG.chitinCrackTurnStaggerTicks
+              );
+              // Wrench the struck Bulwark aside tangentially to physically pry open a flank window
+              const rx = organ.worldX - target.x;
+              const ry = organ.worldY - target.y;
+              const rLen = Math.hypot(rx, ry) || 1;
+              const inX = organ.worldX - sourceX;
+              const inY = organ.worldY - sourceY;
+              const inLen = Math.hypot(inX, inY) || 1;
+              const cross = rx * (inY / inLen) - ry * (inX / inLen);
+              const spinSign = cross >= 0 ? 1 : -1;
+              const tangX = (-ry / rLen) * spinSign;
+              const tangY = (rx / rLen) * spinSign;
+              const wrenchMag =
+                SIM_CONFIG.chitinCrackSpinImpulse *
+                Math.min(1.4, preMitigationDamage / SIM_CONFIG.chitinCrackRawDamageThreshold);
+              applyImpulseAtWorldPoint(
+                target,
+                tangX * wrenchMag,
+                tangY * wrenchMag,
+                organ.worldX,
+                organ.worldY
+              );
+              this.hitStopTicks = Math.max(this.hitStopTicks, 2);
+              this.emitCue(
+                "ARMOR_CRACK",
+                organ.worldX,
+                organ.worldY,
+                Math.min(1.25, preMitigationDamage / 20),
+                32,
+                "#f59e0b",
+                "CRACK!"
+              );
+            } else {
+              this.emitCue(
+                "CHITIN_BLOCK",
+                organ.worldX,
+                organ.worldY,
+                Math.min(0.95, preMitigationDamage / 25),
+                22,
+                ORGAN_SPECS.CHITIN_PLATE.accentColor,
+                preMitigationDamage >= 8 ? "BLOCKED" : undefined
+              );
+            }
           }
           finalDamage = reduced;
         }
@@ -658,10 +707,14 @@ export class ArenaSimulation {
 
     // Breakable Limbs Damage Split: 75% to limb HP (boosted by Spike whip / Maw 1.35x!), 25% bleed to core HP
     if (hitOrgan) {
-      const limbDmg = finalDamage * SIM_CONFIG.limbDamageShare * organDamageMult;
+      const armorShredMult =
+        blockedByChitin && sourceOrganId === "GRINDER_MAW"
+          ? SIM_CONFIG.chitinMawArmorShredMult
+          : 1;
+      const limbDmg = finalDamage * SIM_CONFIG.limbDamageShare * organDamageMult * armorShredMult;
       coreDamage = finalDamage * SIM_CONFIG.limbCoreBleedShare;
       hitOrgan.hp = Math.max(0, hitOrgan.hp - limbDmg);
-      hitOrgan.flashTicks = Math.max(hitOrgan.flashTicks, 8);
+      hitOrgan.flashTicks = Math.max(hitOrgan.flashTicks, armorCracked ? 14 : 8);
     }
 
     // Track enemy organ dealing damage to player for Gauntlet Nemesis Hint
@@ -686,15 +739,18 @@ export class ArenaSimulation {
     target.hitFlashTicks = Math.max(target.hitFlashTicks, 7);
     target.wobbleAmp = Math.min(0.26, target.wobbleAmp + Math.min(0.14, finalDamage * 0.0045));
 
-    if (finalDamage >= 8) {
+    // 3-tier readable damage callout: muted slate on Chitin block, crisp white on clean hit, bright amber/gold on heavy hit
+    const calloutMin = blockedByChitin ? 3 : 6;
+    if (finalDamage >= calloutMin) {
+      const isHeavyHit = !blockedByChitin && finalDamage >= 18;
       this.emitCue(
         "CALLOUT",
         hitOrgan ? hitOrgan.worldX : target.x,
         (hitOrgan ? hitOrgan.worldY : target.y) - 18,
-        Math.min(1.2, finalDamage / 25),
+        blockedByChitin ? 0.65 : Math.min(1.3, finalDamage / 22),
         0,
-        finalDamage >= 22 ? "#f97316" : "#f8fafc",
-        `-${Math.round(finalDamage)}`
+        blockedByChitin ? "#94a3b8" : isHeavyHit ? "#fbbf24" : "#f8fafc",
+        isHeavyHit ? `-${Math.round(finalDamage)}!` : `-${Math.round(finalDamage)}`
       );
     }
 
@@ -1173,6 +1229,19 @@ export class ArenaSimulation {
       }
     }
 
+    // 2b. Age and prune hydrodynamic wake nodes
+    if (this.wakeNodes.length > 0) {
+      let writeIdx = 0;
+      for (let i = 0; i < this.wakeNodes.length; i++) {
+        const wn = this.wakeNodes[i];
+        wn.ticksRemaining--;
+        if (wn.ticksRemaining > 0) {
+          this.wakeNodes[writeIdx++] = wn;
+        }
+      }
+      this.wakeNodes.length = writeIdx;
+    }
+
     // 3. Tick creature timers, buffs, Mitosis clones, & active organ triggers
     const hookCtx = this.createHookContext();
 
@@ -1196,8 +1265,42 @@ export class ArenaSimulation {
       if (c.superchargeTicks > 0) c.superchargeTicks--;
       if (c.apexSurgeTicks > 0) c.apexSurgeTicks--;
       if (c.recentBlastHitTicks > 0) c.recentBlastHitTicks--;
+      if (c.turnStaggerTicks > 0) c.turnStaggerTicks--;
+      if (c.slipstreamTicks > 0) c.slipstreamTicks--;
 
       const speed = Math.hypot(c.vx, c.vy);
+      if (
+        !c.isClone &&
+        speed >= SIM_CONFIG.wakeMinSpeed &&
+        this.tick % SIM_CONFIG.wakeSampleIntervalTicks === 0
+      ) {
+        const ux = c.vx / speed;
+        const uy = c.vy / speed;
+        this.wakeNodes.push({
+          ownerId: c.id,
+          x: c.x - ux * c.coreRadius,
+          y: c.y - uy * c.coreRadius,
+          vx: ux,
+          vy: uy,
+          ticksRemaining: SIM_CONFIG.wakeLifetimeTicks,
+        });
+      }
+      if (!c.isClone && speed >= 60 && this.wakeNodes.length > 0) {
+        const ux = c.vx / speed;
+        const uy = c.vy / speed;
+        const capR = SIM_CONFIG.wakeCaptureRadius + c.coreRadius * 0.5;
+        const capRSq = capR * capR;
+        for (let w = 0; w < this.wakeNodes.length; w++) {
+          const wn = this.wakeNodes[w];
+          if (wn.ownerId === c.id) continue;
+          const dx = c.x - wn.x;
+          const dy = c.y - wn.y;
+          if (dx * dx + dy * dy <= capRSq && ux * wn.vx + uy * wn.vy > 0.25) {
+            c.slipstreamTicks = SIM_CONFIG.wakeSlipstreamHoldTicks;
+            break;
+          }
+        }
+      }
       c.wobblePhase += 0.14 + Math.min(0.28, speed * 0.0005);
       c.wobbleAmp = Math.max(0.035, c.wobbleAmp * 0.92);
 

@@ -929,14 +929,19 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       selfOrgan.flashTicks = 10;
       const intensity = Math.min(1.35, event.closingSpeed / 240);
 
+      const isSweetSpotCrit = isWhipHit && dealt >= 14;
       ctx.emitCue(
-        isSuperheated ? "SUPERHEATED_HIT" : "SPIKE_HIT",
+        isSuperheated ? "SUPERHEATED_HIT" : isSweetSpotCrit ? "MELEE_CRIT" : "SPIKE_HIT",
         event.worldX,
         event.worldY,
-        isSuperheated ? Math.max(1.1, intensity) : intensity,
-        isSuperheated ? 40 : 28,
-        isSuperheated ? "#38bdf8" : isWhipHit ? "#fde047" : spec.accentColor,
-        isSuperheated ? "SUPERHEATED!" : isWhipHit ? "WHIP CRIT!" : undefined
+        isSuperheated || isSweetSpotCrit ? Math.max(1.1, intensity) : intensity,
+        isSuperheated ? 40 : isSweetSpotCrit ? 36 : 24,
+        isSuperheated ? "#38bdf8" : isSweetSpotCrit ? "#fde047" : spec.accentColor,
+        isSuperheated && dealt >= 10
+          ? "SUPERHEATED!"
+          : isSweetSpotCrit
+            ? "WHIP CRIT!"
+            : undefined
       );
 
       if (dealt >= 14 && event.closingSpeed >= SIM_CONFIG.heavyImpactHitStopThreshold) {

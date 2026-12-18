@@ -218,6 +218,18 @@ export class SoundEngine {
       case "CHITIN_BLOCK":
         if (this.canTrigger(cue.kind, 0.06)) this.synthChitinKnock(gainScale);
         break;
+      case "ARMOR_CRACK":
+        if (this.canTrigger(cue.kind, 0.07)) {
+          this.synthChitinKnock(gainScale * 1.15);
+          this.synthLimbSever(gainScale * 0.65);
+        }
+        break;
+      case "MELEE_CRIT":
+        if (this.canTrigger(cue.kind, 0.07)) {
+          this.synthSpikeClang(gainScale * 1.25);
+          this.synthFleshHit(gainScale * 0.72);
+        }
+        break;
       case "FLESH_HIT":
         if (this.canTrigger(cue.kind, 0.07)) this.synthFleshHit(gainScale * 0.82);
         break;

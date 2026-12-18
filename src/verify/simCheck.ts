@@ -1776,8 +1776,107 @@ function checkInvariant20ArchetypeCounterplayCoverage(): InvariantResult {
   };
 }
 
+function checkInvariant21ArmorCrackAndWakeSlipstream(): InvariantResult {
+  // Part A: High-speed Bone Spike strike into Chitin Bulwark triggers ARMOR_CRACK, turnStaggerTicks, and angular wrench
+  const attackerBp: CreatureBlueprint = {
+    id: "crack-attacker",
+    name: "Crack Attacker",
+    color: "#22d3ee",
+    coreBodyPlan: "DART",
+    organs: [
+      buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "BONE_SPIKE", attachAngleRad: 0, coreBodyPlan: "DART" }),
+      buildAttachedNode({ nodeId: "n2", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: 180 * DEG, coreBodyPlan: "DART" }),
+    ],
+    mutations: [],
+  };
+  const defenderBp: CreatureBlueprint = {
+    id: "crack-defender",
+    name: "Crack Defender",
+    color: "#94a3b8",
+    coreBodyPlan: "DRIFTER",
+    organs: [
+      buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "CHITIN_PLATE", attachAngleRad: 25 * DEG, coreBodyPlan: "DRIFTER" }),
+    ],
+    mutations: [],
+  };
+
+  const crackSim = new ArenaSimulation(
+    [
+      { blueprint: attackerBp, isPlayer: false, x: -72, y: 0, angle: 0 },
+      { blueprint: defenderBp, isPlayer: false, x: 40, y: 0, angle: Math.PI },
+    ],
+    { seed: 2101, enableArenaToys: false, enableBlooms: false }
+  );
+  crackSim.creatures[0].vx = 360;
+  let sawArmorCrack = false;
+  let sawStagger = false;
+  let peakDefenderOmega = 0;
+
+  for (let t = 0; t < 25; t++) {
+    const snap = crackSim.step({
+      [crackSim.creatures[0].id]: { ...EMPTY_INPUT, moveX: 1, boost: true },
+      [crackSim.creatures[1].id]: EMPTY_INPUT,
+    });
+    if (snap.cues.some((c) => c.kind === "ARMOR_CRACK")) sawArmorCrack = true;
+    const def = snap.creatures[1];
+    if (def.turnStaggerTicks > 0) sawStagger = true;
+    peakDefenderOmega = Math.max(peakDefenderOmega, Math.abs(def.angularVelocity));
+  }
+
+  // Part B: Pursuer moving in a fast leader's wake catches slipstreamTicks and accelerates faster than solo baseline
+  const runnerBp: CreatureBlueprint = {
+    id: "wake-runner",
+    name: "Wake Runner",
+    color: "#38bdf8",
+    coreBodyPlan: "DART",
+    organs: [
+      buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "JET_FLAGELLA", attachAngleRad: 180 * DEG, coreBodyPlan: "DART" }),
+    ],
+    mutations: [],
+  };
+
+  const draftSim = new ArenaSimulation(
+    [
+      { blueprint: { ...runnerBp, id: "wake-leader" }, isPlayer: false, x: 0, y: 0, angle: 0 },
+      { blueprint: { ...runnerBp, id: "wake-pursuer" }, isPlayer: false, x: -75, y: 0, angle: 0 },
+    ],
+    { seed: 2102, enableArenaToys: false, enableBlooms: false }
+  );
+  draftSim.creatures[0].vx = 280;
+  draftSim.creatures[1].vx = 180;
+
+  const soloSim = new ArenaSimulation(
+    [{ blueprint: { ...runnerBp, id: "wake-solo" }, isPlayer: false, x: -75, y: 0, angle: 0 }],
+    { seed: 2102, enableArenaToys: false, enableBlooms: false }
+  );
+  soloSim.creatures[0].vx = 180;
+
+  let sawSlipstream = false;
+  for (let t = 0; t < 35; t++) {
+    draftSim.step({
+      [draftSim.creatures[0].id]: { ...EMPTY_INPUT, moveX: 1 },
+      [draftSim.creatures[1].id]: { ...EMPTY_INPUT, moveX: 1 },
+    });
+    soloSim.step({
+      [soloSim.creatures[0].id]: { ...EMPTY_INPUT, moveX: 1 },
+    });
+    if (draftSim.creatures[1].slipstreamTicks > 0) sawSlipstream = true;
+  }
+
+  const draftVx = draftSim.creatures[1].vx;
+  const soloVx = soloSim.creatures[0].vx;
+  const fasterInWake = draftVx > soloVx + 4;
+  const passed = sawArmorCrack && sawStagger && peakDefenderOmega > 0.2 && sawSlipstream && fasterInWake;
+
+  return {
+    name: "21. Chitin Armor-Crack Turn-Stagger & Wake Slipstream Proof",
+    passed,
+    detail: `crack=${sawArmorCrack}, stagger=${sawStagger}, def|ω|=${peakDefenderOmega.toFixed(2)}, slipstream=${sawSlipstream}, draftVx=${draftVx.toFixed(1)} vs soloVx=${soloVx.toFixed(1)}`,
+  };
+}
+
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (20 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (21 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -1798,6 +1897,7 @@ function main(): void {
   const r18 = checkInvariant18BombLobberMeleeCounterplay();
   const r19 = checkInvariant19ModuleRegistryAndSmoke();
   const r20 = checkInvariant20ArchetypeCounterplayCoverage();
+  const r21 = checkInvariant21ArmorCrackAndWakeSlipstream();
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
@@ -1810,9 +1910,10 @@ function main(): void {
       r12.passed &&
       r18.passed &&
       r19.passed &&
-      r20.passed,
+      r20.passed &&
+      r21.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 20 unit proofs and 100+ open-water matches"
+      ? "0 NaN/Infinity values across all 21 unit proofs and 100+ open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -1837,6 +1938,7 @@ function main(): void {
     r18,
     r19,
     r20,
+    r21,
   ];
 
   let allPassed = true;
@@ -1849,7 +1951,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 20 PHYSICS, MODULE, ARCHETYPE, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 21 PHYSICS, MODULE, ARCHETYPE, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

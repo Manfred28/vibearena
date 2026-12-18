@@ -1030,6 +1030,42 @@ function drawCreature(
     ctx.restore();
   }
 
+  // 0c. Chitin Armor-Crack turn-stagger indicator (open flank window!)
+  if (creature.turnStaggerTicks > 0) {
+    const pulse = 0.55 + Math.sin(timeSec * 28) * 0.25;
+    ctx.save();
+    ctx.translate(creature.x, creature.y);
+    ctx.strokeStyle = `rgba(245, 158, 11, ${pulse.toFixed(2)})`;
+    ctx.lineWidth = 3.2;
+    ctx.setLineDash([7, 7]);
+    ctx.rotate(-timeSec * 5.2);
+    ctx.beginPath();
+    ctx.arc(0, 0, creature.coreRadius + 13, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  // 0d. Hydrodynamic Wake Slipstream drafting streamlines
+  if (creature.slipstreamTicks > 0) {
+    const spd = Math.hypot(creature.vx, creature.vy);
+    const velAng = spd > 10 ? Math.atan2(creature.vy, creature.vx) : creature.angle;
+    ctx.save();
+    ctx.translate(creature.x, creature.y);
+    ctx.rotate(velAng);
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    for (const side of [-1, 1]) {
+      const yOff = side * (creature.coreRadius + 7);
+      ctx.beginPath();
+      ctx.moveTo(creature.coreRadius * 0.4, yOff);
+      ctx.lineTo(-creature.coreRadius * 0.9, yOff + side * 4);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
   // 1a. Smooth Tapered Organic Root-Collar Seams linking parent -> child branching nodes
   const organByNodeId = new Map<string, MountedOrganState>();
   const activeConduitSpineIds = new Set<string>();
@@ -2500,6 +2536,8 @@ export function renderBlueprintPreviewCanvas(
     superchargeTicks: 0,
     apexSurgeTicks: 0,
     recentBlastHitTicks: 0,
+    turnStaggerTicks: 0,
+    slipstreamTicks: 0,
     hitFlashTicks: 0,
     wobblePhase: timeSec * 3,
     wobbleAmp: 0.045,

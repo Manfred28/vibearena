@@ -64,6 +64,9 @@ export function getCreatureThrustMultiplier(creature: CreatureEntity): number {
   if (creature.apexSurgeTicks > 0) {
     mult *= SIM_CONFIG.apexSurgeThrustMult;
   }
+  if (creature.slipstreamTicks > 0) {
+    mult *= SIM_CONFIG.wakeSlipstreamThrustMult;
+  }
   return mult;
 }
 
