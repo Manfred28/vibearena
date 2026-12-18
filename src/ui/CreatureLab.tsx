@@ -2920,7 +2920,16 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
       </div>
 
       {/* Centered Roguelite Overlays (Core Hull Selection & Evolution Draft) */}
-      {showCorePicker && <CorePlanOverlay onSelectCorePlan={onSelectCorePlan} />}
+      {showCorePicker && (
+        <CorePlanOverlay
+          subtitle={
+            multiplayerContext?.draft
+              ? `Multiplayer Draft · ${multiplayerContext.draft.series.totalRounds} Rounds · Starter: 1 Bone Spike + 2 Jet Flagella`
+              : undefined
+          }
+          onSelectCorePlan={onSelectCorePlan}
+        />
+      )}
 
       {showDraftModal && draftBatch && (
         <DraftOverlay

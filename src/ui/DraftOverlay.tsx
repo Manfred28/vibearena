@@ -12,10 +12,12 @@ import type { DraftBatch, DraftOffer } from "./CreatureLab.tsx";
 import { CoreBodyPlanIcon, OrganIcon } from "./OrganIcons.tsx";
 
 interface CorePlanOverlayProps {
+  subtitle?: string;
   onSelectCorePlan: (plan: CoreBodyPlanId) => void;
 }
 
 export const CorePlanOverlay: React.FC<CorePlanOverlayProps> = ({
+  subtitle,
   onSelectCorePlan,
 }) => {
   useEffect(() => {
@@ -33,7 +35,7 @@ export const CorePlanOverlay: React.FC<CorePlanOverlayProps> = ({
       <div className="w-full max-w-4xl flex flex-col gap-6">
         <div className="text-center animate-game-in">
           <div className="text-xs font-mono text-cyan-300/90 tracking-wider">
-            5-Round Gauntlet · 3 Hearts
+            {subtitle ?? "5-Round Gauntlet · 3 Hearts"}
           </div>
           <h2 className="mt-1.5 text-3xl md:text-4xl font-display font-extrabold text-slate-50">
             Choose Your Core Hull

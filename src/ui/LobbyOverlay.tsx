@@ -30,6 +30,7 @@ import {
   type RoomConfig,
 } from "../net/network.ts";
 import { renderBlueprintPreviewCanvas } from "../render/canvasRenderer.ts";
+import { createMultiplayerDraftStarterBlueprint } from "../sim/botAI.ts";
 import { computeTotalBiomass } from "../sim/organs.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type { CreatureBlueprint } from "../sim/types.ts";
@@ -353,6 +354,16 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
               const peerDiag = peerDiagById.get(member.peerId);
               const synCount = computeActiveSynergies(member.blueprint.organs).length;
 
+              const previewBlueprint =
+                roomConfig.mode === "DRAFT_GAUNTLET"
+                  ? {
+                      ...createMultiplayerDraftStarterBlueprint("DRIFTER"),
+                      id: member.blueprint.id,
+                      name: member.blueprint.name,
+                      color: member.color,
+                    }
+                  : member.blueprint;
+
               return (
                 <div
                   key={member.peerId}
@@ -362,7 +373,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                       : "bg-[#081521]/90 border-slate-800"
                   }`}
                 >
-                  <BlueprintThumbCanvas blueprint={member.blueprint} size={70} />
+                  <BlueprintThumbCanvas blueprint={previewBlueprint} size={70} />
 
                   <div className="min-w-0 flex-1 flex flex-col gap-1">
                     <div className="flex items-center justify-between gap-2">
@@ -416,7 +427,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-400">
                       {roomConfig.mode === "DRAFT_GAUNTLET" ? (
                         <span className="text-amber-300/90">
-                          Drafts Core &amp; organs in Round 1
+                          Starts with 1 Horn + 2 Jets · 6 Bio
                         </span>
                       ) : (
                         <>
@@ -451,15 +462,24 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
             })}
 
             {bots.map((bot) => {
-              const coreName =
-                CORE_BODY_PLANS[bot.blueprint.coreBodyPlan ?? "DRIFTER"].name;
-              const bioUsed = computeTotalBiomass(bot.blueprint.organs);
+              const botCorePlan = bot.blueprint.coreBodyPlan ?? "DRIFTER";
+              const coreName = CORE_BODY_PLANS[botCorePlan].name;
+              const displayBlueprint =
+                roomConfig.mode === "DRAFT_GAUNTLET"
+                  ? {
+                      ...createMultiplayerDraftStarterBlueprint(botCorePlan),
+                      id: bot.blueprint.id,
+                      name: bot.blueprint.name,
+                      color: bot.blueprint.color,
+                    }
+                  : bot.blueprint;
+              const bioUsed = computeTotalBiomass(displayBlueprint.organs);
               return (
                 <div
                   key={bot.botId}
                   className="rounded-xl border border-slate-800/90 bg-[#07131e]/85 p-3.5 flex items-center gap-3.5"
                 >
-                  <BlueprintThumbCanvas blueprint={bot.blueprint} size={70} />
+                  <BlueprintThumbCanvas blueprint={displayBlueprint} size={70} />
 
                   <div className="min-w-0 flex-1 flex flex-col gap-1">
                     <div className="flex items-center justify-between gap-2">
@@ -489,14 +509,22 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-400">
-                      <span className="text-cyan-300/90">{coreName}</span>
-                      <span aria-hidden="true">·</span>
-                      <span className="flex items-center gap-1">
-                        <Shield className="w-3 h-3 text-slate-500" />
-                        {bot.blueprint.organs.length}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                      <span>{bioUsed} Bio</span>
+                      {roomConfig.mode === "DRAFT_GAUNTLET" ? (
+                        <span className="text-amber-300/90">
+                          {coreName} · 1 Horn + 2 Jets · {bioUsed} Bio
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-cyan-300/90">{coreName}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="flex items-center gap-1">
+                            <Shield className="w-3 h-3 text-slate-500" />
+                            {displayBlueprint.organs.length}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span>{bioUsed} Bio</span>
+                        </>
+                      )}
                     </div>
 
                     <div className="text-[11px] font-mono text-emerald-300/85">
@@ -547,7 +575,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
               {roomConfig.mode === "DRAFT_GAUNTLET" ? (
                 <>
                   <p className="text-xs text-slate-300 leading-relaxed">
-                    Everyone begins fresh in Round 1: pick your <strong className="text-cyan-200">Core Hull</strong>, draft 1-of-3 organs &amp; mutations between every battle, and climb from 12–17 to 34+ Biomass.
+                    Everyone (humans &amp; bots) begins Round 1 with <strong className="text-cyan-200">1 Bone Spike + 2 Jet Flagella</strong>: pick your Core Hull, fight Round 1, then draft 1-of-3 organs &amp; mutations between every battle.
                   </p>
                   <button
                     onClick={onToggleReady}

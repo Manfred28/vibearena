@@ -553,7 +553,7 @@ export function App() {
       setMpDraftNemesisHint(null);
       setMpDraftRerollNonce(1);
       mpLastNemesisRef.current = null;
-      setMpDraftQueue([generateMixedDraftBatch(peerSeed, [], "Starter Evolution")]);
+      setMpDraftQueue([]);
     } else {
       const evolved = cloneBlueprint(cur.localBlueprint);
       setMpDraftBlueprint(evolved);
@@ -1456,7 +1456,7 @@ export function App() {
     cur.members = resetMembers;
     setMpMembers(resetMembers);
 
-    const resetBots: LobbyBotSlot[] = cur.bots.map((b, idx) => {
+    const resetBots: LobbyBotSlot[] = cur.bots.map((b) => {
       const arch = BOT_ARCHETYPES[b.archetypeIndex % BOT_ARCHETYPES.length];
       const botCore: CoreBodyPlanId = arch.blueprint.coreBodyPlan ?? "DRIFTER";
       const baseStarter: CreatureBlueprint = {
@@ -1465,11 +1465,9 @@ export function App() {
         name: arch.blueprint.name,
         color: arch.blueprint.color,
       };
-      const botSeed = seriesSeed + hashPeerSeed(b.botId) + idx * 37;
-      const evolvedRound1 = applyBotDraftRound(baseStarter, 0, botSeed);
       return {
         ...b,
-        blueprint: evolvedRound1,
+        blueprint: baseStarter,
       };
     });
     cur.bots = resetBots;
@@ -1839,12 +1837,7 @@ export function App() {
       setMpDraftCoreChosen(true);
       setMpDraftNemesisHint(null);
       setMpDraftLockedIn(false);
-
-      const baseSeed =
-        (cur.draftSeries?.seriesSeed ?? 4201) +
-        hashPeerSeed(cur.localPeerId || cur.localName) +
-        plan.length * 13;
-      setMpDraftQueue([generateMixedDraftBatch(baseSeed, [], "Starter Evolution")]);
+      setMpDraftQueue([]);
       syncLocalDraftState(starter, mpDraftBonusBiomass, false);
     },
     [mpDraftBonusBiomass, syncLocalDraftState]
