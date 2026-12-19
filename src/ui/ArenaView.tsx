@@ -50,7 +50,9 @@ import {
 import { ParticlePool } from "../render/particles.ts";
 import { computeBotInput } from "../sim/botAI.ts";
 import { ArenaSimulation, EMPTY_INPUT, type CreatureSpawnSpec } from "../sim/engine.ts";
+import { areCreaturesAllied } from "../sim/gameModes.ts";
 import { ARENA_MAPS, pickArenaMapForSeed } from "../sim/maps.ts";
+import { computeTotalBiomass } from "../sim/organs.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type {
   ControlInput,
@@ -81,6 +83,7 @@ interface ArenaViewProps {
   seed: number;
   playerBlueprint: CreatureBlueprint;
   opponentBlueprints: CreatureBlueprint[];
+  soloSpawns?: CreatureSpawnSpec[];
   onMatchComplete: (
     playerWon: boolean,
     nemesisOrganId?: OrganId | null,
@@ -138,9 +141,15 @@ const FEED_MAX_PER_SIDE = 4;
 interface HudState {
   tick: number;
   winnerId: string | null;
+  winnerTeamId: number | null;
   winnerName: string | null;
   winnerColor: string | null;
   localCreatureIdResolved: number;
+  localTeamId: number;
+  liveGraftEnabled: boolean;
+  liveGraftBiomassCap: number;
+  playerBiomassUsed: number;
+  playerGraftCount: number;
   playerHp: number;
   playerMaxHp: number;
   playerAlive: boolean;
@@ -166,6 +175,27 @@ interface HudState {
   playerAnchored: boolean;
   activeBloomCount: number;
   apexBloomActive: boolean;
+  boss: {
+    id: number;
+    name: string;
+    color: string;
+    hp: number;
+    maxHp: number;
+    alive: boolean;
+    phase: 1 | 2 | 3;
+    intactLimbs: number;
+    totalLimbs: number;
+  } | null;
+  allies: Array<{
+    id: number;
+    name: string;
+    color: string;
+    hp: number;
+    maxHp: number;
+    alive: boolean;
+    intactLimbs: number;
+    totalLimbs: number;
+  }>;
   opponents: Array<{
     id: number;
     name: string;
@@ -175,6 +205,8 @@ interface HudState {
     alive: boolean;
     intactLimbs: number;
     totalLimbs: number;
+    graftCount: number;
+    biomassUsed: number;
     supercharged: boolean;
     apexSurged: boolean;
     slipstream: boolean;
@@ -225,6 +257,21 @@ function classifyCueForFeed(
       const orgName = cue.organId ? ORGAN_SPECS[cue.organId].shortLabel : "Limb";
       text = `Regrew ${orgName}`;
       accentColor = "#34d399";
+      break;
+    }
+    case "LIMB_GRAFT": {
+      subjectCreatureId = cue.sourceCreatureId ?? cue.targetCreatureId;
+      const orgName = cue.organId ? ORGAN_SPECS[cue.organId].shortLabel : "Organ";
+      text = `Grafted ${orgName}`;
+      accentColor = "#34d399";
+      isMajor = true;
+      break;
+    }
+    case "BOSS_PHASE": {
+      subjectCreatureId = cue.sourceCreatureId;
+      text = lbl || "Boss Phase Shift";
+      accentColor = cue.color ?? "#f43f5e";
+      isMajor = true;
       break;
     }
     case "ARMOR_CRACK": {
@@ -442,7 +489,9 @@ function applyCueShake(cues: readonly SimEventCue[], currentShake: number): numb
   let shakeAmp = currentShake;
   for (let i = 0; i < cues.length; i++) {
     const cue = cues[i];
-    if (cue.kind === "BLISTER_EXPLODE" || cue.kind === "MINE_EXPLODE") {
+    if (cue.kind === "BOSS_PHASE") {
+      shakeAmp = Math.max(shakeAmp, 16);
+    } else if (cue.kind === "BLISTER_EXPLODE" || cue.kind === "MINE_EXPLODE") {
       shakeAmp = Math.max(shakeAmp, 15);
     } else if (
       cue.kind === "BOMB_EXPLODE" ||
@@ -459,7 +508,7 @@ function applyCueShake(cues: readonly SimEventCue[], currentShake: number): numb
       cue.kind === "SIEGE_HIT"
     ) {
       shakeAmp = Math.max(shakeAmp, 9);
-    } else if (cue.kind === "BLOOM_CONSUME") {
+    } else if (cue.kind === "BLOOM_CONSUME" || cue.kind === "LIMB_GRAFT") {
       shakeAmp = Math.max(shakeAmp, 7);
     } else if (
       cue.kind === "SPIKE_HIT" ||
@@ -485,6 +534,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   seed,
   playerBlueprint,
   opponentBlueprints,
+  soloSpawns,
   onMatchComplete,
   onRematch,
   onBackToLab,
@@ -546,17 +596,24 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         .filter((s) => s.creatureId !== localCreatureId)
         .map((s) => ({ creatureId: s.creatureId, blueprint: s.blueprint }));
     }
+    if (soloSpawns && soloSpawns.length > 0) {
+      return soloSpawns
+        .map((s, idx) => ({ creatureId: idx + 1, blueprint: s.blueprint, isPlayer: s.isPlayer }))
+        .filter((s) => !s.isPlayer)
+        .map((s) => ({ creatureId: s.creatureId, blueprint: s.blueprint }));
+    }
     return opponentBlueprints.map((bp, i) => ({
       creatureId: i + 2,
       blueprint: bp,
     }));
-  }, [isMultiplayer, multiplayerSpawns, localCreatureId, opponentBlueprints]);
+  }, [isMultiplayer, multiplayerSpawns, localCreatureId, soloSpawns, opponentBlueprints]);
 
   // Keep latest object props in a ref so parent re-renders (e.g. diagnostics/lobby heartbeat)
   // never tear down and restart an in-progress simulation or guest interpolation loop.
   const simPropsRef = useRef({
     playerBlueprint,
     opponentBlueprints,
+    soloSpawns,
     multiplayerSpawns,
     activeLocalBlueprint,
     onMpMatchEnd,
@@ -564,6 +621,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   simPropsRef.current = {
     playerBlueprint,
     opponentBlueprints,
+    soloSpawns,
     multiplayerSpawns,
     activeLocalBlueprint,
     onMpMatchEnd,
@@ -594,7 +652,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     const playerPlan = CORE_BODY_PLANS[activeLocalBlueprint.coreBodyPlan ?? "DRIFTER"];
     const initOpps = isMultiplayer && multiplayerSpawns
       ? multiplayerSpawns
-          .filter((s) => s.creatureId !== localCreatureId)
+          .filter((s) => s.creatureId !== localCreatureId && !s.isBoss)
           .map((s) => {
             const p = CORE_BODY_PLANS[s.blueprint.coreBodyPlan ?? "DRIFTER"];
             return {
@@ -606,6 +664,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               alive: true,
               intactLimbs: s.blueprint.organs.length,
               totalLimbs: s.blueprint.organs.length,
+              graftCount: 0,
+              biomassUsed: computeTotalBiomass(s.blueprint.organs),
               supercharged: false,
               apexSurged: false,
               slipstream: false,
@@ -625,6 +685,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             alive: true,
             intactLimbs: bp.organs.length,
             totalLimbs: bp.organs.length,
+            graftCount: 0,
+            biomassUsed: computeTotalBiomass(bp.organs),
             supercharged: false,
             apexSurged: false,
             slipstream: false,
@@ -637,9 +699,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     return {
       tick: 0,
       winnerId: null,
+      winnerTeamId: null,
       winnerName: null,
       winnerColor: null,
       localCreatureIdResolved: localCreatureId ?? 1,
+      localTeamId: 0,
+      liveGraftEnabled: mode === "LIVE_GRAFT_PIT",
+      liveGraftBiomassCap: SIM_CONFIG.liveGraftBiomassCap,
+      playerBiomassUsed: computeTotalBiomass(activeLocalBlueprint.organs),
+      playerGraftCount: 0,
       playerHp: playerPlan.maxHp,
       playerMaxHp: playerPlan.maxHp,
       playerAlive: true,
@@ -665,6 +733,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       playerAnchored: false,
       activeBloomCount: 0,
       apexBloomActive: false,
+      boss: null,
+      allies: [],
       opponents: initOpps,
       leftFeed: [],
       rightFeed: [],
@@ -677,16 +747,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   const spawnsKey = useMemo(() => {
     if (isMultiplayer && multiplayerSpawns) {
-      return `mp|${matchId ?? ""}|${seed}|${multiplayerSpawns
+      return `mp|${mode}|${matchId ?? ""}|${seed}|${multiplayerSpawns
         .map((s) => `${s.creatureId}:${s.blueprint.id}:${s.blueprint.organs.length}`)
         .join(",")}`;
     }
-    return `${seed}|${playerBlueprint.id}|${playerBlueprint.coreBodyPlan ?? "DRIFTER"}|${
+    return `${mode}|${seed}|${playerBlueprint.id}|${playerBlueprint.coreBodyPlan ?? "DRIFTER"}|${
       playerBlueprint.organs.length
-    }|${(playerBlueprint.mutations ?? []).join(",")}|${opponentBlueprints
-      .map((b) => b.id)
-      .join(",")}`;
-  }, [isMultiplayer, matchId, seed, multiplayerSpawns, playerBlueprint, opponentBlueprints]);
+    }|${(playerBlueprint.mutations ?? []).join(",")}|${
+      soloSpawns
+        ? soloSpawns.map((s) => s.blueprint.id).join(",")
+        : opponentBlueprints.map((b) => b.id).join(",")
+    }`;
+  }, [isMultiplayer, mode, matchId, seed, multiplayerSpawns, playerBlueprint, soloSpawns, opponentBlueprints]);
 
   // Reset Rival Inspector whenever a new match/seed begins
   useEffect(() => {
@@ -849,24 +921,60 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       const playerIntact = localC
         ? localC.organs.filter((o) => !o.severed).length
         : 0;
-      const opps = snap.creatures
-        .filter((o) => !o.isClone && o.id !== localC?.id)
-        .map((o) => ({
-          id: o.id,
-          name: o.name,
-          color: o.color,
-          hp: o.hp,
-          maxHp: o.maxHp,
-          alive: o.alive,
-          intactLimbs: o.organs.filter((org) => !org.severed).length,
-          totalLimbs: o.organs.length,
-          supercharged: o.superchargeTicks > 0,
-          apexSurged: o.apexSurgeTicks > 0,
-          slipstream: o.slipstreamTicks > 0,
-          disrupted: o.hydroDisruptTicks > 0,
-          staggered: o.turnStaggerTicks > 0,
-          anchored: anchoredIds.has(o.id),
-        }));
+      const bossEntity = snap.creatures.find(
+        (c) => !c.isClone && (c.isBoss || (snap.bossCreatureId !== null && c.id === snap.bossCreatureId))
+      );
+      const nonSelfNonBoss = snap.creatures.filter(
+        (o) => !o.isClone && o.id !== localC?.id && o.id !== bossEntity?.id
+      );
+      const allyEntities = localC
+        ? nonSelfNonBoss.filter((o) => areCreaturesAllied(localC, o))
+        : [];
+      const enemyEntities = localC
+        ? nonSelfNonBoss.filter((o) => !areCreaturesAllied(localC, o))
+        : nonSelfNonBoss;
+
+      const opps = enemyEntities.map((o) => ({
+        id: o.id,
+        name: o.name,
+        color: o.color,
+        hp: o.hp,
+        maxHp: o.maxHp,
+        alive: o.alive,
+        intactLimbs: o.organs.filter((org) => !org.severed).length,
+        totalLimbs: o.organs.length,
+        graftCount: o.graftCount ?? 0,
+        biomassUsed: computeTotalBiomass(o.organs.map((org) => org.node)),
+        supercharged: o.superchargeTicks > 0,
+        apexSurged: o.apexSurgeTicks > 0,
+        slipstream: o.slipstreamTicks > 0,
+        disrupted: o.hydroDisruptTicks > 0,
+        staggered: o.turnStaggerTicks > 0,
+        anchored: anchoredIds.has(o.id),
+      }));
+      const alliesHud = allyEntities.map((a) => ({
+        id: a.id,
+        name: a.name,
+        color: a.color,
+        hp: a.hp,
+        maxHp: a.maxHp,
+        alive: a.alive,
+        intactLimbs: a.organs.filter((org) => !org.severed).length,
+        totalLimbs: a.organs.length,
+      }));
+      const bossHud = bossEntity
+        ? {
+            id: bossEntity.id,
+            name: bossEntity.name,
+            color: bossEntity.color,
+            hp: bossEntity.hp,
+            maxHp: bossEntity.maxHp,
+            alive: bossEntity.alive,
+            phase: bossEntity.bossPhase ?? 1,
+            intactLimbs: bossEntity.organs.filter((org) => !org.severed).length,
+            totalLimbs: bossEntity.organs.length,
+          }
+        : null;
       const activeBlooms = snap.biomassBlooms;
       const winnerCreature =
         snap.winnerId && snap.winnerId !== "DRAW"
@@ -876,9 +984,17 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       setHud({
         tick: snap.tick,
         winnerId: snap.winnerId,
+        winnerTeamId: snap.winnerTeamId ?? null,
         winnerName: winnerCreature?.name ?? null,
         winnerColor: winnerCreature?.color ?? null,
         localCreatureIdResolved: resolvedLocalId,
+        localTeamId: localC?.teamId ?? 0,
+        liveGraftEnabled: Boolean(snap.liveGraftEnabled),
+        liveGraftBiomassCap: snap.liveGraftBiomassCap ?? SIM_CONFIG.liveGraftBiomassCap,
+        playerBiomassUsed: localC
+          ? computeTotalBiomass(localC.organs.map((org) => org.node))
+          : 0,
+        playerGraftCount: localC?.graftCount ?? 0,
         playerHp: localC?.hp ?? 0,
         playerMaxHp: localC?.maxHp ?? SIM_CONFIG.coreMaxHp,
         playerAlive: localC?.alive ?? false,
@@ -926,6 +1042,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         playerAnchored: localC ? anchoredIds.has(localC.id) : false,
         activeBloomCount: activeBlooms.length,
         apexBloomActive: activeBlooms.some((b) => b.isApex),
+        boss: bossHud,
+        allies: alliesHud,
         opponents: opps,
         leftFeed: leftFeedBuf.slice(),
         rightFeed: rightFeedBuf.slice(),
@@ -938,6 +1056,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
     const resolveKoCause = (snap: SimSnapshot): string => {
       if (snap.winnerId === "DRAW") return "Mutual Abyssal Annihilation";
+      const localC =
+        localCreatureId !== undefined
+          ? snap.creatures.find((c) => c.id === localCreatureId)
+          : snap.creatures[0];
+      if (snap.winnerTeamId !== null && snap.winnerTeamId !== undefined && (localC?.teamId ?? 0) > 0) {
+        if (snap.winnerTeamId === localC!.teamId) {
+          return "Abyssal Sovereign Slain by the Hunter Pack";
+        }
+        return "All Hunters Neutralized by the Abyssal Sovereign";
+      }
       const winnerC = snap.creatures.find((c) => c.blueprintId === snap.winnerId && !c.isClone);
       if (snap.winnerId === simPropsRef.current.activeLocalBlueprint.id) {
         return isMultiplayer
@@ -947,6 +1075,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       return winnerC
         ? `${winnerC.name} Claimed the Abyss`
         : "Your Organism Core Breached";
+    };
+
+    const isLiveGraftMode = mode === "LIVE_GRAFT_PIT";
+    const modeSimOptions = {
+      seed,
+      mapId: pickArenaMapForSeed(seed),
+      enableArenaToys,
+      enableBlooms,
+      arenaRadius: isLiveGraftMode ? SIM_CONFIG.liveGraftArenaRadius : undefined,
+      currentStartRadius: isLiveGraftMode ? SIM_CONFIG.liveGraftCurrentStart : undefined,
+      liveGraftEnabled: isLiveGraftMode,
+      liveGraftBiomassCap: SIM_CONFIG.liveGraftBiomassCap,
     };
 
     // =========================================================================
@@ -968,8 +1108,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           isPlayer: s.creatureId === localCreatureId,
           isHuman: s.isHuman,
           peerId: s.peerId,
+          teamId: s.teamId,
+          isBoss: s.isBoss,
+          bossScale: s.bossScale,
+          maxHpOverride: s.maxHpOverride,
+          coreMassOverride: s.coreMassOverride,
         })),
-        { seed, mapId: pickArenaMapForSeed(seed), enableArenaToys, enableBlooms }
+        modeSimOptions
       );
       let renderSnap: SimSnapshot = previewSim.getSnapshot();
       unpacker.seedMetaFromSnapshot(renderSnap);
@@ -1181,7 +1326,14 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             isPlayer: s.creatureId === localCreatureId,
             isHuman: s.isHuman,
             peerId: s.peerId,
+            teamId: s.teamId,
+            isBoss: s.isBoss,
+            bossScale: s.bossScale,
+            maxHpOverride: s.maxHpOverride,
+            coreMassOverride: s.coreMassOverride,
           }))
+        : currentProps.soloSpawns && currentProps.soloSpawns.length > 0
+        ? currentProps.soloSpawns
         : [
             { blueprint: currentProps.playerBlueprint, isPlayer: true, isHuman: true },
             ...currentProps.opponentBlueprints.map((bp) => ({
@@ -1191,12 +1343,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             })),
           ];
 
-    const sim = new ArenaSimulation(spawnSpecs, {
-      seed,
-      mapId: pickArenaMapForSeed(seed),
-      enableArenaToys,
-      enableBlooms,
-    });
+    const sim = new ArenaSimulation(spawnSpecs, modeSimOptions);
 
     const packer = isMultiplayer ? new SnapshotPacker() : null;
     const pendingBroadcastCues: SimEventCue[] = [];
@@ -1463,7 +1610,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const apexPassed = hud.tick >= SIM_CONFIG.apexBloomSpawnTick;
 
   const matchEnded = hud.winnerId !== null;
-  const playerWon = hud.winnerId === activeLocalBlueprint.id;
+  const playerWon =
+    hud.winnerTeamId !== null && hud.localTeamId > 0
+      ? hud.winnerTeamId === hud.localTeamId
+      : hud.winnerId === activeLocalBlueprint.id;
   const isDraw = hud.winnerId === "DRAW";
   const isGauntletFinalWin = !isMultiplayer && mode === "GAUNTLET" && playerWon && roundIndex >= 4;
 
@@ -1519,7 +1669,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         >
           <div className="animate-hunt-banner text-center">
             <div className="text-xs font-mono tracking-[0.26em] text-cyan-300/90 uppercase">
-              {isMultiplayer
+              {mode === "LEVIATHAN_HUNT"
+                ? "Co-op Boss Raid · Abyssal Sovereign"
+                : mode === "LIVE_GRAFT_PIT"
+                ? "Live-Graft Pit · Scavenge & Evolve"
+                : isMultiplayer
                 ? draftSeries
                   ? `Draft Round ${draftSeries.roundIndex + 1} of ${draftSeries.totalRounds}`
                   : (multiplayerSpawns?.length ?? 2) <= 2
@@ -1532,7 +1686,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 : "Open-Water Duel"}
             </div>
             <div className="font-display font-extrabold text-5xl tracking-wider text-slate-50 drop-shadow-[0_4px_24px_rgba(34,211,238,0.45)]">
-              HUNT
+              {mode === "LEVIATHAN_HUNT"
+                ? "RAID"
+                : mode === "LIVE_GRAFT_PIT"
+                ? "EVOLVE"
+                : "HUNT"}
             </div>
           </div>
         </div>
@@ -1727,6 +1885,81 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             </div>
           )}
 
+          {/* Live-Graft Pit Biomass & Graft Growth Meter */}
+          {hud.liveGraftEnabled && (
+            <div className="mt-0.5 flex flex-col gap-1">
+              <div className="flex items-center justify-between text-[10.5px] font-mono tabular-nums">
+                <span className="text-emerald-300 font-semibold">
+                  LIVE GRAFT · {hud.playerGraftCount} {hud.playerGraftCount === 1 ? "Graft" : "Grafts"}
+                </span>
+                <span
+                  className={
+                    hud.playerBiomassUsed >= hud.liveGraftBiomassCap
+                      ? "text-amber-300 font-bold"
+                      : "text-emerald-200 font-bold"
+                  }
+                >
+                  {hud.playerBiomassUsed}/{hud.liveGraftBiomassCap} Bio
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-slate-950/85 border border-emerald-500/35 overflow-hidden">
+                <div
+                  className="h-full transition-[width] duration-200"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      (hud.playerBiomassUsed / Math.max(1, hud.liveGraftBiomassCap)) * 100
+                    )}%`,
+                    backgroundColor:
+                      hud.playerBiomassUsed >= hud.liveGraftBiomassCap
+                        ? "#fbbf24"
+                        : "#34d399",
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Allied Hunter Pack Mini-Status (Leviathan Hunt Co-op Raid) */}
+          {hud.allies.length > 0 && (
+            <div className="mt-1 flex flex-col gap-1">
+              <div className="text-[10px] font-mono uppercase tracking-wider text-emerald-300/85">
+                Allied Pack
+              </div>
+              <div className="flex flex-col gap-1">
+                {hud.allies.map((ally) => {
+                  const allyPct = Math.max(0, Math.min(100, (ally.hp / Math.max(1, ally.maxHp)) * 100));
+                  return (
+                    <div
+                      key={ally.id}
+                      className={`flex flex-col gap-0.5 transition-opacity ${
+                        !ally.alive ? "opacity-40" : ""
+                      }`}
+                    >
+                      <div className="flex items-baseline justify-between text-[10.5px]">
+                        <span className="font-medium text-emerald-200 truncate">
+                          {ally.name}
+                        </span>
+                        <span className="font-mono tabular-nums text-slate-300 shrink-0">
+                          {ally.alive ? `${Math.ceil(ally.hp)}/${ally.maxHp}` : "KO"}
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-sm bg-slate-950/85 border border-emerald-500/40 overflow-hidden">
+                        <div
+                          className="h-full transition-[width] duration-100"
+                          style={{
+                            width: `${allyPct}%`,
+                            backgroundColor: "#34d399",
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Side-Aligned Combat Event Ticker (Player Triggers & Limb Losses) */}
           {showCallouts && !matchEnded && hud.leftFeed.length > 0 && (
             <div className="mt-1 flex flex-col items-start gap-1">
@@ -1762,8 +1995,71 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           )}
         </div>
 
-        {/* Center Minimal Clock & Objective Line */}
+        {/* Center Boss Health Bar (Leviathan Hunt) + Minimal Clock & Objective Line */}
         <div className="flex flex-col items-center text-center pt-0.5">
+          {hud.boss && (() => {
+            const boss = hud.boss;
+            const bossPct = Math.max(0, Math.min(100, (boss.hp / Math.max(1, boss.maxHp)) * 100));
+            const phaseLabel =
+              boss.phase === 3
+                ? "Phase III · Voltaic Meltdown"
+                : boss.phase === 2
+                ? "Phase II · Abyssal Frenzy"
+                : "Phase I · Armored Fortress";
+            const phaseFill =
+              boss.phase === 3 ? "#fb923c" : boss.phase === 2 ? "#f43f5e" : "#c084fc";
+            return (
+              <div className="w-[360px] max-w-[44vw] mb-1.5 px-3.5 py-2 rounded-xl bg-[#090d1a]/88 border border-rose-500/45 shadow-[0_8px_28px_rgba(0,0,0,0.55)]">
+                <div className="flex items-baseline justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <Skull className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    <span className="font-display font-extrabold text-xs tracking-wider uppercase text-slate-50 truncate">
+                      {boss.name}
+                    </span>
+                  </div>
+                  <span className="font-mono text-[11px] font-bold tabular-nums text-slate-100 shrink-0">
+                    {boss.alive ? `${Math.ceil(boss.hp)}/${boss.maxHp}` : "SLAIN"}
+                  </span>
+                </div>
+                <div className="mt-1 relative h-3 rounded-sm bg-slate-950/90 border border-slate-700/80 overflow-hidden">
+                  <div
+                    className="absolute inset-y-0 left-0 bg-amber-200/60 transition-[width] duration-500 ease-out"
+                    style={{ width: `${bossPct}%` }}
+                  />
+                  <div
+                    className="relative h-full transition-[width] duration-75"
+                    style={{ width: `${bossPct}%`, backgroundColor: phaseFill }}
+                  />
+                  {/* Phase 3 (30%) and Phase 2 (65%) threshold dividers */}
+                  <div
+                    className="absolute inset-y-0 w-[1.5px] bg-slate-950/90"
+                    style={{ left: `${SIM_CONFIG.bossPhase3HpFrac * 100}%` }}
+                  />
+                  <div
+                    className="absolute inset-y-0 w-[1.5px] bg-slate-950/90"
+                    style={{ left: `${SIM_CONFIG.bossPhase2HpFrac * 100}%` }}
+                  />
+                </div>
+                <div className="mt-1 flex items-center justify-between text-[10px] font-mono tabular-nums">
+                  <span
+                    className={
+                      boss.phase === 3
+                        ? "text-orange-300 font-semibold"
+                        : boss.phase === 2
+                        ? "text-rose-300 font-semibold"
+                        : "text-fuchsia-300"
+                    }
+                  >
+                    {phaseLabel}
+                  </span>
+                  <span className="text-slate-400">
+                    {boss.intactLimbs}/{boss.totalLimbs} limbs
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+
           {isMultiplayer && draftSeries && (
             <div className="text-[10px] font-mono font-bold tracking-wider uppercase text-amber-300/95 drop-shadow">
               Draft Round {draftSeries.roundIndex + 1}/{draftSeries.totalRounds}
@@ -1785,7 +2081,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               SUDDEN DEATH · RING CLOSING
             </div>
           ) : (
-            enableBlooms && (
+            enableBlooms && !hud.boss && (
               <div
                 className={`text-[11px] font-medium whitespace-nowrap drop-shadow ${
                   hud.apexBloomActive
@@ -1875,6 +2171,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                       )}
                       {opp.staggered && (
                         <span className="text-rose-300 font-semibold">STAGGER</span>
+                      )}
+                      {hud.liveGraftEnabled && (
+                        <span className="text-emerald-300/90">
+                          {opp.biomassUsed} Bio
+                        </span>
                       )}
                       <span>
                         {opp.intactLimbs}/{opp.totalLimbs} limbs
@@ -2307,6 +2608,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                         ? "Series Champion"
                         : isDraw
                         ? "Draw"
+                        : mode === "LEVIATHAN_HUNT"
+                        ? playerWon
+                          ? "Sovereign Slain"
+                          : "Raid Wiped"
                         : isGauntletFinalWin
                         ? "Apex Hunter"
                         : isMultiFfaDraft && placeLabel
@@ -2321,7 +2626,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               <p className="text-sm text-slate-300">{hud.koCause}</p>
             </div>
 
-            <div className="flex items-center justify-center gap-4 text-xs font-mono tabular-nums text-slate-400 py-2 border-y border-slate-800/80">
+            <div className="flex items-center justify-center flex-wrap gap-x-4 gap-y-1 text-xs font-mono tabular-nums text-slate-400 py-2 border-y border-slate-800/80">
               <span>{elapsedSec.toFixed(1)}s</span>
               <span>·</span>
               <span>HP {Math.ceil(hud.playerHp)}</span>
@@ -2329,6 +2634,14 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               <span>
                 Limbs {hud.playerIntactLimbs}/{hud.playerTotalLimbs}
               </span>
+              {hud.liveGraftEnabled && (
+                <>
+                  <span>·</span>
+                  <span className="text-emerald-300">
+                    {hud.playerGraftCount} Grafts ({hud.playerBiomassUsed} Bio)
+                  </span>
+                </>
+              )}
             </div>
 
             {/* Post-Match Combat Breakdown & Rival Blueprint Inspector */}

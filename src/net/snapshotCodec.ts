@@ -75,6 +75,8 @@ const CUE_KINDS: readonly SimEventCueKind[] = [
   "VAMPIRISM_HEAL",
   "LIMB_SEVER",
   "LIMB_REGROW",
+  "LIMB_GRAFT",
+  "BOSS_PHASE",
   "SCRAP_EAT",
   "BLOOM_SPAWN",
   "BLOOM_CONSUME",
@@ -129,6 +131,9 @@ export interface PackedCreatureMeta {
   isClone: boolean;
   ownerCreatureId: number | null;
   peerId?: string;
+  teamId?: number;
+  isBoss?: boolean;
+  bossScale?: number;
 }
 
 export interface SnapshotMeta {
@@ -137,6 +142,9 @@ export interface SnapshotMeta {
   hasLavaRim: boolean;
   arenaRadius: number;
   currentStartRadius: number;
+  liveGraftEnabled?: boolean;
+  liveGraftBiomassCap?: number;
+  bossCreatureId?: number | null;
   creatures: PackedCreatureMeta[];
 }
 
@@ -154,7 +162,7 @@ export type PackedOrganTuple = [
   number?,
 ];
 
-// [id, x, y, vx, vy, angle, angularVelocity, hp, flagsBitmask, superchargeTicks, apexSurgeTicks, hitFlashTicks, wobblePhase, wobbleAmp, organsCompact, tailAngleOffset]
+// [id, x, y, vx, vy, angle, angularVelocity, hp, flagsBitmask, superchargeTicks, apexSurgeTicks, hitFlashTicks, wobblePhase, wobbleAmp, organsCompact, tailAngleOffset, bossPhase, graftCount]
 export type PackedCreatureTuple = [
   number,
   number,
@@ -171,6 +179,8 @@ export type PackedCreatureTuple = [
   number,
   number,
   PackedOrganTuple[],
+  number?,
+  number?,
   number?,
 ];
 
@@ -280,6 +290,7 @@ export type PackedCueTuple = [
 export interface PackedSnapshot {
   t: number;
   w: string | null;
+  wt?: number | null;
   hs: number;
   cr?: number;
   sd?: 0 | 1;
@@ -322,6 +333,9 @@ function buildSnapshotMeta(snapshot: SimSnapshot): SnapshotMeta {
     hasLavaRim: snapshot.hasLavaRim,
     arenaRadius: snapshot.arenaRadius,
     currentStartRadius: snapshot.currentStartRadius,
+    liveGraftEnabled: snapshot.liveGraftEnabled,
+    liveGraftBiomassCap: snapshot.liveGraftBiomassCap,
+    bossCreatureId: snapshot.bossCreatureId,
     creatures: snapshot.creatures.map((c) => ({
       id: c.id,
       blueprintId: c.blueprintId,
@@ -346,6 +360,9 @@ function buildSnapshotMeta(snapshot: SimSnapshot): SnapshotMeta {
       isClone: c.isClone,
       ownerCreatureId: c.ownerCreatureId,
       peerId: c.peerId,
+      teamId: c.teamId,
+      isBoss: c.isBoss,
+      bossScale: c.bossScale,
     })),
   };
 }
@@ -421,6 +438,8 @@ export class SnapshotPacker {
         r2(c.wobbleAmp),
         organsCompact,
         r2(c.tailAngleOffset ?? 0),
+        c.bossPhase ?? 0,
+        c.graftCount ?? 0,
       ];
     });
 
@@ -529,6 +548,7 @@ export class SnapshotPacker {
     const packed: PackedSnapshot = {
       t: snapshot.tick,
       w: snapshot.winnerId,
+      ...(snapshot.winnerTeamId !== undefined ? { wt: snapshot.winnerTeamId } : {}),
       hs: snapshot.hitStopTicks,
       cr: r1(snapshot.currentStartRadius),
       sd: snapshot.suddenDeathActive ? 1 : 0,
@@ -626,6 +646,8 @@ export class SnapshotUnpacker {
         wobbleAmp,
         organsCompact,
         tailAngleOffsetRaw,
+        bossPhaseRaw,
+        graftCountRaw,
       ] = tuple;
 
       const cm = this.metaByCreatureId.get(id);
@@ -645,7 +667,11 @@ export class SnapshotUnpacker {
       const organs: MountedOrganState[] = cm.organs.map((node, idx) => {
         const spec = ORGAN_SPECS[node.organId];
         const oTuple = organsCompact[idx];
-        const limbMaxHp = cm.isClone ? Math.round(spec.limbMaxHp * 0.5) : spec.limbMaxHp;
+        const limbMaxHp = cm.isClone
+          ? Math.round(spec.limbMaxHp * 0.5)
+          : cm.isBoss
+            ? Math.round(spec.limbMaxHp * 1.35)
+            : spec.limbMaxHp;
         const localX = node.localX * distScale;
         const localY = node.localY * distScale;
         const isTail = plan.hasArticulatedTail && !cm.isClone && node.mountSegment === "TAIL";
@@ -719,6 +745,16 @@ export class SnapshotUnpacker {
         isPlayer,
         isHuman,
         peerId: cm.peerId,
+        teamId: cm.teamId,
+        isBoss: cm.isBoss,
+        bossPhase:
+          bossPhaseRaw === 1 || bossPhaseRaw === 2 || bossPhaseRaw === 3
+            ? bossPhaseRaw
+            : cm.isBoss
+              ? 1
+              : undefined,
+        bossScale: cm.bossScale,
+        graftCount: graftCountRaw ?? 0,
         isClone: cm.isClone,
         ownerCreatureId: cm.ownerCreatureId,
         cloneTicksRemaining: 0,
@@ -930,6 +966,10 @@ export class SnapshotUnpacker {
       projectiles,
       tethers,
       winnerId: packed.w,
+      winnerTeamId: packed.wt ?? null,
+      liveGraftEnabled: this.meta.liveGraftEnabled,
+      liveGraftBiomassCap: this.meta.liveGraftBiomassCap,
+      bossCreatureId: this.meta.bossCreatureId ?? null,
       eliminationOrder: packed.eo,
       playerNemesisOrganId: null,
       playerNemesisDamage: 0,

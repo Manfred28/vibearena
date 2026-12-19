@@ -164,6 +164,12 @@ export class SoundEngine {
       case "LIMB_REGROW":
         if (this.canTrigger(cue.kind, 0.1)) this.synthLimbRegrow(gainScale);
         break;
+      case "LIMB_GRAFT":
+        if (this.canTrigger(cue.kind, 0.1)) this.synthLimbGraft(gainScale * 1.1);
+        break;
+      case "BOSS_PHASE":
+        if (this.canTrigger(cue.kind, 0.3)) this.synthBossPhaseRoar(gainScale * 1.25);
+        break;
       case "SCRAP_EAT":
         if (this.canTrigger(cue.kind, 0.08)) this.synthScrapEat(gainScale);
         break;
@@ -774,6 +780,51 @@ export class SoundEngine {
     osc.connect(gain).connect(out);
     osc.start(now);
     osc.stop(now + 0.23);
+  }
+
+  private synthLimbGraft(vol: number): void {
+    const ctx = this.ctx!;
+    const out = this.getOutput();
+    const now = ctx.currentTime;
+    [330, 440, 587.33, 783.99].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      const t = now + i * 0.04;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.15 * vol, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+      osc.connect(gain).connect(out);
+      osc.start(t);
+      osc.stop(t + 0.25);
+    });
+  }
+
+  private synthBossPhaseRoar(vol: number): void {
+    const ctx = this.ctx!;
+    const out = this.getOutput();
+    const now = ctx.currentTime;
+    for (const [startFreq, endFreq, type] of [
+      [115, 42, "sawtooth"],
+      [172, 64, "triangle"],
+      [78, 32, "sine"],
+    ] as const) {
+      const osc = ctx.createOscillator();
+      const lp = ctx.createBiquadFilter();
+      const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(startFreq, now);
+      osc.frequency.exponentialRampToValueAtTime(endFreq, now + 0.72);
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(520, now);
+      lp.frequency.exponentialRampToValueAtTime(140, now + 0.72);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.22 * vol, now + 0.06);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.75);
+      osc.connect(lp).connect(gain).connect(out);
+      osc.start(now);
+      osc.stop(now + 0.78);
+    }
   }
 
   private synthCreatureKO(vol: number): void {

@@ -14,6 +14,8 @@ import {
   X,
   AlertCircle,
   BookOpen,
+  Dna,
+  Skull,
 } from "lucide-react";
 import { SIM_CONFIG } from "../config.ts";
 import { generateRandomRoomName, slugifyRoomName } from "../net/network.ts";
@@ -66,20 +68,34 @@ const MODE_OPTIONS: Array<{
     id: "GAUNTLET",
     title: "5-Round Gauntlet",
     summary: "Pick a Core, draft organs & mutations between hunts, survive 5 abyssal rivals.",
-    meta: "3 Hearts · Roguelite Draft",
+    meta: "3 Hearts · Draft",
     icon: Swords,
+  },
+  {
+    id: "LIVE_GRAFT_PIT",
+    title: "Live-Graft Pit",
+    summary: "Spawn as an 8-Bio larva, graft severed & drifting organs live, evolve up to 28 Bio.",
+    meta: "5P Scavenge · 8→28 Bio",
+    icon: Dna,
+  },
+  {
+    id: "LEVIATHAN_HUNT",
+    title: "Leviathan Hunt",
+    summary: "3-hunter co-op raid against the 3-phase Abyssal Sovereign. Zero friendly fire.",
+    meta: "Co-op Boss Raid",
+    icon: Skull,
   },
   {
     id: "CHAOS_PIT",
     title: "Chaos Pit",
     summary: "4-creature free-for-all skirmish with full organ palette and Biomass Blooms.",
-    meta: "4-Way FFA · Full Palette",
+    meta: "4-Way FFA",
     icon: Compass,
   },
   {
     id: "SANDBOX",
     title: "Sandbox Lab",
-    summary: "Experiment freely with 40 Biomass, all 9 organs, Core swaps, and custom rivals.",
+    summary: "Experiment freely with 40 Biomass, all 12 organs, Core swaps, and custom rivals.",
     meta: "40 Biomass · Open Build",
     icon: FlaskConical,
   },
@@ -350,21 +366,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
 
         {/* Center-Left Hero & Mode Selection */}
-        <div className="max-w-lg flex flex-col gap-7 animate-game-in">
+        <div className="max-w-2xl flex flex-col gap-5 animate-game-in">
           <div>
             <h1 className="font-display font-extrabold text-5xl md:text-6xl tracking-tight text-slate-50 leading-[1.02]">
               Abyssal Hunter
             </h1>
-            <p className="mt-3 text-sm md:text-base text-slate-300/90 leading-relaxed max-w-md">
+            <p className="mt-2.5 text-sm md:text-base text-slate-300/90 leading-relaxed max-w-lg">
               Grow branching deep-sea predators, whip spiked tails with real rotational momentum, and shear rival limbs into edible scrap.
             </p>
           </div>
 
           {/* Play Mode Selector */}
-          <div className="flex flex-col gap-2.5" role="radiogroup" aria-label="Game Mode">
-            {MODE_OPTIONS.map((item) => {
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5" role="radiogroup" aria-label="Game Mode">
+            {MODE_OPTIONS.map((item, idx) => {
               const Icon = item.icon;
               const active = mode === item.id;
+              const spanFull = idx === MODE_OPTIONS.length - 1 && MODE_OPTIONS.length % 2 === 1;
               return (
                 <button
                   key={item.id}
@@ -372,35 +389,45 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   aria-checked={active}
                   onClick={() => onSelectMode(item.id)}
                   onDoubleClick={() => onStartGame(item.id)}
-                  className={`group w-full px-4 py-3.5 rounded-xl border text-left transition-all duration-150 cursor-pointer flex items-start gap-3.5 active:scale-[0.99] ${
+                  className={`group w-full px-3.5 py-3 rounded-xl border text-left transition-all duration-150 cursor-pointer flex items-start gap-3 active:scale-[0.99] ${
+                    spanFull ? "sm:col-span-2" : ""
+                  } ${
                     active
-                      ? "bg-[#0d2233]/92 border-cyan-400/75 shadow-[0_0_24px_rgba(34,211,238,0.14)]"
+                      ? item.id === "LEVIATHAN_HUNT"
+                        ? "bg-[#1a1226]/92 border-rose-400/75 shadow-[0_0_24px_rgba(244,63,94,0.16)]"
+                        : item.id === "LIVE_GRAFT_PIT"
+                        ? "bg-[#0a2224]/92 border-emerald-400/75 shadow-[0_0_24px_rgba(52,211,153,0.16)]"
+                        : "bg-[#0d2233]/92 border-cyan-400/75 shadow-[0_0_24px_rgba(34,211,238,0.14)]"
                       : "bg-[#07131e]/75 border-slate-800/90 hover:border-slate-600/80 hover:bg-[#0a1a28]/85"
                   }`}
                 >
                   <div
-                    className={`mt-0.5 w-9 h-9 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                    className={`mt-0.5 w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
                       active
-                        ? "bg-cyan-400/18 text-cyan-300"
+                        ? item.id === "LEVIATHAN_HUNT"
+                          ? "bg-rose-400/20 text-rose-300"
+                          : item.id === "LIVE_GRAFT_PIT"
+                          ? "bg-emerald-400/20 text-emerald-300"
+                          : "bg-cyan-400/18 text-cyan-300"
                         : "bg-slate-900/90 text-slate-400 group-hover:text-slate-200"
                     }`}
                   >
-                    <Icon className="w-4.5 h-4.5" />
+                    <Icon className="w-4 h-4" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-baseline justify-between gap-2">
                       <span
-                        className={`font-display font-bold text-base ${
+                        className={`font-display font-bold text-sm ${
                           active ? "text-white" : "text-slate-200"
                         }`}
                       >
                         {item.title}
                       </span>
-                      <span className="text-[11px] font-mono text-slate-400 whitespace-nowrap">
+                      <span className="text-[10px] font-mono text-slate-400 whitespace-nowrap">
                         {item.meta}
                       </span>
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-400 leading-snug">
+                    <p className="mt-0.5 text-[11px] text-slate-400 leading-snug">
                       {item.summary}
                     </p>
                   </div>

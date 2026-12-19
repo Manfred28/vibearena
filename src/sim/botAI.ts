@@ -1,4 +1,5 @@
 import { SIM_CONFIG } from "../config.ts";
+import { areCreaturesAllied } from "./gameModes.ts";
 import { buildAttachedNode } from "./organs.ts";
 import { isSpinJetNode, wrapAngleRad } from "./physics.ts";
 import type {
@@ -1063,7 +1064,7 @@ export function computeBotInput(
     | "arenaToys"
     | "biomassBlooms"
     | "edibleScrap"
-  > & { projectiles?: SimSnapshot["projectiles"] }
+  > & { projectiles?: SimSnapshot["projectiles"]; liveGraftEnabled?: boolean }
 ): ControlInput {
   if (!self.alive) {
     return {
@@ -1082,6 +1083,7 @@ export function computeBotInput(
   for (let i = 0; i < snapshot.creatures.length; i++) {
     const other = snapshot.creatures[i];
     if (!other.alive || other.id === self.id || other.isClone) continue;
+    if (areCreaturesAllied(self, other)) continue;
     const d = Math.hypot(other.x - self.x, other.y - self.y);
     if (d < targetDist) {
       targetDist = d;
@@ -1170,14 +1172,17 @@ export function computeBotInput(
     }
   }
 
-  if (injured || missingLimb) {
+  const wantsLiveGraft = Boolean(snapshot.liveGraftEnabled) && !self.isBoss && self.organs.length < SIM_CONFIG.maxOrgansPerCreature;
+  if (injured || missingLimb || wantsLiveGraft) {
     const scraps = snapshot.edibleScrap ?? [];
+    const maxScrapRange = wantsLiveGraft ? 640 : 360;
     for (let i = 0; i < scraps.length; i++) {
       const s = scraps[i];
       if (s.pickupImmunityTicks > 0 && s.sourceCreatureId === self.id) continue;
       const d = Math.hypot(s.x - self.x, s.y - self.y);
-      if (d < 360) {
-        const score = (missingLimb ? 740 : 560) - d;
+      if (d < maxScrapRange) {
+        const baseWeight = wantsLiveGraft ? 880 : missingLimb ? 740 : 560;
+        const score = baseWeight - d;
         if (score > forageScore) {
           forageScore = score;
           forageX = s.x;
@@ -1253,7 +1258,27 @@ export function computeBotInput(
     forageY !== null &&
     (targetDist > 185 || forageScore > 650);
 
-  if (pursuingForage && forageX !== null && forageY !== null) {
+  if (self.isBoss) {
+    // Abyssal Sovereign Boss AI: relentless multi-phase apex predator
+    const phase = self.bossPhase ?? 1;
+    const orbitSign = (self.id + Math.floor(snapshot.tick / 180)) % 2 === 0 ? 1 : -1;
+    const tangX = -dirToTargetY * orbitSign;
+    const tangY = dirToTargetX * orbitSign;
+    const cycleTick = (snapshot.tick + self.id * 17) % 100;
+    const chargeWindow = phase >= 3 ? 82 : phase === 2 ? 72 : 58;
+
+    if (cycleTick < chargeWindow) {
+      moveX = dirToTargetX * 0.88 + tangX * 0.34;
+      moveY = dirToTargetY * 0.88 + tangY * 0.34;
+      boost = !immediateMineThreat && (phase >= 2 ? targetDist < 420 : targetDist < 310 && Math.abs(angleDiff) < 0.7);
+    } else {
+      const radial = targetDist < 200 ? -0.35 : 0.42;
+      moveX = dirToTargetX * radial + tangX * 0.85;
+      moveY = dirToTargetY * radial + tangY * 0.85;
+      boost = phase >= 3 && !immediateMineThreat && targetDist < 260;
+    }
+    firePrimary = (Math.abs(angleDiff) < 0.6 && targetDist < 580) || targetDist < 210;
+  } else if (pursuingForage && forageX !== null && forageY !== null) {
     const fdx = forageX - self.x;
     const fdy = forageY - self.y;
     const fd = Math.hypot(fdx, fdy) || 1;

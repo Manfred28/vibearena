@@ -95,6 +95,11 @@ export function createCreatureEntity(params: {
   isPlayer: boolean;
   isHuman?: boolean;
   peerId?: string;
+  teamId?: number;
+  isBoss?: boolean;
+  bossScale?: number;
+  maxHpOverride?: number;
+  coreMassOverride?: number;
   x: number;
   y: number;
   angle: number;
@@ -106,13 +111,19 @@ export function createCreatureEntity(params: {
   cloneTicksRemaining?: number;
 }): CreatureEntity {
   const isClone = params.isClone ?? false;
+  const isBoss = !isClone && Boolean(params.isBoss);
+  const bossScale = isBoss ? (params.bossScale ?? SIM_CONFIG.bossCoreScale) : 1;
   const planId = params.blueprint.coreBodyPlan ?? "DRIFTER";
   const plan = CORE_BODY_PLANS[planId];
   const coreRadius = isClone
     ? SIM_CONFIG.mutationMitosisCloneRadius
-    : plan.radius;
-  const coreMass = isClone ? SIM_CONFIG.mutationMitosisCloneMass : plan.mass;
-  const maxHp = isClone ? SIM_CONFIG.mutationMitosisCloneHp : plan.maxHp;
+    : Math.round(plan.radius * bossScale);
+  const coreMass = isClone
+    ? SIM_CONFIG.mutationMitosisCloneMass
+    : (params.coreMassOverride ?? plan.mass);
+  const maxHp = isClone
+    ? SIM_CONFIG.mutationMitosisCloneHp
+    : (params.maxHpOverride ?? plan.maxHp);
   const mutations = isClone ? [] : (params.blueprint.mutations ?? []).slice(0, 2);
   const coreRestitution =
     !isClone && mutations.includes("BOUNCY_MEMBRANE")
@@ -126,7 +137,11 @@ export function createCreatureEntity(params: {
       const spec = ORGAN_SPECS[node.organId];
       const localX = node.localX * distScale;
       const localY = node.localY * distScale;
-      const limbMaxHp = isClone ? Math.round(spec.limbMaxHp * 0.5) : spec.limbMaxHp;
+      const limbMaxHp = isClone
+        ? Math.round(spec.limbMaxHp * 0.5)
+        : isBoss
+          ? Math.round(spec.limbMaxHp * 1.35)
+          : spec.limbMaxHp;
       return {
         node: { ...node },
         localX,
@@ -174,6 +189,11 @@ export function createCreatureEntity(params: {
     isPlayer: params.isPlayer,
     isHuman: params.isHuman ?? params.isPlayer,
     peerId: params.peerId,
+    teamId: params.teamId,
+    isBoss: isBoss || undefined,
+    bossPhase: isBoss ? 1 : undefined,
+    bossScale: isBoss ? bossScale : undefined,
+    graftCount: 0,
     isClone,
     ownerCreatureId: params.ownerCreatureId ?? null,
     cloneTicksRemaining: params.cloneTicksRemaining ?? 0,

@@ -20,7 +20,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { CORE_BODY_PLANS } from "../config.ts";
+import { CORE_BODY_PLANS, SIM_CONFIG } from "../config.ts";
 import type { NetworkDiagnosticsSummary, PeerTransport } from "../net/diagnostics.ts";
 import {
   buildInviteUrl,
@@ -144,7 +144,9 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
   const inviteUrl = buildInviteUrl(roomSlug, password);
   const totalFilled = members.length + bots.length;
   const openSlotCount = Math.max(0, roomConfig.maxSlots - totalFilled);
-  const canStart = isHost && totalFilled >= 2;
+  const canStart =
+    isHost &&
+    (roomConfig.mode === "LEVIATHAN_HUNT" ? totalFilled >= 1 : totalFilled >= 2);
   const allHumansReady = members.every((m) => m.ready);
 
   const localBiomass = computeTotalBiomass(localBlueprint.organs);
@@ -199,13 +201,24 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
     const nextMaxSlots =
       nextMode === "DUEL"
         ? Math.max(2, members.length)
-        : nextMode === "DRAFT_GAUNTLET"
-        ? Math.max(minHumans, roomConfig.maxSlots < 4 ? 4 : Math.min(6, roomConfig.maxSlots))
+        : nextMode === "LEVIATHAN_HUNT"
+        ? Math.min(4, Math.max(members.length, 4))
+        : nextMode === "LIVE_GRAFT_PIT"
+        ? Math.min(6, Math.max(minHumans, 5))
         : Math.max(minHumans, roomConfig.maxSlots < 4 ? 4 : Math.min(6, roomConfig.maxSlots));
+    const nextBudget =
+      nextMode === "LIVE_GRAFT_PIT"
+        ? SIM_CONFIG.liveGraftStartBiomass
+        : nextMode === "LEVIATHAN_HUNT"
+        ? SIM_CONFIG.bossRaidHunterBudget
+        : roomConfig.biomassBudget < 14
+        ? 18
+        : roomConfig.biomassBudget;
     onUpdateRoomConfig({
       ...roomConfig,
       mode: nextMode,
       maxSlots: nextMaxSlots,
+      biomassBudget: nextBudget,
       totalRounds:
         nextMode === "DRAFT_GAUNTLET" ? (roomConfig.totalRounds ?? 5) : roomConfig.totalRounds,
     });
@@ -312,6 +325,10 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                   ? `1v1 Abyssal Duel · Shared ${roomConfig.biomassBudget} Biomass Cap`
                   : roomConfig.mode === "DRAFT_GAUNTLET"
                   ? `${roomConfig.maxSlots}P Draft Gauntlet (${roomConfig.totalRounds ?? 5} Rounds) · Pick Core & evolve each round`
+                  : roomConfig.mode === "LIVE_GRAFT_PIT"
+                  ? `Live-Graft Pit (up to ${roomConfig.maxSlots} larvae) · Start ${SIM_CONFIG.liveGraftStartBiomass} Bio, graft live up to ${SIM_CONFIG.liveGraftBiomassCap} Bio`
+                  : roomConfig.mode === "LEVIATHAN_HUNT"
+                  ? `Co-op Boss Raid (up to ${roomConfig.maxSlots} hunters vs Abyssal Sovereign) · Zero friendly fire · ${roomConfig.biomassBudget} Bio Cap`
                   : `Chaos Pit Free-for-All (up to ${roomConfig.maxSlots} predators) · Shared ${roomConfig.biomassBudget} Biomass Cap`}
               </p>
             </div>
@@ -647,12 +664,14 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
               {/* Mode Selector */}
               <div className="flex flex-col gap-1.5">
                 <label className="text-[11px] text-slate-400">Mode</label>
-                <div className="grid grid-cols-3 gap-1.5">
+                <div className="grid grid-cols-6 gap-1.5">
                   {(
                     [
-                      { id: "DRAFT_GAUNTLET", label: "Draft Gauntlet" },
-                      { id: "DUEL", label: "1v1 Duel" },
-                      { id: "CHAOS_PIT", label: "Chaos Pit" },
+                      { id: "DRAFT_GAUNTLET", label: "Draft Gauntlet", span: "col-span-2" },
+                      { id: "DUEL", label: "1v1 Duel", span: "col-span-2" },
+                      { id: "CHAOS_PIT", label: "Chaos Pit", span: "col-span-2" },
+                      { id: "LIVE_GRAFT_PIT", label: "Live-Graft Pit", span: "col-span-3" },
+                      { id: "LEVIATHAN_HUNT", label: "Leviathan Raid", span: "col-span-3" },
                     ] as const
                   ).map((item) => {
                     const active = roomConfig.mode === item.id;
@@ -661,10 +680,14 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                         key={item.id}
                         disabled={!isHost}
                         onClick={() => handleSelectMode(item.id)}
-                        className={`h-8 px-2 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                        className={`${item.span} h-8 px-2 rounded-lg border text-[11px] font-semibold transition-colors whitespace-nowrap ${
                           active
                             ? item.id === "DRAFT_GAUNTLET"
                               ? "bg-amber-500/20 border-amber-400/65 text-amber-200"
+                              : item.id === "LIVE_GRAFT_PIT"
+                              ? "bg-emerald-500/20 border-emerald-400/65 text-emerald-200"
+                              : item.id === "LEVIATHAN_HUNT"
+                              ? "bg-rose-500/20 border-rose-400/65 text-rose-200"
                               : "bg-cyan-500/20 border-cyan-400/60 text-cyan-200"
                             : "bg-[#06101a] border-slate-800 text-slate-400 hover:text-slate-200"
                         } ${isHost ? "cursor-pointer" : "cursor-default"}`}
@@ -676,16 +699,25 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                 </div>
               </div>
 
-              {/* Max Slots (Chaos Pit or Draft Gauntlet) */}
+              {/* Max Slots (non-Duel modes) */}
               {roomConfig.mode !== "DUEL" && (
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-[11px] text-slate-400">Arena Capacity</label>
+                  <label className="text-[11px] text-slate-400">
+                    {roomConfig.mode === "LEVIATHAN_HUNT"
+                      ? "Hunter Party Size"
+                      : "Arena Capacity"}
+                  </label>
                   <div
                     className={`grid gap-1.5 ${
                       roomConfig.mode === "DRAFT_GAUNTLET" ? "grid-cols-4" : "grid-cols-3"
                     }`}
                   >
-                    {(roomConfig.mode === "DRAFT_GAUNTLET" ? [2, 3, 4, 6] : [4, 5, 6]).map(
+                    {(roomConfig.mode === "DRAFT_GAUNTLET"
+                      ? [2, 3, 4, 6]
+                      : roomConfig.mode === "LEVIATHAN_HUNT"
+                      ? [2, 3, 4]
+                      : [4, 5, 6]
+                    ).map(
                       (slots) => {
                         const active = roomConfig.maxSlots === slots;
                         const tooSmall = slots < members.length;
@@ -715,7 +747,7 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                 </div>
               )}
 
-              {/* Series Rounds (Draft Gauntlet) OR Shared Biomass Cap (Duel / Chaos Pit) */}
+              {/* Mode-Specific Rules: Draft Rounds / Live-Graft Larva Cap / Shared Biomass Cap */}
               {roomConfig.mode === "DRAFT_GAUNTLET" ? (
                 <div className="flex flex-col gap-1.5">
                   <label className="text-[11px] text-slate-400">Draft Series Length</label>
@@ -748,9 +780,17 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                       : "Biomass scales +5/round · Dual Milestones after R1 & R3 · +1 Reroll on loss"}
                   </div>
                 </div>
+              ) : roomConfig.mode === "LIVE_GRAFT_PIT" ? (
+                <div className="rounded-lg bg-emerald-950/35 border border-emerald-500/30 px-3 py-2 text-[11px] text-emerald-200/90 leading-relaxed">
+                  Everyone spawns as an <strong className="font-mono">{SIM_CONFIG.liveGraftStartBiomass} Bio</strong> larva. Swim over severed or drifting wild organs to graft live up to <strong className="font-mono">{SIM_CONFIG.liveGraftBiomassCap} Bio</strong>.
+                </div>
               ) : (
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-[11px] text-slate-400">Shared Biomass Cap</label>
+                  <label className="text-[11px] text-slate-400">
+                    {roomConfig.mode === "LEVIATHAN_HUNT"
+                      ? "Hunter Biomass Cap"
+                      : "Shared Biomass Cap"}
+                  </label>
                   <div className="grid grid-cols-4 gap-1.5">
                     {BUDGET_PRESETS.map((cap) => {
                       const active = roomConfig.biomassBudget === cap;
@@ -772,6 +812,11 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                       );
                     })}
                   </div>
+                  {roomConfig.mode === "LEVIATHAN_HUNT" && (
+                    <div className="text-[10px] font-mono text-rose-200/80 leading-relaxed">
+                      All lobby hunters team up vs the Abyssal Sovereign (auto-fills to 3 hunters if under-staffed).
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -834,10 +879,14 @@ export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
                   <Play className="w-4 h-4 fill-current" />
                   {roomConfig.mode === "DRAFT_GAUNTLET"
                     ? "Start Draft Gauntlet"
+                    : roomConfig.mode === "LIVE_GRAFT_PIT"
+                    ? "Start Live-Graft Pit"
+                    : roomConfig.mode === "LEVIATHAN_HUNT"
+                    ? "Launch Leviathan Raid"
                     : "Start Match"}
                 </button>
                 <div className="text-center text-[11px] text-slate-400">
-                  {totalFilled < 2
+                  {!canStart
                     ? "Invite a friend or add a bot to begin."
                     : allHumansReady
                     ? "All hunters ready."

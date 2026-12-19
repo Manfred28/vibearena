@@ -541,6 +541,24 @@ export const SIM_CONFIG = {
   mutationMitosisCloneHp: 42,
   mutationMitosisCloneRadius: 18,
   mutationMitosisCloneMass: 4.8,
+
+  // Phase 3 Game Modes: Live-Graft Pit & Leviathan Hunt
+  liveGraftStartBiomass: 8,
+  liveGraftBiomassCap: 28,
+  liveGraftArenaRadius: 1450,
+  liveGraftCurrentStart: 1200,
+  liveGraftWildScrapIntervalTicks: 9 * 60, // Periodic drifting organ scrap in the Pit
+  liveGraftMaxWildScrap: 7,
+  bossBaseHp: 680,
+  bossHpPerHunter: 150,
+  bossCoreScale: 1.52,
+  bossCoreMass: 25,
+  bossPhase2HpFrac: 0.65,
+  bossPhase3HpFrac: 0.30,
+  bossPhase3VoltaicIntervalTicks: 210, // 3.5s Phase 3 radial Voltaic overload burst
+  bossPhase3VoltaicRange: 250,
+  bossPhase3VoltaicDamage: 16,
+  bossRaidHunterBudget: 18,
 } as const;
 
 export const ORGAN_SPECS: Record<OrganId, OrganSpec> = {

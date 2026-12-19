@@ -1,4 +1,5 @@
-import { CORE_BODY_PLANS, ORGAN_SPECS, SIM_CONFIG } from "../config.ts";
+import { ALL_ORGAN_IDS, CORE_BODY_PLANS, ORGAN_SPECS, SIM_CONFIG, SYNERGY_SPECS } from "../config.ts";
+import { areCreaturesAllied } from "./gameModes.ts";
 import {
   getCooldownSpeedMultiplier,
   getCreatureDamageMultiplier,
@@ -8,11 +9,14 @@ import {
 import {
   ORGAN_PLUGINS,
   buildAttachedNode,
+  computeTotalBiomass,
   findFacingPart,
   fireBumperBlast,
+  generateNextNodeId,
   getAdjacentOrganIndices,
   getDescendantNodeIds,
   isAngleInNautilusRearArc,
+  snapOrganToSurface,
   type OrganHookContext,
 } from "./organs.ts";
 import {
@@ -33,6 +37,7 @@ import {
   recomputeMassProperties,
   respawnArenaToy,
   stepPhysicsSubsteps,
+  syncOrganWorldTransforms,
   wrapAngleRad,
 } from "./physics.ts";
 import { ARENA_MAPS, type ArenaMapSpec } from "./maps.ts";
@@ -67,6 +72,11 @@ export interface CreatureSpawnSpec {
   isPlayer: boolean;
   isHuman?: boolean;
   peerId?: string;
+  teamId?: number;
+  isBoss?: boolean;
+  bossScale?: number;
+  maxHpOverride?: number;
+  coreMassOverride?: number;
   x?: number;
   y?: number;
   angle?: number;
@@ -82,6 +92,8 @@ export interface ArenaInitOptions {
   currentStartRadius?: number;
   enableArenaToys?: boolean;
   enableBlooms?: boolean;
+  liveGraftEnabled?: boolean;
+  liveGraftBiomassCap?: number;
   physicsOptions?: PhysicsStepOptions;
   testDriveMode?: boolean;
 }
@@ -116,6 +128,8 @@ export class ArenaSimulation {
   suddenDeathActive = false;
   readonly enableArenaToys: boolean;
   readonly enableBlooms: boolean;
+  readonly liveGraftEnabled: boolean;
+  readonly liveGraftBiomassCap: number;
   readonly testDriveMode: boolean;
   physicsOptions: PhysicsStepOptions;
 
@@ -129,11 +143,13 @@ export class ArenaSimulation {
   projectiles: ProjectileEntity[] = [];
   tethers: TetherConstraint[] = [];
   winnerId: string | null = null;
+  winnerTeamId: number | null = null;
   hitStopTicks = 0;
   maxPenetrationSeen = 0;
 
   private nextEntityId = 1;
   private nextCueId = 1;
+  private bossVoltaicTimerTicks = 0;
   private tickCues: SimEventCue[] = [];
   private lastContacts: ContactEvent[] = [];
   private pendingDelayedFires: PendingDelayedFire[] = [];
@@ -168,6 +184,8 @@ export class ArenaSimulation {
     this.testDriveMode = options.testDriveMode ?? false;
     this.enableArenaToys = options.enableArenaToys ?? !this.testDriveMode;
     this.enableBlooms = options.enableBlooms ?? !this.testDriveMode;
+    this.liveGraftEnabled = options.liveGraftEnabled ?? false;
+    this.liveGraftBiomassCap = options.liveGraftBiomassCap ?? SIM_CONFIG.liveGraftBiomassCap;
     this.physicsOptions = {
       ...options.physicsOptions,
       currentLanes:
@@ -182,9 +200,14 @@ export class ArenaSimulation {
     }
 
     const count = spawns.length;
+    const hasBossSpawn = spawns.some((s) => s.isBoss);
+    const nonBossSpawns = spawns.filter((s) => !s.isBoss);
     const spawnDist =
-      count <= 2 ? SIM_CONFIG.duelSpawnDistance : SIM_CONFIG.ffaSpawnDistance;
+      count <= 2
+        ? SIM_CONFIG.duelSpawnDistance
+        : Math.min(this.currentStartRadius - 180, SIM_CONFIG.ffaSpawnDistance * (this.arenaRadius / SIM_CONFIG.arenaRadius));
 
+    let hunterIdx = 0;
     for (let i = 0; i < count; i++) {
       const s = spawns[i];
       let x = s.x;
@@ -192,7 +215,21 @@ export class ArenaSimulation {
       let angle = s.angle;
 
       if (x === undefined || y === undefined || angle === undefined) {
-        if (count === 1) {
+        if (hasBossSpawn) {
+          if (s.isBoss) {
+            x = 0;
+            y = 0;
+            angle = Math.PI;
+          } else {
+            const hCount = Math.max(1, nonBossSpawns.length);
+            const theta = (hunterIdx / hCount) * Math.PI * 2 + Math.PI;
+            hunterIdx++;
+            const raidDist = Math.min(460, this.currentStartRadius - 190);
+            x = Math.cos(theta) * raidDist;
+            y = Math.sin(theta) * raidDist;
+            angle = Math.atan2(-y, -x);
+          }
+        } else if (count === 1) {
           x = 0;
           y = 0;
           angle = 0;
@@ -215,6 +252,11 @@ export class ArenaSimulation {
         isPlayer: s.isPlayer,
         isHuman: s.isHuman ?? s.isPlayer,
         peerId: s.peerId,
+        teamId: s.teamId,
+        isBoss: s.isBoss,
+        bossScale: s.bossScale,
+        maxHpOverride: s.maxHpOverride,
+        coreMassOverride: s.coreMassOverride,
         x,
         y,
         angle,
@@ -628,6 +670,32 @@ export class ArenaSimulation {
       if (!this.eliminationOrder.includes(target.blueprintId)) {
         this.eliminationOrder.push(target.blueprintId);
       }
+
+      // Live-Graft Pit: burst up to 3 intact organs from the defeated hunter as graftable scrap!
+      if (this.liveGraftEnabled) {
+        const intact = target.organs.filter((o) => !o.severed);
+        const dropCount = Math.min(3, intact.length);
+        for (let i = 0; i < dropCount; i++) {
+          const org = intact[i];
+          const ang = (i / Math.max(1, dropCount)) * Math.PI * 2 + this.prng.range(-0.35, 0.35);
+          const pop = SIM_CONFIG.scrapPopSpeed * 1.15;
+          this.edibleScrap.push(
+            createEdibleScrapEntity({
+              id: this.nextEntityId++,
+              organId: org.node.organId,
+              sourceCreatureId: target.id,
+              color: ORGAN_SPECS[org.node.organId].accentColor,
+              x: target.x + Math.cos(ang) * (target.coreRadius * 0.7),
+              y: target.y + Math.sin(ang) * (target.coreRadius * 0.7),
+              vx: target.vx * 0.35 + Math.cos(ang) * pop,
+              vy: target.vy * 0.35 + Math.sin(ang) * pop,
+              angle: org.worldAngle,
+              angularVelocity: this.prng.range(-4, 4),
+              pickupImmunityTicks: 10,
+            })
+          );
+        }
+      }
     }
   }
 
@@ -673,6 +741,7 @@ export class ArenaSimulation {
       id: this.nextEntityId++,
       blueprint: cloneBp,
       isPlayer: false,
+      teamId: owner.teamId,
       isClone: true,
       ownerCreatureId: owner.id,
       cloneTicksRemaining: SIM_CONFIG.mutationMitosisDurationTicks,
@@ -710,6 +779,7 @@ export class ArenaSimulation {
     organDamageMult = 1
   ): number {
     if (!target.alive || rawDamage <= 0 || this.testDriveMode) return 0;
+    if (attacker && areCreaturesAllied(attacker, target)) return 0;
 
     const hookCtx = this.createHookContext();
     let finalDamage = rawDamage * getCreatureDamageMultiplier(attacker);
@@ -1051,6 +1121,7 @@ export class ArenaSimulation {
       const target = this.creatures[i];
       if (!target.alive || target.id === proj.ownerCreatureId) continue;
       if (target.isClone && target.ownerCreatureId === proj.ownerCreatureId) continue;
+      if (owner && areCreaturesAllied(owner, target)) continue;
 
       const dx = target.x - proj.x;
       const dy = target.y - proj.y;
@@ -1153,6 +1224,7 @@ export class ArenaSimulation {
       const target = this.creatures[i];
       if (!target.alive || target.id === cloud.ownerCreatureId) continue;
       if (target.isClone && target.ownerCreatureId === cloud.ownerCreatureId) continue;
+      if (owner && areCreaturesAllied(owner, target)) continue;
 
       const dx = target.x - cloud.x;
       const dy = target.y - cloud.y;
@@ -1232,6 +1304,7 @@ export class ArenaSimulation {
       const c = this.creatures[i];
       if (!c.alive || c.id === owner.id) continue;
       if (c.isClone && c.ownerCreatureId === owner.id) continue;
+      if (areCreaturesAllied(owner, c)) continue;
       const d = Math.hypot(c.x - organ.worldX, c.y - organ.worldY) - c.coreRadius;
       if (d > maxRange) continue;
       const aimBias =
@@ -1584,6 +1657,10 @@ export class ArenaSimulation {
         if (touched) {
           this.healCreature(cr, SIM_CONFIG.scrapHealAmount);
           const regrew = this.regrowOneSeveredLimb(cr);
+          const grafted =
+            this.liveGraftEnabled && !regrew
+              ? this.tryLiveGraftOrgan(cr, s.organId)
+              : false;
           this.emitCue(
             "SCRAP_EAT",
             s.x,
@@ -1591,7 +1668,7 @@ export class ArenaSimulation {
             0.85,
             28,
             "#34d399",
-            regrew ? undefined : `+${SIM_CONFIG.scrapHealAmount} HP`,
+            regrew || grafted ? undefined : `+${SIM_CONFIG.scrapHealAmount} HP`,
             cr.id,
             cr.id,
             s.organId
@@ -1688,8 +1765,12 @@ export class ArenaSimulation {
 
     this.tick++;
 
-    // 1. Spawn Biomass Blooms & Golden Apex Bloom on schedule
+    // 1. Spawn Biomass Blooms & Golden Apex Bloom on schedule (plus Live-Graft wild organs & Boss phases)
     this.maybeSpawnBiomassBlooms();
+    if (this.liveGraftEnabled) {
+      this.maybeSpawnLiveGraftWildScrap();
+    }
+    this.stepBossPhases();
 
     // 2. Tick Arena Toy respawn timers & pulse animations
     for (let i = 0; i < this.arenaToys.length; i++) {
@@ -1882,7 +1963,14 @@ export class ArenaSimulation {
       );
       c.lastBoost = input.boost;
 
-      const cdRate = getCooldownSpeedMultiplier(c);
+      const bossCdMult = c.isBoss
+        ? c.bossPhase === 3
+          ? 1.45
+          : c.bossPhase === 2
+            ? 1.28
+            : 1
+        : 1;
+      const cdRate = getCooldownSpeedMultiplier(c) * bossCdMult;
 
       for (let o = 0; o < c.organs.length; o++) {
         const organ = c.organs[o];
@@ -2035,6 +2123,7 @@ export class ArenaSimulation {
             const other = this.creatures[c];
             if (!other.alive || other.id === creature.id) continue;
             if (other.isClone && other.ownerCreatureId === creature.id) continue;
+            if (areCreaturesAllied(creature, other)) continue;
             const d = Math.hypot(other.x - creature.x, other.y - creature.y);
             if (d < bestDist) {
               bestDist = d;
@@ -2101,6 +2190,8 @@ export class ArenaSimulation {
           18
         );
       }
+
+      if (areCreaturesAllied(bodyA, bodyB)) continue;
 
       if (ev.closingSpeed >= 100) {
         if (hasMutation(bodyA, "BOUNCY_MEMBRANE")) {
@@ -2283,24 +2374,380 @@ export class ArenaSimulation {
     }
     this.tethers = activeTethers;
 
-    // 9. Check match victory condition (ignoring temporary Mitosis clones)
+    // 9. Check match victory condition (team-aware for Leviathan Hunt; FFA/Duel otherwise)
     const nonClones = this.creatures.filter((c) => !c.isClone);
     if (!this.testDriveMode && this.winnerId === null && nonClones.length > 1) {
       const aliveList = nonClones.filter((c) => c.alive);
-      if (aliveList.length === 1) {
-        this.winnerId = aliveList[0].blueprintId;
-      } else if (aliveList.length === 0) {
-        this.winnerId = "DRAW";
-      } else if (this.tick >= SIM_CONFIG.maxMatchTicks) {
-        aliveList.sort((a, b) => {
-          if (Math.abs(b.hp - a.hp) > 0.01) return b.hp - a.hp;
-          return Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y);
-        });
-        this.winnerId = aliveList[0].blueprintId;
+      const hasTeams = nonClones.some((c) => c.teamId !== undefined);
+      const hasBoss = nonClones.some((c) => c.isBoss);
+      const maxTicks = hasBoss ? 7200 : SIM_CONFIG.maxMatchTicks;
+
+      if (hasTeams) {
+        const aliveTeams = new Set<number>();
+        for (let i = 0; i < aliveList.length; i++) {
+          if (aliveList[i].teamId !== undefined) {
+            aliveTeams.add(aliveList[i].teamId!);
+          }
+        }
+        if (aliveTeams.size === 1) {
+          const winTeam = Array.from(aliveTeams)[0];
+          this.winnerTeamId = winTeam;
+          const playerWin = nonClones.find((c) => c.isPlayer && c.teamId === winTeam);
+          const survivor = aliveList.find((c) => c.teamId === winTeam) ?? aliveList[0];
+          this.winnerId = (playerWin ?? survivor).blueprintId;
+        } else if (aliveTeams.size === 0) {
+          this.winnerTeamId = null;
+          this.winnerId = "DRAW";
+        } else if (this.tick >= maxTicks) {
+          // Timeout: team with higher aggregate HP% wins
+          const hpSumByTeam = new Map<number, { hp: number; maxHp: number }>();
+          for (let i = 0; i < nonClones.length; i++) {
+            const c = nonClones[i];
+            if (c.teamId === undefined) continue;
+            const entry = hpSumByTeam.get(c.teamId) ?? { hp: 0, maxHp: 0 };
+            entry.hp += c.alive ? c.hp : 0;
+            entry.maxHp += c.maxHp;
+            hpSumByTeam.set(c.teamId, entry);
+          }
+          let bestTeam = Array.from(aliveTeams)[0];
+          let bestFrac = -1;
+          for (const [tid, agg] of hpSumByTeam.entries()) {
+            const frac = agg.maxHp > 0 ? agg.hp / agg.maxHp : 0;
+            if (frac > bestFrac) {
+              bestFrac = frac;
+              bestTeam = tid;
+            }
+          }
+          this.winnerTeamId = bestTeam;
+          const playerWin = nonClones.find((c) => c.isPlayer && c.teamId === bestTeam);
+          const survivor = aliveList.find((c) => c.teamId === bestTeam) ?? aliveList[0];
+          this.winnerId = (playerWin ?? survivor).blueprintId;
+        }
+      } else {
+        if (aliveList.length === 1) {
+          this.winnerId = aliveList[0].blueprintId;
+        } else if (aliveList.length === 0) {
+          this.winnerId = "DRAW";
+        } else if (this.tick >= maxTicks) {
+          aliveList.sort((a, b) => {
+            if (Math.abs(b.hp - a.hp) > 0.01) return b.hp - a.hp;
+            return Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y);
+          });
+          this.winnerId = aliveList[0].blueprintId;
+        }
       }
     }
 
     return this.getSnapshot();
+  }
+
+  /**
+   * Live-Graft Pit: attempts to attach a scavenged organ live onto `cr` while respecting
+   * S/M/L branch depth, overlap clearance, and the Live-Graft biomass cap.
+   */
+  private tryLiveGraftOrgan(cr: CreatureEntity, organId: OrganId): boolean {
+    if (cr.isBoss || cr.isClone) return false;
+    if (cr.organs.length >= SIM_CONFIG.maxOrgansPerCreature) return false;
+
+    const activeNodes = cr.organs.filter((o) => !o.severed).map((o) => o.node);
+    const currentBiomass = computeTotalBiomass(activeNodes);
+    const spec = ORGAN_SPECS[organId];
+    if (currentBiomass + spec.biomassCost > this.liveGraftBiomassCap) {
+      return false;
+    }
+
+    const nextNodeId = generateNextNodeId(cr.organs.map((o) => o.node));
+    const baseAngle = this.prng.range(0, Math.PI * 2);
+    const probeRadii = [cr.coreRadius + spec.radius + 4, cr.coreRadius + spec.radius + 46];
+
+    let snappedNode: ReturnType<typeof snapOrganToSurface>["node"] | null = null;
+    for (let rIdx = 0; rIdx < probeRadii.length && !snappedNode; rIdx++) {
+      const probeR = probeRadii[rIdx];
+      for (let step = 0; step < 12; step++) {
+        const ang = baseAngle + (step / 12) * Math.PI * 2;
+        const res = snapOrganToSurface({
+          existingNodes: activeNodes,
+          organId,
+          cursorLocalX: Math.cos(ang) * probeR,
+          cursorLocalY: Math.sin(ang) * probeR,
+          biomassBudget: this.liveGraftBiomassCap,
+          nodeId: nextNodeId,
+          coreBodyPlan: cr.coreBodyPlan,
+        });
+        if (res.valid) {
+          snappedNode = res.node;
+          break;
+        }
+      }
+    }
+
+    if (!snappedNode) return false;
+
+    const prevSynKeys = new Set(cr.activeSynergies.map((s) => `${s.id}:${s.nodeIdA},${s.nodeIdB}`));
+    const mounted: MountedOrganState = {
+      node: { ...snappedNode },
+      localX: snappedNode.localX,
+      localY: snappedNode.localY,
+      worldX: cr.x,
+      worldY: cr.y,
+      worldAngle: cr.angle + snappedNode.mountAngleRad,
+      radius: spec.radius,
+      mass: spec.mass,
+      restitution: spec.restitution,
+      hp: spec.limbMaxHp,
+      maxHp: spec.limbMaxHp,
+      severed: false,
+      cooldownTicks: 0,
+      maxCooldownTicks: spec.burstCooldownTicks ?? spec.cooldownTicks ?? 0,
+      readyPulseTicks: 18,
+      disabledTicks: 0,
+      flashTicks: 16,
+      synergyCooldownTicks: 0,
+      superheated: false,
+      tipSpeed: 0,
+      voltaicCharge: organId === "VOLTAIC_NODE" ? 45 : undefined,
+    };
+
+    cr.organs.push(mounted);
+    cr.graftCount = (cr.graftCount ?? 0) + 1;
+    recomputeCreatureSynergies(cr);
+    recomputeMassProperties(cr);
+    syncOrganWorldTransforms(cr);
+
+    this.emitCue(
+      "LIMB_GRAFT",
+      mounted.worldX,
+      mounted.worldY,
+      1.15,
+      44,
+      "#34d399",
+      `GRAFTED ${spec.shortLabel.toUpperCase()}!`,
+      cr.id,
+      cr.id,
+      organId
+    );
+
+    // Announce newly discovered mid-match synergy!
+    for (let i = 0; i < cr.activeSynergies.length; i++) {
+      const syn = cr.activeSynergies[i];
+      const key = `${syn.id}:${syn.nodeIdA},${syn.nodeIdB}`;
+      if (!prevSynKeys.has(key)) {
+        const synSpec = SYNERGY_SPECS[syn.id];
+        this.emitCue(
+          "CALLOUT",
+          cr.x,
+          cr.y - cr.coreRadius - 24,
+          1.2,
+          0,
+          synSpec.color,
+          `${synSpec.name.toUpperCase()}!`,
+          cr.id,
+          cr.id
+        );
+        break;
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Live-Graft Pit: periodically drifts wild graftable organs into the basin so early skirmishes
+   * have steady evolutionary fuel even before the first limb sever or KO.
+   */
+  private maybeSpawnLiveGraftWildScrap(): void {
+    if (this.testDriveMode) return;
+    const isInitialWave = this.tick === 120;
+    const isPeriodicWave =
+      this.tick > 120 &&
+      (this.tick - 120) % SIM_CONFIG.liveGraftWildScrapIntervalTicks === 0;
+    if (!isInitialWave && !isPeriodicWave) return;
+
+    const toSpawn = isInitialWave ? 2 : 1;
+    for (let k = 0; k < toSpawn; k++) {
+      if (this.edibleScrap.length >= SIM_CONFIG.liveGraftMaxWildScrap) break;
+      let sx = 0;
+      let sy = 0;
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const ang = this.prng.range(0, Math.PI * 2);
+        const maxR = Math.max(180, this.currentStartRadius - 170);
+        const dist = this.prng.range(110, maxR);
+        const cx = Math.cos(ang) * dist;
+        const cy = Math.sin(ang) * dist;
+        const blocked = this.arenaToys.some(
+          (t) => t.kind === "REEF_ROCK" && Math.hypot(t.x - cx, t.y - cy) < t.radius + 60
+        );
+        sx = cx;
+        sy = cy;
+        if (!blocked) break;
+      }
+
+      const organId = ALL_ORGAN_IDS[this.prng.int(0, ALL_ORGAN_IDS.length - 1)];
+      this.edibleScrap.push(
+        createEdibleScrapEntity({
+          id: this.nextEntityId++,
+          organId,
+          sourceCreatureId: 0,
+          color: ORGAN_SPECS[organId].accentColor,
+          x: sx,
+          y: sy,
+          vx: this.prng.range(-26, 26),
+          vy: this.prng.range(-26, 26),
+          angle: this.prng.range(0, Math.PI * 2),
+          angularVelocity: this.prng.range(-2.2, 2.2),
+          pickupImmunityTicks: 0,
+        })
+      );
+    }
+  }
+
+  /**
+   * Leviathan Hunt: drives deterministic 3-phase Boss transitions (65% -> Frenzy, 30% -> Voltaic Meltdown)
+   * and periodic Phase 3 radial Voltaic overload arcs.
+   */
+  private stepBossPhases(): void {
+    if (this.testDriveMode) return;
+    const boss = this.creatures.find((c) => c.isBoss && c.alive);
+    if (!boss) return;
+
+    const hpFrac = boss.hp / Math.max(1, boss.maxHp);
+    const currentPhase = boss.bossPhase ?? 1;
+
+    if (currentPhase < 2 && hpFrac <= SIM_CONFIG.bossPhase2HpFrac) {
+      boss.bossPhase = 2;
+      this.emitCue(
+        "BOSS_PHASE",
+        boss.x,
+        boss.y,
+        1.4,
+        290,
+        "#f97316",
+        "PHASE II: ABYSSAL FRENZY!",
+        boss.id
+      );
+      this.hitStopTicks = Math.max(this.hitStopTicks, 4);
+
+      // Shockwave pushes nearby hunters back and spawns an Ink Cloud shroud
+      for (let i = 0; i < this.creatures.length; i++) {
+        const other = this.creatures[i];
+        if (!other.alive || other.id === boss.id || areCreaturesAllied(boss, other)) continue;
+        const dx = other.x - boss.x;
+        const dy = other.y - boss.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        if (dist <= 340) {
+          const falloff = Math.max(0.4, 1 - dist / 380);
+          this.applyScaledKnockback(
+            other,
+            (dx / dist) * 9500 * falloff,
+            (dy / dist) * 9500 * falloff,
+            other.x,
+            other.y
+          );
+        }
+      }
+
+      this.spawnInkCloud(boss, boss.x, boss.y, 170, 270, true);
+
+      // Shed badly battered Chitin Plates into healing scrap for the hunters
+      for (let o = 0; o < boss.organs.length; o++) {
+        const org = boss.organs[o];
+        if (!org.severed && org.node.organId === "CHITIN_PLATE" && org.hp < org.maxHp * 0.7) {
+          this.severLimbCascade(boss, org);
+        }
+      }
+    } else if (currentPhase < 3 && hpFrac <= SIM_CONFIG.bossPhase3HpFrac) {
+      boss.bossPhase = 3;
+      boss.apexSurgeTicks = Math.max(boss.apexSurgeTicks, 600);
+      this.bossVoltaicTimerTicks = 75;
+      this.currentStartRadius = Math.max(520, this.currentStartRadius - 120);
+      this.emitCue(
+        "BOSS_PHASE",
+        boss.x,
+        boss.y,
+        1.5,
+        340,
+        "#f43f5e",
+        "PHASE III: VOLTAIC MELTDOWN!",
+        boss.id
+      );
+      this.hitStopTicks = Math.max(this.hitStopTicks, 5);
+
+      for (let i = 0; i < this.creatures.length; i++) {
+        const other = this.creatures[i];
+        if (!other.alive || other.id === boss.id || areCreaturesAllied(boss, other)) continue;
+        const dx = other.x - boss.x;
+        const dy = other.y - boss.y;
+        const dist = Math.hypot(dx, dy) || 1;
+        if (dist <= 360) {
+          const falloff = Math.max(0.45, 1 - dist / 400);
+          this.applyScaledKnockback(
+            other,
+            (dx / dist) * 11200 * falloff,
+            (dy / dist) * 11200 * falloff,
+            other.x,
+            other.y
+          );
+        }
+      }
+    }
+
+    if ((boss.bossPhase ?? 1) >= 3) {
+      if (this.bossVoltaicTimerTicks > 0) {
+        this.bossVoltaicTimerTicks--;
+      } else {
+        this.bossVoltaicTimerTicks = SIM_CONFIG.bossPhase3VoltaicIntervalTicks;
+        let hitAny = false;
+        for (let i = 0; i < this.creatures.length; i++) {
+          const target = this.creatures[i];
+          if (!target.alive || target.id === boss.id || areCreaturesAllied(boss, target)) continue;
+          const dx = target.x - boss.x;
+          const dy = target.y - boss.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist - target.coreRadius > SIM_CONFIG.bossPhase3VoltaicRange) continue;
+          hitAny = true;
+          const nx = dist > 1e-4 ? dx / dist : 1;
+          const ny = dist > 1e-4 ? dy / dist : 0;
+          this.applyScaledKnockback(target, nx * 4200, ny * 4200, target.x, target.y);
+          const part = findFacingPart(target, boss.x, boss.y);
+          this.applyDamage(
+            target,
+            SIM_CONFIG.bossPhase3VoltaicDamage,
+            part,
+            boss.x,
+            boss.y,
+            boss,
+            true,
+            "VOLTAIC_NODE"
+          );
+          target.hydroDisruptTicks = Math.max(target.hydroDisruptTicks, 36);
+          this.electricArcs.push({
+            id: this.nextEntityId++,
+            sourceCreatureId: boss.id,
+            x1: boss.x,
+            y1: boss.y,
+            x2: target.x,
+            y2: target.y,
+            kind: "DISCHARGE",
+            ticksRemaining: 14,
+            color: "#f43f5e",
+          });
+        }
+        if (hitAny) {
+          this.emitCue(
+            "VOLTAIC_ZAP",
+            boss.x,
+            boss.y,
+            1.25,
+            SIM_CONFIG.bossPhase3VoltaicRange,
+            "#f43f5e",
+            "MELTDOWN ARC!",
+            boss.id,
+            undefined,
+            "VOLTAIC_NODE"
+          );
+        }
+      }
+    }
   }
 
   private applyKineticVampirism(
@@ -2340,6 +2787,7 @@ export class ArenaSimulation {
       const other = this.creatures[i];
       if (!other.alive || other.id === creature.id) continue;
       if (other.isClone && other.ownerCreatureId === creature.id) continue;
+      if (areCreaturesAllied(creature, other)) continue;
       const dx = creature.x - other.x;
       const dy = creature.y - other.y;
       const dist = Math.hypot(dx, dy);
@@ -2390,6 +2838,8 @@ export class ArenaSimulation {
       const cloud = this.inkClouds[i];
       if (cloud.ownerCreatureId === creature.id) continue;
       if (creature.isClone && creature.ownerCreatureId === cloud.ownerCreatureId) continue;
+      const cloudOwner = this.creatures.find((c) => c.id === cloud.ownerCreatureId);
+      if (cloudOwner && areCreaturesAllied(cloudOwner, creature)) continue;
 
       const dx = cloud.x - creature.x;
       const dy = cloud.y - creature.y;
@@ -2485,6 +2935,7 @@ export class ArenaSimulation {
             const enemy = this.creatures[e];
             if (!enemy.alive || enemy.id === owner.id) continue;
             if (enemy.isClone && enemy.ownerCreatureId === owner.id) continue;
+            if (areCreaturesAllied(owner, enemy)) continue;
 
             const tProj = Math.max(
               0,
@@ -2592,6 +3043,7 @@ export class ArenaSimulation {
       if (!c.alive || c.id === clone.id || c.id === clone.ownerCreatureId || c.isClone) {
         continue;
       }
+      if (areCreaturesAllied(clone, c)) continue;
       const d = Math.hypot(c.x - clone.x, c.y - clone.y);
       if (d < bestD) {
         bestD = d;
@@ -2623,9 +3075,12 @@ export class ArenaSimulation {
       for (let i = 0; i < this.projectiles.length; i++) {
         const p = this.projectiles[i];
         if (p.kind === "ANCHOR_HOOK") continue;
+        const pOwner = this.creatures.find((cr) => cr.id === p.ownerCreatureId);
         for (let c = 0; c < this.inkClouds.length; c++) {
           const cloud = this.inkClouds[c];
           if (cloud.ownerCreatureId === p.ownerCreatureId) continue;
+          const cOwner = this.creatures.find((cr) => cr.id === cloud.ownerCreatureId);
+          if (pOwner && cOwner && areCreaturesAllied(pOwner, cOwner)) continue;
           const d = Math.hypot(p.x - cloud.x, p.y - cloud.y);
           if (d <= cloud.radius + p.radius) {
             applyFluidDragToProjectile(
@@ -2805,6 +3260,7 @@ export class ArenaSimulation {
         const target = this.creatures[c];
         if (!target.alive || target.id === p.ownerCreatureId) continue;
         if (target.isClone && target.ownerCreatureId === p.ownerCreatureId) continue;
+        if (owner && areCreaturesAllied(owner, target)) continue;
         if (p.hitCreatureIds?.includes(target.id)) continue;
 
         const broadP = target.boundingRadius + p.radius;
@@ -3040,6 +3496,10 @@ export class ArenaSimulation {
       })),
       tethers: this.tethers.map((t) => ({ ...t })),
       winnerId: this.winnerId,
+      winnerTeamId: this.winnerTeamId,
+      liveGraftEnabled: this.liveGraftEnabled,
+      liveGraftBiomassCap: this.liveGraftBiomassCap,
+      bossCreatureId: this.creatures.find((c) => c.isBoss)?.id ?? null,
       eliminationOrder: this.eliminationOrder.slice(),
       playerNemesisOrganId,
       playerNemesisDamage,

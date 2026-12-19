@@ -264,6 +264,11 @@ export interface CreatureEntity {
   isPlayer: boolean;
   isHuman?: boolean;
   peerId?: string;
+  teamId?: number;              // Team ID for co-op raids (same teamId = no friendly fire)
+  isBoss?: boolean;             // True for multi-phase Leviathan Hunt boss
+  bossPhase?: 1 | 2 | 3;        // Active boss phase (1 = Fortress, 2 = Frenzy, 3 = Meltdown)
+  bossScale?: number;           // Core radius scale multiplier for Boss chassis
+  graftCount?: number;          // Number of live mid-match organs grafted in Live-Graft Pit
   isClone: boolean;
   ownerCreatureId: number | null;
   cloneTicksRemaining: number;
@@ -382,6 +387,7 @@ export type SimEventCueKind =
   | "VAMPIRISM_HEAL"
   | "LIMB_SEVER"
   | "LIMB_REGROW"
+  | "LIMB_GRAFT"
   | "SCRAP_EAT"
   | "BLOOM_SPAWN"
   | "BLOOM_CONSUME"
@@ -391,6 +397,7 @@ export type SimEventCueKind =
   | "VOLTAIC_ZAP"
   | "INK_VENT"
   | "INK_IGNITE"
+  | "BOSS_PHASE"
   | "CREATURE_KO"
   | "CALLOUT";
 
@@ -437,6 +444,10 @@ export interface SimSnapshot {
   projectiles: ProjectileEntity[];
   tethers: TetherConstraint[];
   winnerId: string | null;
+  winnerTeamId?: number | null;
+  liveGraftEnabled?: boolean;
+  liveGraftBiomassCap?: number;
+  bossCreatureId?: number | null;
   eliminationOrder?: string[];
   playerNemesisOrganId: OrganId | null;
   playerNemesisDamage: number;
@@ -447,7 +458,12 @@ export interface SimSnapshot {
   maxPenetrationSeen: number;
 }
 
-export type GameMode = "GAUNTLET" | "CHAOS_PIT" | "SANDBOX";
+export type GameMode =
+  | "GAUNTLET"
+  | "CHAOS_PIT"
+  | "SANDBOX"
+  | "LIVE_GRAFT_PIT"
+  | "LEVIATHAN_HUNT";
 
 export interface PhysicsStepOptions {
   dragEnabled?: boolean;

@@ -41,7 +41,12 @@ export const PLAYER_COLORS = [
   "#2dd4bf", // Seafoam Teal
 ] as const;
 
-export type MultiplayerMode = "DUEL" | "CHAOS_PIT" | "DRAFT_GAUNTLET";
+export type MultiplayerMode =
+  | "DUEL"
+  | "CHAOS_PIT"
+  | "DRAFT_GAUNTLET"
+  | "LIVE_GRAFT_PIT"
+  | "LEVIATHAN_HUNT";
 
 export interface RoomConfig {
   mode: MultiplayerMode;
@@ -126,6 +131,11 @@ export interface MatchSpawnEntry {
   isHuman: boolean;
   name: string;
   blueprint: CreatureBlueprint;
+  teamId?: number;
+  isBoss?: boolean;
+  bossScale?: number;
+  maxHpOverride?: number;
+  coreMassOverride?: number;
 }
 
 export interface CompactControlInput {

@@ -17,6 +17,7 @@ import {
   getSynergyPartnerNodeId,
   nodeHasSynergy,
 } from "./synergies.ts";
+import { areCreaturesAllied } from "./gameModes.ts";
 import type {
   ArenaToyEntity,
   ContactEvent,
@@ -670,6 +671,7 @@ export function fireBumperBlast(
     const target = ctx.creatures[i];
     if (!target.alive || target.id === creature.id) continue;
     if (target.isClone && target.ownerCreatureId === creature.id) continue;
+    if (areCreaturesAllied(creature, target)) continue;
 
     const dx = target.x - organ.worldX;
     const dy = target.y - organ.worldY;
@@ -785,6 +787,7 @@ export function detonateBlister(
     const target = ctx.creatures[i];
     if (!target.alive || target.id === owner.id) continue;
     if (target.isClone && target.ownerCreatureId === owner.id) continue;
+    if (areCreaturesAllied(owner, target)) continue;
 
     const dx = target.x - organ.worldX;
     const dy = target.y - organ.worldY;
@@ -1011,6 +1014,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
   BONE_SPIKE: {
     id: "BONE_SPIKE",
     onContact(ctx, self, selfOrgan, other, otherPart, event, outNx, outNy) {
+      if (areCreaturesAllied(self, other)) return;
       if (selfOrgan.cooldownTicks > 0) return;
       if (event.closingSpeed < 30) return;
       const spec = ORGAN_SPECS.BONE_SPIKE;
@@ -1200,7 +1204,8 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
         fromChain: Boolean(forceFreeFire),
       });
     },
-    onContact(ctx, self, selfOrgan, _other, _otherPart, event) {
+    onContact(ctx, self, selfOrgan, other, _otherPart, event) {
+      if (areCreaturesAllied(self, other)) return;
       if (event.closingSpeed < 45) return;
       selfOrgan.flashTicks = 12;
       const intensity = Math.min(1.25, event.closingSpeed / 230);
@@ -1464,6 +1469,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
   GRINDER_MAW: {
     id: "GRINDER_MAW",
     onContact(ctx, self, selfOrgan, other, otherPart, event, outNx, outNy) {
+      if (areCreaturesAllied(self, other)) return;
       if (selfOrgan.cooldownTicks > 0) return;
       const spec = ORGAN_SPECS.GRINDER_MAW;
 
@@ -1551,7 +1557,8 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       }
       detonateBlister(ctx, creature, organ, { fromChain: Boolean(forceFreeFire) });
     },
-    onContact(ctx, self, selfOrgan, _other, _otherPart, event) {
+    onContact(ctx, self, selfOrgan, other, _otherPart, event) {
+      if (areCreaturesAllied(self, other)) return;
       if (selfOrgan.disabledTicks > 0 || selfOrgan.severed) return;
       const threshold = ORGAN_SPECS.VOLATILE_BLISTER.blisterTriggerSpeed ?? 180;
       if (event.closingSpeed >= threshold) {
@@ -1693,6 +1700,7 @@ export const ORGAN_PLUGINS: Record<OrganId, OrganPlugin> = {
       ctx.triggerVoltaicDischarge(creature, organ, { free: Boolean(forceFreeFire) });
     },
     onContact(ctx, self, selfOrgan, other, _otherPart, event) {
+      if (areCreaturesAllied(self, other)) return;
       if (event.closingSpeed < 30) return;
       const gain = Math.min(35, event.closingSpeed * 0.14);
       selfOrgan.voltaicCharge = Math.min(100, (selfOrgan.voltaicCharge ?? 0) + gain);

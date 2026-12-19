@@ -213,11 +213,21 @@ export function renderArenaSnapshot(
   particles.renderWhipTrails(ctx);
 
   // 7. Branching Creatures (Stalks + Synergy Arcs + Organs + Soft-Body Membrane + Core)
+  const localCreature =
+    localCreatureId !== undefined
+      ? snapshot.creatures.find((c) => c.id === localCreatureId)
+      : snapshot.creatures.find((c) => c.isPlayer);
+  const localTeamId = localCreature?.teamId;
   for (let i = 0; i < snapshot.creatures.length; i++) {
     const c = snapshot.creatures[i];
     if (!c.alive) continue;
     const isLocal = localCreatureId !== undefined ? c.id === localCreatureId : c.isPlayer;
-    drawCreature(ctx, c, timeSec, isTestDrive, isLocal);
+    const isAlly =
+      !isLocal &&
+      localTeamId !== undefined &&
+      c.teamId !== undefined &&
+      c.teamId === localTeamId;
+    drawCreature(ctx, c, timeSec, isTestDrive, isLocal, isAlly);
   }
 
   // 7b. Voltaic Electric Arcs (Tripwires, Discharges, Tesla Tethers)
@@ -659,13 +669,16 @@ function drawEdibleScrap(
     const fade = Math.min(1, s.ticksRemaining / 90);
     const pulse = 1 + Math.sin(timeSec * 8 + s.id) * 0.11;
     const readyToGrab = s.pickupImmunityTicks === 0;
-    const owner = creatures.find((c) => c.id === s.sourceCreatureId);
+    const isWild = s.sourceCreatureId === 0;
+    const owner = isWild ? undefined : creatures.find((c) => c.id === s.sourceCreatureId);
     const isOwn = owner
       ? localCreatureId !== undefined
         ? owner.id === localCreatureId
         : owner.isPlayer
       : false;
-    const ownerColor = owner?.color ?? (isOwn ? "#22d3ee" : "#fb7185");
+    const ownerColor = isWild
+      ? "#34d399"
+      : owner?.color ?? (isOwn ? "#22d3ee" : "#fb7185");
 
     // Brief dissolving severance tether back to the victim for the first ~1.5s so you immediately see who lost it
     const ageTicks = SIM_CONFIG.scrapLifetimeTicks - s.ticksRemaining;
@@ -798,9 +811,11 @@ function drawEdibleScrap(
     }
     ctx.restore();
 
-    // Unmistakable owner + organ tag visible immediately on sever (not hidden behind immunity)
+    // Unmistakable owner + organ tag visible immediately on sever (or WILD in Live-Graft Pit)
     const organShort = ORGAN_SPECS[s.organId]?.shortLabel?.toUpperCase() ?? "LIMB";
-    const ownerPrefix = isOwn
+    const ownerPrefix = isWild
+      ? "GRAFT"
+      : isOwn
       ? "YOUR"
       : realCount > 2 && owner
       ? owner.name.split(" ")[0].toUpperCase().slice(0, 6)
@@ -1380,9 +1395,66 @@ function drawCreature(
   creature: CreatureEntity,
   timeSec: number,
   isTestDrive: boolean,
-  isLocal = creature.isPlayer
+  isLocal = creature.isPlayer,
+  isAlly = false
 ): void {
   ctx.save();
+
+  // 0-boss. Abyssal Sovereign Boss Phase Aura (crimson/amber sovereign crown rings + Phase 3 overload warning)
+  if (creature.isBoss) {
+    const phase = creature.bossPhase ?? 1;
+    const phaseColor =
+      phase >= 3 ? "#f43f5e" : phase === 2 ? "#f97316" : "#fbbf24";
+    const pulse = 1 + Math.sin(timeSec * (phase >= 3 ? 11 : 6)) * 0.05;
+    const auraR = Math.max(creature.coreRadius + 24, creature.boundingRadius + 14);
+    ctx.save();
+    ctx.translate(creature.x, creature.y);
+
+    const bossGlow = ctx.createRadialGradient(0, 0, creature.coreRadius * 0.6, 0, 0, auraR * 1.45);
+    bossGlow.addColorStop(0, hexToRgba(phaseColor, phase >= 3 ? 0.34 : 0.2));
+    bossGlow.addColorStop(0.65, hexToRgba(phaseColor, 0.08));
+    bossGlow.addColorStop(1, hexToRgba(phaseColor, 0));
+    ctx.fillStyle = bossGlow;
+    ctx.beginPath();
+    ctx.arc(0, 0, auraR * 1.45, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.rotate(timeSec * (phase >= 3 ? -1.4 : 0.65));
+    ctx.strokeStyle = hexToRgba(phaseColor, phase >= 3 ? 0.85 : 0.58);
+    ctx.lineWidth = phase >= 3 ? 3.5 : 2.6;
+    ctx.setLineDash(phase >= 2 ? [18, 10] : [26, 14]);
+    ctx.beginPath();
+    ctx.arc(0, 0, auraR * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    if (phase >= 3) {
+      // Subtle outer warning ring showing Phase 3 Voltaic Overload discharge radius
+      ctx.strokeStyle = "rgba(244, 63, 94, 0.22)";
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([8, 14]);
+      ctx.beginPath();
+      ctx.arc(0, 0, SIM_CONFIG.bossPhase3VoltaicRange, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
+  // 0-ally. Allied Hunter Pack Halo (clean seafoam/cyan ring so co-op teammates stand out immediately)
+  if (isAlly && !creature.isClone) {
+    const allyR = Math.max(creature.coreRadius + 10, creature.boundingRadius + 6);
+    ctx.save();
+    ctx.translate(creature.x, creature.y);
+    ctx.strokeStyle = "rgba(45, 212, 191, 0.55)";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([7, 7]);
+    ctx.beginPath();
+    ctx.arc(0, 0, allyR, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
 
   // 0a. Supercharge / Apex Surge Overdrive Aura
   if (creature.apexSurgeTicks > 0 || creature.superchargeTicks > 0) {

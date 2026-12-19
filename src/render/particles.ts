@@ -528,6 +528,8 @@ export class ParticlePool {
           cue.label.includes("FARADAY") ||
           cue.label.includes("SLINGSHOT") ||
           cue.label.includes("CRACK") ||
+          cue.label.includes("GRAFTED") ||
+          cue.label.includes("PHASE") ||
           cue.label.includes("KO");
 
         this.spawnCallout(
@@ -631,6 +633,102 @@ export class ParticlePool {
             maxLife: 0.38 + this.rand() * 0.2,
             color: i % 2 === 0 ? "#6ee7b7" : "#fef08a",
             alpha: 0.92,
+            drag: 0.91,
+          });
+        }
+        break;
+      }
+      case "LIMB_GRAFT": {
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 10,
+          maxRadius: 64,
+          maxLife: 0.44,
+          color: "#34d399",
+          alpha: 0.96,
+          drag: 1,
+          lineWidth: 6,
+        });
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 6,
+          maxRadius: 42,
+          maxLife: 0.32,
+          color: "#fef08a",
+          alpha: 0.9,
+          drag: 1,
+          lineWidth: 3.5,
+        });
+        for (let i = 0; i < 18; i++) {
+          const a = (i / 18) * Math.PI * 2 + this.rand() * 0.25;
+          const spd = 85 + this.rand() * 175;
+          this.spawn({
+            kind: i % 2 === 0 ? "SPARK" : "BUBBLE",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 2.8 + this.rand() * 2.8,
+            maxLife: 0.42 + this.rand() * 0.22,
+            color: i % 3 === 0 ? "#fef08a" : "#34d399",
+            alpha: 0.96,
+            drag: 0.9,
+          });
+        }
+        break;
+      }
+      case "BOSS_PHASE": {
+        const col = cue.color ?? "#f43f5e";
+        const rad = cue.radius ?? 300;
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 24,
+          maxRadius: rad,
+          maxLife: 0.65,
+          color: col,
+          alpha: 1.0,
+          drag: 1,
+          lineWidth: 10,
+        });
+        this.spawn({
+          kind: "RING",
+          x: cue.x,
+          y: cue.y,
+          vx: 0,
+          vy: 0,
+          radius: 16,
+          maxRadius: rad * 0.68,
+          maxLife: 0.48,
+          color: "#fef08a",
+          alpha: 0.95,
+          drag: 1,
+          lineWidth: 6,
+        });
+        for (let i = 0; i < 34; i++) {
+          const a = (i / 34) * Math.PI * 2 + this.rand() * 0.12;
+          const spd = 160 + this.rand() * 340;
+          this.spawn({
+            kind: i % 2 === 0 ? "SPARK" : "DOT",
+            x: cue.x,
+            y: cue.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            radius: 3.5 + this.rand() * 4.2,
+            maxLife: 0.52 + this.rand() * 0.3,
+            color: i % 3 === 0 ? "#fef08a" : col,
+            alpha: 0.98,
             drag: 0.91,
           });
         }

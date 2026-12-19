@@ -16,9 +16,23 @@ import {
   createStarterBlueprint,
 } from "../sim/botAI.ts";
 import { ArenaSimulation, EMPTY_INPUT } from "../sim/engine.ts";
+import {
+  BOSS_TEAM_ID,
+  HUNTER_TEAM_ID,
+  createLarvaBlueprint,
+  createLeviathanBossBlueprint,
+  createLiveGraftBotLarvae,
+  createRaidAllyBlueprints,
+  getLeviathanBossMaxHp,
+} from "../sim/gameModes.ts";
 import { LAB_PRESETS } from "../sim/labPresets.ts";
 import { ALL_ARENA_MAP_IDS } from "../sim/maps.ts";
-import { buildAttachedNode, ORGAN_PLUGINS, validateOrganPlacement } from "../sim/organs.ts";
+import {
+  buildAttachedNode,
+  computeTotalBiomass,
+  ORGAN_PLUGINS,
+  validateOrganPlacement,
+} from "../sim/organs.ts";
 import { computeActiveSynergies } from "../sim/synergies.ts";
 import type { ControlInput, CoreBodyPlanId, CreatureBlueprint, SimSnapshot } from "../sim/types.ts";
 
@@ -2386,8 +2400,237 @@ function checkInvariant25NewOrgansAndSynergies(): InvariantResult {
   };
 }
 
+function checkInvariant26LiveGraftAndLeviathanHunt(): InvariantResult {
+  // Part A: Live-Graft Pit — 5 larvae in 1450px arena, wild scrap + live grafting + cap + determinism
+  const runLiveGraftSim = (seed: number) => {
+    const playerLarva = createLarvaBlueprint("DRIFTER", "#22d3ee", "Player Larva");
+    const bots = createLiveGraftBotLarvae(seed, 4);
+    const sim = new ArenaSimulation(
+      [
+        { blueprint: playerLarva, isPlayer: true },
+        ...bots.map((bp) => ({ blueprint: bp, isPlayer: false })),
+      ],
+      {
+        seed,
+        enableArenaToys: true,
+        enableBlooms: true,
+        arenaRadius: SIM_CONFIG.liveGraftArenaRadius,
+        currentStartRadius: SIM_CONFIG.liveGraftCurrentStart,
+        liveGraftEnabled: true,
+        liveGraftBiomassCap: SIM_CONFIG.liveGraftBiomassCap,
+      }
+    );
+    let sawWildScrap = false;
+    let sawGraftCue = false;
+    let maxGrafts = 0;
+    let maxBiomassObserved = 0;
+    let anyNonFinite = false;
+    let anyOob = false;
+    let lastSnap = sim.getSnapshot();
+    for (let t = 0; t < 1200; t++) {
+      if (lastSnap.winnerId !== null) break;
+      const inputs: Record<number, ControlInput> = {};
+      for (const c of sim.creatures) {
+        if (!c.isClone) inputs[c.id] = computeBotInput(c, lastSnap);
+      }
+      lastSnap = sim.step(inputs);
+      if (hasAnyNonFinite(lastSnap)) anyNonFinite = true;
+      for (const sc of lastSnap.edibleScrap) {
+        if (sc.sourceCreatureId === 0) sawWildScrap = true;
+      }
+      if (lastSnap.cues.some((c) => c.kind === "LIMB_GRAFT")) sawGraftCue = true;
+      for (const c of lastSnap.creatures) {
+        if (c.isClone) continue;
+        if (Math.hypot(c.x, c.y) > lastSnap.arenaRadius + 40) anyOob = true;
+        maxGrafts = Math.max(maxGrafts, c.graftCount ?? 0);
+        const bio = computeTotalBiomass(c.organs.map((o) => o.node));
+        maxBiomassObserved = Math.max(maxBiomassObserved, bio);
+      }
+    }
+    const sig = lastSnap.creatures
+      .map((c) => `${c.id}:${c.x.toFixed(4)}:${c.y.toFixed(4)}:${c.hp.toFixed(4)}:${c.organs.length}:${c.graftCount ?? 0}`)
+      .join("|");
+    return {
+      sawWildScrap,
+      sawGraftCue,
+      maxGrafts,
+      maxBiomassObserved,
+      anyNonFinite,
+      anyOob,
+      sig,
+    };
+  };
+
+  const lg1 = runLiveGraftSim(2601);
+  const lg2 = runLiveGraftSim(2601);
+  const liveGraftDeterministic = lg1.sig === lg2.sig;
+  const liveGraftOk =
+    lg1.sawWildScrap &&
+    lg1.sawGraftCue &&
+    lg1.maxGrafts >= 1 &&
+    lg1.maxBiomassObserved <= SIM_CONFIG.liveGraftBiomassCap &&
+    !lg1.anyNonFinite &&
+    !lg1.anyOob &&
+    liveGraftDeterministic;
+
+  // Part B1: Leviathan Hunt — Zero friendly fire between Team 1 allies
+  const allySpitterBp: CreatureBlueprint = {
+    id: "ally-shooter",
+    name: "Ally A",
+    color: "#22d3ee",
+    coreBodyPlan: "DRIFTER",
+    organs: [
+      buildAttachedNode({ nodeId: "a1", parent: "CORE", organId: "RECOIL_SPITTER", attachAngleRad: 0 }),
+      buildAttachedNode({ nodeId: "a2", parent: "CORE", organId: "BUMPER_SAC", attachAngleRad: 40 * DEG }),
+      buildAttachedNode({ nodeId: "a3", parent: "CORE", organId: "BONE_SPIKE", attachAngleRad: -40 * DEG }),
+    ],
+  };
+  const allyTargetBp: CreatureBlueprint = {
+    id: "ally-target",
+    name: "Ally B",
+    color: "#34d399",
+    coreBodyPlan: "DRIFTER",
+    organs: [
+      buildAttachedNode({ nodeId: "b1", parent: "CORE", organId: "BONE_SPIKE", attachAngleRad: 0 }),
+    ],
+  };
+  const ffSim = new ArenaSimulation(
+    [
+      { blueprint: allySpitterBp, isPlayer: true, x: -75, y: 0, angle: 0, teamId: HUNTER_TEAM_ID },
+      { blueprint: allyTargetBp, isPlayer: false, x: 75, y: 0, angle: Math.PI, teamId: HUNTER_TEAM_ID },
+      {
+        blueprint: createLeviathanBossBlueprint(),
+        isPlayer: false,
+        x: 0,
+        y: 520,
+        angle: 0,
+        teamId: BOSS_TEAM_ID,
+        isBoss: true,
+        bossScale: SIM_CONFIG.bossCoreScale,
+        maxHpOverride: getLeviathanBossMaxHp(2),
+        coreMassOverride: SIM_CONFIG.bossCoreMass,
+      },
+    ],
+    { seed: 2602, enableArenaToys: false, enableBlooms: false }
+  );
+  const startHpA = ffSim.creatures[0].hp;
+  const startHpB = ffSim.creatures[1].hp;
+  for (let t = 0; t < 60; t++) {
+    ffSim.step({
+      [ffSim.creatures[0].id]: { ...EMPTY_INPUT, moveX: 1, firePrimary: true, boost: t % 15 === 0 },
+      [ffSim.creatures[1].id]: { ...EMPTY_INPUT, moveX: -1, firePrimary: true, boost: false },
+      [ffSim.creatures[2].id]: EMPTY_INPUT,
+    });
+  }
+  const zeroFriendlyFire =
+    ffSim.creatures[0].hp === startHpA && ffSim.creatures[1].hp === startHpB;
+
+  // Part B2: Boss 3-Phase State Machine (Phase 1 -> 2 Ink Frenzy -> 3 Voltaic Meltdown) + Determinism
+  const makeBossRaidSim = (seed: number) => {
+    const allies = createRaidAllyBlueprints(seed, 2);
+    const bossBp = createLeviathanBossBlueprint();
+    return new ArenaSimulation(
+      [
+        { blueprint: BOT_ARCHETYPES[0].blueprint, isPlayer: true, teamId: HUNTER_TEAM_ID },
+        ...allies.map((bp) => ({ blueprint: bp, isPlayer: false, teamId: HUNTER_TEAM_ID })),
+        {
+          blueprint: bossBp,
+          isPlayer: false,
+          teamId: BOSS_TEAM_ID,
+          isBoss: true,
+          bossScale: SIM_CONFIG.bossCoreScale,
+          maxHpOverride: getLeviathanBossMaxHp(3),
+          coreMassOverride: SIM_CONFIG.bossCoreMass,
+        },
+      ],
+      { seed, enableArenaToys: true, enableBlooms: true }
+    );
+  };
+
+  const phaseSim = makeBossRaidSim(2603);
+  const boss = phaseSim.creatures.find((c) => c.isBoss)!;
+  const hunter0 = phaseSim.creatures[0];
+  const startsPhase1 = boss.bossPhase === 1;
+  // Trigger Phase 2 (<= 65% HP)
+  boss.hp = boss.maxHp * 0.6;
+  const snapP2 = phaseSim.step({
+    [phaseSim.creatures[0].id]: EMPTY_INPUT,
+    [phaseSim.creatures[1].id]: EMPTY_INPUT,
+    [phaseSim.creatures[2].id]: EMPTY_INPUT,
+    [boss.id]: EMPTY_INPUT,
+  });
+  const enteredPhase2 =
+    boss.bossPhase === 2 &&
+    snapP2.cues.some((c) => c.kind === "BOSS_PHASE") &&
+    snapP2.inkClouds.length > 0;
+
+  // Trigger Phase 3 (<= 30% HP) and verify Voltaic Meltdown overload pulse damages nearby hunter
+  boss.hp = boss.maxHp * 0.25;
+  hunter0.x = boss.x + 150;
+  hunter0.y = boss.y;
+  const hunterHpBeforeOverload = hunter0.hp;
+  let enteredPhase3 = false;
+  let sawOverloadZap = false;
+  for (let t = 0; t < SIM_CONFIG.bossPhase3VoltaicIntervalTicks + 12; t++) {
+    // Keep hunter within overload range
+    const s = phaseSim.step({
+      [phaseSim.creatures[0].id]: EMPTY_INPUT,
+      [phaseSim.creatures[1].id]: EMPTY_INPUT,
+      [phaseSim.creatures[2].id]: EMPTY_INPUT,
+      [boss.id]: EMPTY_INPUT,
+    });
+    if (boss.bossPhase === 3 && boss.apexSurgeTicks > 0) enteredPhase3 = true;
+    if (s.cues.some((c) => c.kind === "VOLTAIC_ZAP" && c.sourceCreatureId === boss.id)) {
+      sawOverloadZap = true;
+    }
+  }
+  const overloadDamagedHunter = sawOverloadZap && hunter0.hp < hunterHpBeforeOverload;
+
+  // Part B3: Full Raid determinism & numeric stability check
+  const runBossAiSim = (seed: number) => {
+    const sim = makeBossRaidSim(seed);
+    let anyNonFinite = false;
+    let anyOob = false;
+    let lastSnap = sim.getSnapshot();
+    for (let t = 0; t < 600; t++) {
+      if (lastSnap.winnerId !== null) break;
+      const inputs: Record<number, ControlInput> = {};
+      for (const c of sim.creatures) {
+        if (!c.isClone) inputs[c.id] = computeBotInput(c, lastSnap);
+      }
+      lastSnap = sim.step(inputs);
+      if (hasAnyNonFinite(lastSnap)) anyNonFinite = true;
+      for (const c of lastSnap.creatures) {
+        if (!c.isClone && Math.hypot(c.x, c.y) > lastSnap.arenaRadius + 40) anyOob = true;
+      }
+    }
+    const sig = lastSnap.creatures
+      .map((c) => `${c.id}:${c.x.toFixed(4)}:${c.y.toFixed(4)}:${c.hp.toFixed(4)}:${c.bossPhase ?? 0}`)
+      .join("|");
+    return { anyNonFinite, anyOob, sig };
+  };
+  const br1 = runBossAiSim(2604);
+  const br2 = runBossAiSim(2604);
+  const bossRaidDeterministic = br1.sig === br2.sig && !br1.anyNonFinite && !br1.anyOob;
+
+  const passed =
+    liveGraftOk &&
+    zeroFriendlyFire &&
+    startsPhase1 &&
+    enteredPhase2 &&
+    enteredPhase3 &&
+    overloadDamagedHunter &&
+    bossRaidDeterministic;
+
+  return {
+    name: "26. Phase 3 Game Modes Proof (Live-Graft Pit & Leviathan Hunt Raid)",
+    passed,
+    detail: `liveGraft=(wild:${lg1.sawWildScrap}, cue:${lg1.sawGraftCue}, maxGrafts:${lg1.maxGrafts}, maxBio:${lg1.maxBiomassObserved}/${SIM_CONFIG.liveGraftBiomassCap}, det:${liveGraftDeterministic}), bossRaid=(zeroFF:${zeroFriendlyFire}, p1:${startsPhase1}, p2:${enteredPhase2}, p3:${enteredPhase3}, overload:${overloadDamagedHunter}, det:${bossRaidDeterministic})`,
+  };
+}
+
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (25 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (26 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -2413,6 +2656,7 @@ function main(): void {
   const r23 = checkInvariant23HeavyWeaponTelegraphs();
   const r24 = checkInvariant24AsymmetricCoreBodyPlans();
   const r25 = checkInvariant25NewOrgansAndSynergies();
+  const r26 = checkInvariant26LiveGraftAndLeviathanHunt();
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
@@ -2430,9 +2674,10 @@ function main(): void {
       r22.passed &&
       r23.passed &&
       r24.passed &&
-      r25.passed,
+      r25.passed &&
+      r26.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 25 unit proofs and 112+ open-water matches"
+      ? "0 NaN/Infinity values across all 26 unit proofs and 112+ open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -2462,6 +2707,7 @@ function main(): void {
     r23,
     r24,
     r25,
+    r26,
   ];
 
   let allPassed = true;
@@ -2474,7 +2720,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 25 PHYSICS, CORE-HULL, ORGAN-WAVE, MAP, TELEGRAPH, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 26 PHYSICS, CORE-HULL, ORGAN-WAVE, GAME-MODE, MAP, TELEGRAPH, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

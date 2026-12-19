@@ -48,6 +48,7 @@ import {
 } from "../render/canvasRenderer.ts";
 import { ParticlePool } from "../render/particles.ts";
 import { BOT_ARCHETYPES } from "../sim/botAI.ts";
+import { createLarvaBlueprint, createLeviathanBossBlueprint } from "../sim/gameModes.ts";
 import { LAB_PRESETS } from "../sim/labPresets.ts";
 import { ArenaSimulation, EMPTY_INPUT } from "../sim/engine.ts";
 import {
@@ -1452,7 +1453,23 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
     mode === "GAUNTLET"
       ? roundIndex % BOT_ARCHETYPES.length
       : opponentIndex % BOT_ARCHETYPES.length;
-  const activeRival = BOT_ARCHETYPES[activeRivalIdx];
+  const activeRival = useMemo(() => {
+    if (mode === "LEVIATHAN_HUNT") {
+      return {
+        blueprint: createLeviathanBossBlueprint(),
+        title: "3-Phase Apex Boss",
+        tagline: "Fortress -> Ink Frenzy -> Voltaic Meltdown. You + 2 AI Hunter allies.",
+      };
+    }
+    if (mode === "LIVE_GRAFT_PIT") {
+      return {
+        blueprint: createLarvaBlueprint("DART", "#f43f5e", "Scavenger Larva"),
+        title: "4 Rival Larvae (5P Pit)",
+        tagline: `Swim over severed or drifting organs to graft live up to ${SIM_CONFIG.liveGraftBiomassCap} Bio.`,
+      };
+    }
+    return BOT_ARCHETYPES[activeRivalIdx];
+  }, [mode, activeRivalIdx]);
 
   useEffect(() => {
     const canvas = rivalCanvasRef.current;
@@ -1602,6 +1619,8 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   {(
                     [
                       { id: "GAUNTLET", label: "Gauntlet" },
+                      { id: "LIVE_GRAFT_PIT", label: "Live-Graft" },
+                      { id: "LEVIATHAN_HUNT", label: "Boss Raid" },
                       { id: "CHAOS_PIT", label: "Chaos Pit" },
                       { id: "SANDBOX", label: "Sandbox" },
                     ] as const
@@ -1611,9 +1630,13 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                       <button
                         key={item.id}
                         onClick={() => onChangeMode(item.id)}
-                        className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           active
-                            ? "bg-slate-800 text-cyan-200"
+                            ? item.id === "LEVIATHAN_HUNT"
+                              ? "bg-rose-950/90 text-rose-200"
+                              : item.id === "LIVE_GRAFT_PIT"
+                              ? "bg-emerald-950/90 text-emerald-200"
+                              : "bg-slate-800 text-cyan-200"
                             : "text-slate-400 hover:text-slate-100"
                         }`}
                       >
@@ -3488,11 +3511,17 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                   <div className="text-[11px] font-mono text-slate-400">
                     {mode === "GAUNTLET"
                       ? `Round ${roundIndex + 1} Rival`
+                      : mode === "LEVIATHAN_HUNT"
+                      ? "Raid Target (+2 Allies)"
+                      : mode === "LIVE_GRAFT_PIT"
+                      ? "Pit Scavengers (5P)"
                       : mode === "CHAOS_PIT"
                       ? "Lead Rival (+2 FFA)"
                       : "Sparring Rival"}
                   </div>
-                  {mode !== "GAUNTLET" && (
+                  {mode !== "GAUNTLET" &&
+                    mode !== "LEVIATHAN_HUNT" &&
+                    mode !== "LIVE_GRAFT_PIT" && (
                     <div className="flex items-center gap-1">
                       <button
                         onClick={() =>
@@ -3640,6 +3669,10 @@ export const CreatureLab: React.FC<CreatureLabProps> = ({
                 <Play className="w-4 h-4 fill-current" />
                 {mode === "GAUNTLET"
                   ? `Start Round ${roundIndex + 1} Hunt`
+                  : mode === "LIVE_GRAFT_PIT"
+                  ? "Enter Live-Graft Pit"
+                  : mode === "LEVIATHAN_HUNT"
+                  ? "Launch Leviathan Raid"
                   : mode === "CHAOS_PIT"
                   ? "Enter Chaos Pit"
                   : "Enter Arena"}

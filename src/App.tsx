@@ -32,7 +32,21 @@ import {
   createMultiplayerDraftStarterBlueprint,
   createStarterBlueprint,
 } from "./sim/botAI.ts";
-import { rescaleBlueprintForCorePlan, snapOrganToSurface } from "./sim/organs.ts";
+import type { CreatureSpawnSpec } from "./sim/engine.ts";
+import {
+  BOSS_TEAM_ID,
+  HUNTER_TEAM_ID,
+  createLarvaBlueprint,
+  createLeviathanBossBlueprint,
+  createLiveGraftBotLarvae,
+  createRaidAllyBlueprints,
+  getLeviathanBossMaxHp,
+} from "./sim/gameModes.ts";
+import {
+  computeTotalBiomass,
+  rescaleBlueprintForCorePlan,
+  snapOrganToSurface,
+} from "./sim/organs.ts";
 import { SeededPRNG } from "./sim/prng.ts";
 import type {
   ControlInput,
@@ -1141,24 +1155,49 @@ export function App() {
 
       // Trim bots if maxSlots decreased
       const maxBotsAllowed = Math.max(0, safeConfig.maxSlots - cur.members.length);
-      const trimmedBots = cur.bots.slice(0, maxBotsAllowed).map((b) => ({
-        ...b,
-        blueprint: sanitizeBlueprintForBudget(
+      const trimmedBots = cur.bots.slice(0, maxBotsAllowed).map((b) => {
+        const sanitized = sanitizeBlueprintForBudget(
           b.blueprint,
           nextConfig.biomassBudget,
           b.blueprint.color
-        ),
-      }));
+        );
+        const finalBp =
+          nextConfig.mode === "LIVE_GRAFT_PIT"
+            ? createLarvaBlueprint(
+                b.blueprint.coreBodyPlan ?? "DRIFTER",
+                b.blueprint.color,
+                b.blueprint.name
+              )
+            : sanitized;
+        return {
+          ...b,
+          blueprint: { ...finalBp, id: b.blueprint.id },
+        };
+      });
 
       // Clamp all member blueprints to the new shared Biomass budget
-      const clampedMembers = cur.members.map((m) => ({
-        ...m,
-        blueprint: sanitizeBlueprintForBudget(
+      const clampedMembers = cur.members.map((m) => {
+        const sanitized = sanitizeBlueprintForBudget(
           m.blueprint,
           nextConfig.biomassBudget,
           m.color
-        ),
-      }));
+        );
+        const finalBp =
+          nextConfig.mode === "LIVE_GRAFT_PIT" && sanitized.organs.length === 0
+            ? {
+                ...createLarvaBlueprint(
+                  m.blueprint.coreBodyPlan ?? "DRIFTER",
+                  m.color,
+                  m.blueprint.name
+                ),
+                id: m.blueprint.id,
+              }
+            : sanitized;
+        return {
+          ...m,
+          blueprint: finalBp,
+        };
+      });
 
       cur.bots = trimmedBots;
       cur.members = clampedMembers;
@@ -1339,7 +1378,9 @@ export function App() {
       const cur = mpStateRef.current;
       if (!cur.isHost) return;
       const totalSlots = cur.members.length + cur.bots.length;
-      if (totalSlots < 2) return;
+      const isLeviathanRaid = cur.roomConfig.mode === "LEVIATHAN_HUNT";
+      const isLiveGraft = cur.roomConfig.mode === "LIVE_GRAFT_PIT";
+      if (isLeviathanRaid ? totalSlots < 1 : totalSlots < 2) return;
 
       const activeSeries = cur.draftSeries;
       const isDraftSeries = Boolean(activeSeries && cur.roomConfig.mode === "DRAFT_GAUNTLET");
@@ -1353,7 +1394,9 @@ export function App() {
 
       for (let i = 0; i < cur.members.length; i++) {
         const m = cur.members[i];
-        let allowedBudget = cur.roomConfig.biomassBudget;
+        let allowedBudget = isLiveGraft
+          ? SIM_CONFIG.liveGraftStartBiomass
+          : cur.roomConfig.biomassBudget;
         if (isDraftSeries && activeSeries) {
           const standing = activeSeries.standings.find((s) => s.slotId === m.peerId);
           allowedBudget = getGauntletBiomassBudget(
@@ -1362,7 +1405,7 @@ export function App() {
             standing?.bonusBiomass ?? 0
           );
         }
-        const bp = sanitizeBlueprintForBudget(
+        let bp = sanitizeBlueprintForBudget(
           {
             ...cloneBlueprint(m.blueprint),
             id: `mp-${m.peerId}`,
@@ -1371,6 +1414,16 @@ export function App() {
           allowedBudget,
           m.color
         );
+        if (isLiveGraft && bp.organs.length === 0) {
+          bp = {
+            ...createLarvaBlueprint(
+              m.blueprint.coreBodyPlan ?? "DRIFTER",
+              m.color,
+              m.blueprint.name
+            ),
+            id: `mp-${m.peerId}`,
+          };
+        }
         spawns.push({
           slotId: m.peerId,
           creatureId: creatureId++,
@@ -1378,21 +1431,23 @@ export function App() {
           isHuman: true,
           name: m.name,
           blueprint: bp,
+          teamId: isLeviathanRaid ? HUNTER_TEAM_ID : undefined,
         });
       }
 
       for (let i = 0; i < cur.bots.length; i++) {
         const b = cur.bots[i];
         const sourceBp = b.blueprint;
-        const allowedBudget =
-          isDraftSeries && activeSeries
-            ? getGauntletBiomassBudget(
-                activeSeries.roundIndex,
-                sourceBp.coreBodyPlan ?? "DRIFTER",
-                0
-              )
-            : cur.roomConfig.biomassBudget;
-        const bp = sanitizeBlueprintForBudget(
+        const allowedBudget = isLiveGraft
+          ? SIM_CONFIG.liveGraftStartBiomass
+          : isDraftSeries && activeSeries
+          ? getGauntletBiomassBudget(
+              activeSeries.roundIndex,
+              sourceBp.coreBodyPlan ?? "DRIFTER",
+              0
+            )
+          : cur.roomConfig.biomassBudget;
+        let bp = sanitizeBlueprintForBudget(
           {
             ...cloneBlueprint(sourceBp),
             id: `mp-bot-${b.botId}`,
@@ -1400,12 +1455,56 @@ export function App() {
           allowedBudget,
           sourceBp.color
         );
+        if (isLiveGraft && bp.organs.length === 0) {
+          bp = {
+            ...createLarvaBlueprint(
+              sourceBp.coreBodyPlan ?? "DRIFTER",
+              sourceBp.color,
+              sourceBp.name
+            ),
+            id: `mp-bot-${b.botId}`,
+          };
+        }
         spawns.push({
           slotId: b.botId,
           creatureId: creatureId++,
           isHuman: false,
           name: bp.name,
           blueprint: bp,
+          teamId: isLeviathanRaid ? HUNTER_TEAM_ID : undefined,
+        });
+      }
+
+      if (isLeviathanRaid) {
+        // Auto-fill up to 3 allied hunters if lobby has fewer than 3 hunters
+        const neededAllies = Math.max(0, 3 - spawns.length);
+        if (neededAllies > 0) {
+          const autoAllies = createRaidAllyBlueprints(seed, neededAllies);
+          for (let i = 0; i < autoAllies.length; i++) {
+            const allyBp = autoAllies[i];
+            spawns.push({
+              slotId: `raid_ally_${i + 1}`,
+              creatureId: creatureId++,
+              isHuman: false,
+              name: allyBp.name,
+              blueprint: allyBp,
+              teamId: HUNTER_TEAM_ID,
+            });
+          }
+        }
+        const hunterCount = spawns.length;
+        const bossBp = createLeviathanBossBlueprint();
+        spawns.push({
+          slotId: "boss_sovereign",
+          creatureId: creatureId++,
+          isHuman: false,
+          name: bossBp.name,
+          blueprint: bossBp,
+          teamId: BOSS_TEAM_ID,
+          isBoss: true,
+          bossScale: SIM_CONFIG.bossCoreScale,
+          maxHpOverride: getLeviathanBossMaxHp(hunterCount),
+          coreMassOverride: SIM_CONFIG.bossCoreMass,
         });
       }
 
@@ -2046,7 +2145,32 @@ export function App() {
   const biomassBudget =
     mode === "GAUNTLET"
       ? getGauntletBiomassBudget(roundIndex, coreBodyPlan, bonusBiomass)
+      : mode === "LIVE_GRAFT_PIT"
+      ? SIM_CONFIG.liveGraftStartBiomass
+      : mode === "LEVIATHAN_HUNT"
+      ? SIM_CONFIG.bossRaidHunterBudget
       : SIM_CONFIG.sandboxBiomassCap;
+
+  const adaptBlueprintForSoloMode = useCallback((nextMode: GameMode) => {
+    if (nextMode === "LIVE_GRAFT_PIT") {
+      setBlueprint((prev) => {
+        if (computeTotalBiomass(prev.organs) <= SIM_CONFIG.liveGraftStartBiomass && prev.organs.length > 0) {
+          return prev;
+        }
+        return {
+          ...createLarvaBlueprint(prev.coreBodyPlan ?? "DRIFTER", prev.color, prev.name),
+          id: prev.id,
+        };
+      });
+    } else if (nextMode === "LEVIATHAN_HUNT") {
+      setBlueprint((prev) => {
+        if (computeTotalBiomass(prev.organs) <= SIM_CONFIG.bossRaidHunterBudget) {
+          return prev;
+        }
+        return sanitizeBlueprintForBudget(prev, SIM_CONFIG.bossRaidHunterBudget, prev.color);
+      });
+    }
+  }, []);
 
   const resetGauntletRun = useCallback((seedOffset: number) => {
     setRoundIndex(0);
@@ -2098,10 +2222,11 @@ export function App() {
       } else {
         setDraftQueue([]);
         setNemesisHint(null);
+        adaptBlueprintForSoloMode(selectedMode);
       }
       setScreen("LAB");
     },
-    [matchSeed, resetGauntletRun]
+    [matchSeed, resetGauntletRun, adaptBlueprintForSoloMode]
   );
 
   const handleModeChange = useCallback(
@@ -2114,9 +2239,10 @@ export function App() {
       } else {
         setDraftQueue([]);
         setNemesisHint(null);
+        adaptBlueprintForSoloMode(nextMode);
       }
     },
-    [matchSeed, resetGauntletRun]
+    [matchSeed, resetGauntletRun, adaptBlueprintForSoloMode]
   );
 
   const handleSelectCorePlan = useCallback(
@@ -2134,6 +2260,19 @@ export function App() {
             "Starter Evolution"
           ),
         ]);
+      } else if (mode === "LIVE_GRAFT_PIT") {
+        setBlueprint((prev) => ({
+          ...createLarvaBlueprint(plan, prev.color, prev.name),
+          id: prev.id,
+        }));
+      } else if (mode === "LEVIATHAN_HUNT") {
+        setBlueprint((prev) =>
+          sanitizeBlueprintForBudget(
+            rescaleBlueprintForCorePlan(prev, plan),
+            SIM_CONFIG.bossRaidHunterBudget,
+            prev.color
+          )
+        );
       } else {
         setBlueprint((prev) => rescaleBlueprintForCorePlan(prev, plan));
       }
@@ -2314,8 +2453,73 @@ export function App() {
           BOT_ARCHETYPES[(opponentIndex + offset) % BOT_ARCHETYPES.length].blueprint
       );
     }
+    if (mode === "LIVE_GRAFT_PIT") {
+      return createLiveGraftBotLarvae(matchSeed, 4);
+    }
+    if (mode === "LEVIATHAN_HUNT") {
+      return [createLeviathanBossBlueprint()];
+    }
     return [BOT_ARCHETYPES[opponentIndex % BOT_ARCHETYPES.length].blueprint];
-  }, [mode, roundIndex, opponentIndex]);
+  }, [mode, roundIndex, opponentIndex, matchSeed]);
+
+  const soloSpawns = useMemo<CreatureSpawnSpec[] | undefined>(() => {
+    if (mode === "LIVE_GRAFT_PIT") {
+      let playerLarva = sanitizeBlueprintForBudget(
+        blueprint,
+        SIM_CONFIG.liveGraftStartBiomass,
+        blueprint.color
+      );
+      if (playerLarva.organs.length === 0) {
+        playerLarva = {
+          ...createLarvaBlueprint(
+            blueprint.coreBodyPlan ?? "DRIFTER",
+            blueprint.color,
+            blueprint.name
+          ),
+          id: blueprint.id,
+        };
+      }
+      const rivalLarvae = createLiveGraftBotLarvae(matchSeed, 4);
+      return [
+        { blueprint: playerLarva, isPlayer: true, isHuman: true },
+        ...rivalLarvae.map((bp) => ({ blueprint: bp, isPlayer: false, isHuman: false })),
+      ];
+    }
+    if (mode === "LEVIATHAN_HUNT") {
+      const playerHunter = sanitizeBlueprintForBudget(
+        blueprint,
+        SIM_CONFIG.bossRaidHunterBudget,
+        blueprint.color
+      );
+      const allies = createRaidAllyBlueprints(matchSeed, 2);
+      const bossBp = createLeviathanBossBlueprint();
+      return [
+        {
+          blueprint: playerHunter,
+          isPlayer: true,
+          isHuman: true,
+          teamId: HUNTER_TEAM_ID,
+        },
+        ...allies.map((allyBp) => ({
+          blueprint: allyBp,
+          isPlayer: false,
+          isHuman: false,
+          teamId: HUNTER_TEAM_ID,
+        })),
+        {
+          blueprint: bossBp,
+          isPlayer: false,
+          isHuman: false,
+          teamId: BOSS_TEAM_ID,
+          isBoss: true,
+          bossScale: SIM_CONFIG.bossCoreScale,
+          maxHpOverride: getLeviathanBossMaxHp(3),
+          coreMassOverride: SIM_CONFIG.bossCoreMass,
+        },
+      ];
+    }
+    return undefined;
+  }, [mode, blueprint, matchSeed]);
 
   const activeDraftBatch = draftQueue[0] ?? null;
 
@@ -2382,6 +2586,7 @@ export function App() {
           seed={matchSeed}
           playerBlueprint={blueprint}
           opponentBlueprints={opponentBlueprints}
+          soloSpawns={soloSpawns}
           onMatchComplete={handleMatchComplete}
           onRematch={handleRematch}
           onBackToLab={() => setScreen("LAB")}
@@ -2414,7 +2619,13 @@ export function App() {
         />
       ) : screen === "MP_LAB" ? (
         <CreatureLab
-          mode="SANDBOX"
+          mode={
+            mpRoomConfig.mode === "LIVE_GRAFT_PIT"
+              ? "LIVE_GRAFT_PIT"
+              : mpRoomConfig.mode === "LEVIATHAN_HUNT"
+              ? "LEVIATHAN_HUNT"
+              : "SANDBOX"
+          }
           controlScheme={controlScheme}
           muted={muted}
           roundIndex={0}
@@ -2500,6 +2711,10 @@ export function App() {
           mode={
             mpRoomConfig.mode === "DRAFT_GAUNTLET"
               ? "GAUNTLET"
+              : mpRoomConfig.mode === "LIVE_GRAFT_PIT"
+              ? "LIVE_GRAFT_PIT"
+              : mpRoomConfig.mode === "LEVIATHAN_HUNT"
+              ? "LEVIATHAN_HUNT"
               : mpRoomConfig.mode === "CHAOS_PIT"
               ? "CHAOS_PIT"
               : "SANDBOX"
