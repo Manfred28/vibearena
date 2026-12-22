@@ -79,7 +79,7 @@ const GUIDE_ENTRIES: GuideEntry[] = [
     icon: Swords,
     imageFile: "melee-whip.png",
     summary:
-      "Melee damage scales with real rotational tip speed. Flicking your mouse or spinning a whip-tail turns a light graze into a devastating Whip Crit that shears off enemy organs.",
+      "Melee damage scales with real rotational tip speed. Flicking your mouse or spinning a whip-tail turns a light graze into a devastating Whip Crit that shears off enemy organs. When two weapons connect at once, both hits land.",
     lookFor:
       "Luminous motion smears behind fast-swung spikes, distinct hit tiers (light graze vs. golden WHIP CRIT! + hit-stop), and crimson SEVERED! bursts when an organ snaps off into edible scrap.",
     howToUse:

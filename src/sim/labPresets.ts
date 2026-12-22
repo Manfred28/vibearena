@@ -286,26 +286,19 @@ function buildPinballRamOrgans(): OrganNode[] {
   });
   const n7 = buildAttachedNode({
     nodeId: "n7",
-    parent: "CORE",
-    organId: "JET_FLAGELLA",
-    attachAngleRad: 180 * DEG,
-    coreBodyPlan: core,
-  });
-  const n8 = buildAttachedNode({
-    nodeId: "n8",
     parent: n5,
     organId: "BONE_SPIKE",
     attachAngleRad: 68 * DEG,
     coreBodyPlan: core,
   });
-  const n9 = buildAttachedNode({
-    nodeId: "n9",
+  const n8 = buildAttachedNode({
+    nodeId: "n8",
     parent: n6,
     organId: "BONE_SPIKE",
     attachAngleRad: -68 * DEG,
     coreBodyPlan: core,
   });
-  return [n1, n2, n3, n4, n5, n6, n7, n8, n9]; // 20 Biomass
+  return [n1, n2, n3, n4, n5, n6, n7, n8]; // 18 Biomass
 }
 
 function buildHydraFlailOrgans(): OrganNode[] {
@@ -698,7 +691,7 @@ function buildLabPresets(): LabPreset[] {
     },
     {
       label: "Pinball Ram",
-      description: "Drifter (20 Bio) · Twin Bumpers + Pinball Thruster + Superheated Lance with Bouncy Membrane",
+      description: "Drifter (18 Bio) · Twin Bumpers + Pinball Thruster + Superheated Lance with Bouncy Membrane",
       bp: {
         id: "player-pinball-ram",
         name: "Pinball Ram",

@@ -2400,6 +2400,52 @@ function checkInvariant25NewOrgansAndSynergies(): InvariantResult {
   };
 }
 
+/** Mutual same-contact hits must trade evenly regardless of spawn slot (the MP host is always slot 1). */
+function checkInvariant27SimultaneousClash(): InvariantResult {
+  const spikeBp = (id: string): CreatureBlueprint => ({
+    id,
+    name: id,
+    color: "#22d3ee",
+    coreBodyPlan: "DRIFTER",
+    organs: [
+      buildAttachedNode({ nodeId: "n1", parent: "CORE", organId: "BONE_SPIKE", attachAngleRad: 0, coreBodyPlan: "DRIFTER" }),
+    ],
+    mutations: [],
+  });
+  const clash = (prepare: (sim: ArenaSimulation) => void) => {
+    const sim = new ArenaSimulation(
+      [
+        { blueprint: spikeBp("clash-a"), isPlayer: false, x: -90, y: 0, angle: 0, vx: 200, vy: 0 },
+        { blueprint: spikeBp("clash-b"), isPlayer: false, x: 90, y: 0, angle: Math.PI, vx: -200, vy: 0 },
+      ],
+      { seed: 2701, enableArenaToys: false, enableBlooms: false }
+    );
+    prepare(sim);
+    let snap = sim.getSnapshot();
+    for (let t = 0; t < 60 && snap.winnerId === null; t++) {
+      snap = sim.step({});
+      if (sim.creatures.some((c) => c.organs[0].severed)) break;
+    }
+    return { sim, snap };
+  };
+
+  // Part A: both spikes are one hit from breaking — both must land and both must sever
+  const sever = clash((sim) => sim.creatures.forEach((c) => (c.organs[0].hp = 1)));
+  const [a, b] = sever.sim.creatures;
+  const bothSevered = a.organs[0].severed && b.organs[0].severed;
+  const evenHp = a.hp < a.maxHp && Math.abs(a.hp - b.hp) < 1e-6;
+
+  // Part B: both cores are one hit from death — a mutual kill is a draw, not a slot-1 win
+  const lethal = clash((sim) => sim.creatures.forEach((c) => (c.hp = 1)));
+  const mutualKo = lethal.snap.winnerId === "DRAW";
+
+  return {
+    name: "27. Simultaneous Clash Slot-Fairness Proof",
+    passed: bothSevered && evenHp && mutualKo,
+    detail: `bothSevered=${bothSevered}, hp=(${a.hp.toFixed(1)} vs ${b.hp.toFixed(1)}), mutualKo=${lethal.snap.winnerId}`,
+  };
+}
+
 function checkInvariant26LiveGraftAndLeviathanHunt(): InvariantResult {
   // Part A: Live-Graft Pit — 5 larvae in 1450px arena, wild scrap + live grafting + cap + determinism
   const runLiveGraftSim = (seed: number) => {
@@ -2630,7 +2676,7 @@ function checkInvariant26LiveGraftAndLeviathanHunt(): InvariantResult {
 }
 
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (26 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (27 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -2657,6 +2703,7 @@ function main(): void {
   const r24 = checkInvariant24AsymmetricCoreBodyPlans();
   const r25 = checkInvariant25NewOrgansAndSynergies();
   const r26 = checkInvariant26LiveGraftAndLeviathanHunt();
+  const r27 = checkInvariant27SimultaneousClash();
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
@@ -2675,9 +2722,10 @@ function main(): void {
       r23.passed &&
       r24.passed &&
       r25.passed &&
-      r26.passed,
+      r26.passed &&
+      r27.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 26 unit proofs and 112+ open-water matches"
+      ? "0 NaN/Infinity values across all 27 unit proofs and 112+ open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -2708,6 +2756,7 @@ function main(): void {
     r24,
     r25,
     r26,
+    r27,
   ];
 
   let allPassed = true;
@@ -2720,7 +2769,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 26 PHYSICS, CORE-HULL, ORGAN-WAVE, GAME-MODE, MAP, TELEGRAPH, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 27 PHYSICS, CORE-HULL, ORGAN-WAVE, GAME-MODE, MAP, TELEGRAPH, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");

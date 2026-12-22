@@ -2243,6 +2243,18 @@ export class ArenaSimulation {
         if (dmgToA > 0) this.applyKineticVampirism(bodyB, ev.closingSpeed, dmgToA);
       }
 
+      // Both sides of a contact land simultaneously: capture B's organ state before A's hit
+      // resolves, so A severing or killing B can't cancel B's half of the trade. Otherwise the
+      // lower spawn slot (always the multiplayer host) wins most mutual clashes.
+      const contactOrganB =
+        ev.partB.kind === "ORGAN" && ev.partB.organIndex !== null
+          ? bodyB.organs[ev.partB.organIndex]
+          : undefined;
+      const organBWasActive =
+        contactOrganB !== undefined &&
+        !contactOrganB.severed &&
+        contactOrganB.disabledTicks === 0;
+
       if (ev.partA.kind === "ORGAN" && ev.partA.organIndex !== null && ev.partA.organId !== null) {
         const organA = bodyA.organs[ev.partA.organIndex];
         const pluginA = ORGAN_PLUGINS[ev.partA.organId];
@@ -2254,16 +2266,10 @@ export class ArenaSimulation {
         }
       }
 
-      if (
-        bodyA.alive &&
-        bodyB.alive &&
-        ev.partB.kind === "ORGAN" &&
-        ev.partB.organIndex !== null &&
-        ev.partB.organId !== null
-      ) {
-        const organB = bodyB.organs[ev.partB.organIndex];
+      if (bodyA.alive && contactOrganB && organBWasActive && ev.partB.organId !== null) {
+        const organB = contactOrganB;
         const pluginB = ORGAN_PLUGINS[ev.partB.organId];
-        if (organB && !organB.severed && organB.disabledTicks === 0 && pluginB.onContact) {
+        if (pluginB.onContact) {
           const prevHp = bodyA.hp;
           pluginB.onContact(
             hookCtx,
@@ -2276,7 +2282,7 @@ export class ArenaSimulation {
             -ev.normalY
           );
           const dealt = Math.max(0, prevHp - bodyA.hp);
-          if (dealt > 0) this.applyKineticVampirism(bodyB, ev.closingSpeed, dealt);
+          if (dealt > 0 && bodyB.alive) this.applyKineticVampirism(bodyB, ev.closingSpeed, dealt);
         }
       }
     }
