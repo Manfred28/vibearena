@@ -157,6 +157,7 @@ export class ArenaSimulation {
   private cooldownFractions = new Map<string, number>();
   private apexBloomSpawned = false;
   private eliminationOrder: string[] = [];
+  private pendingForfeits: number[] = [];
   private playerDamageByEnemyOrgan: Partial<Record<OrganId, number>> = {};
   private damageByEnemyOrganByCreature: Record<number, Partial<Record<OrganId, number>>> = {};
   private matchStatsByCreatureId: Record<number, CreatureMatchStats> = {};
@@ -1754,9 +1755,20 @@ export class ArenaSimulation {
   /**
    * Advances simulation by exactly 1 fixed tick (1/60s, internally 4 substeps at 240Hz).
    */
+  /** Eliminates a creature on the next step (its player disconnected or left). */
+  forfeitCreature(creatureId: number): void {
+    this.pendingForfeits.push(creatureId);
+  }
+
   step(inputsByCreatureId: Record<number, ControlInput>): SimSnapshot {
     this.tickCues = [];
     this.lastContacts = [];
+
+    for (const id of this.pendingForfeits) {
+      const c = this.creatures.find((cr) => cr.id === id);
+      if (c) this.markCreatureEliminated(c, "#94a3b8", "FORFEIT!");
+    }
+    this.pendingForfeits.length = 0;
 
     if (this.hitStopTicks > 0) {
       this.hitStopTicks--;

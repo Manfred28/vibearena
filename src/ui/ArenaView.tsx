@@ -34,6 +34,7 @@ import type {
   DraftSeriesState,
   MatchSpawnEntry,
   P2PNetworkManager,
+  MatchHoldStatus,
 } from "../net/network.ts";
 import {
   SnapshotPacker,
@@ -68,7 +69,20 @@ import type {
 import { useKeyboardInput } from "./useKeyboardInput.ts";
 import { OrganIcon } from "./OrganIcons.tsx";
 import { NetworkDiagnosticsModal, getTransportLabel } from "./NetworkDiagnosticsModal.tsx";
+import { MatchHoldOverlay, type MatchHold } from "./MatchHoldOverlay.tsx";
+import { startBackgroundTicker } from "../net/backgroundTicker.ts";
 import { RivalInspectorModal, type InspectableRival } from "./RivalInspectorModal.tsx";
+
+/** Pre-fight (and post-reconnect) countdown length. */
+const MATCH_COUNTDOWN_MS = 3000;
+const HOLD_STATUS_EVERY_MS = 500;
+
+export interface PlayerDrop {
+  name: string;
+  kind: "unload" | "silent"; // Page refreshed/closed vs. connection went quiet
+  since: number; // performance.now() timestamps
+  deadline: number;
+}
 
 interface ArenaViewProps {
   mode: GameMode;
@@ -107,6 +121,12 @@ interface ArenaViewProps {
   incomingSnapshotHandlerRef?: React.MutableRefObject<
     ((matchId: string, packed: PackedSnapshot) => void) | null
   >;
+  incomingStatusHandlerRef?: React.MutableRefObject<
+    ((matchId: string, status: MatchHoldStatus) => void) | null
+  >;
+  // Host only: players currently disconnected, and players whose creature must be eliminated
+  dropsRef?: React.MutableRefObject<Map<string, PlayerDrop>>;
+  forfeitsRef?: React.MutableRefObject<Set<string>>;
   onReturnToLobby?: () => void;
   onHostRematch?: () => void;
   onLeaveMultiplayer?: () => void;
@@ -551,6 +571,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   netDiagnostics = null,
   remoteInputsRef,
   incomingSnapshotHandlerRef,
+  incomingStatusHandlerRef,
+  dropsRef,
+  forfeitsRef,
   onReturnToLobby,
   onHostRematch,
   onLeaveMultiplayer,
@@ -582,6 +605,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const [diagOpen, setDiagOpen] = useState(false);
   const [showCallouts, setShowCallouts] = useState(true);
   const [inspectedRivalIdx, setInspectedRivalIdx] = useState<number | null>(null);
+  const [hold, setHold] = useState<MatchHold | null>(null);
+  const pingMsRef = useRef(0);
+  pingMsRef.current = netDiagnostics?.overallPingMs ?? 0;
   const pausedRef = useRef(false);
   // In multiplayer, Esc opens a non-pausing menu overlay without freezing the match
   pausedRef.current = isMultiplayer ? false : paused;
@@ -854,6 +880,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
     const particles = new ParticlePool();
     soundEngine.resetCursor();
+    // Multiplayer opens on a held countdown; the host's status messages keep guests in step
+    setHold(
+      isMultiplayer
+        ? { kind: "COUNTDOWN", endsAt: performance.now() + MATCH_COUNTDOWN_MS }
+        : null
+    );
 
     let rafId = 0;
     let lastTime = performance.now();
@@ -1126,6 +1158,27 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       };
       syncHud(renderSnap);
 
+      let heldAtTick: number | null = 0;
+      let lastStatusN = 0;
+      if (incomingStatusHandlerRef) {
+        incomingStatusHandlerRef.current = (incomingMatchId, status) => {
+          if (incomingMatchId !== matchId || status.n <= lastStatusN) return;
+          lastStatusN = status.n;
+          if (status.kind === "LIVE") {
+            heldAtTick = null;
+            setHold(null);
+            return;
+          }
+          heldAtTick = status.tick;
+          setHold({
+            kind: status.kind,
+            endsAt: performance.now() + status.remainingMs - pingMsRef.current / 2,
+            resuming: status.resuming,
+            waitingFor: status.waitingFor,
+          });
+        };
+      }
+
       if (incomingSnapshotHandlerRef) {
         incomingSnapshotHandlerRef.current = (incomingMatchId, packed) => {
           if (matchId && incomingMatchId !== matchId) return;
@@ -1137,6 +1190,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             return;
           }
           latestRawSnap = unpacked;
+          if (heldAtTick !== null && (unpacked.tick > heldAtTick || unpacked.winnerId !== null)) {
+            heldAtTick = null;
+            setHold(null);
+          }
           buffer.push({ recvTime: now, snap: unpacked });
           if (buffer.length > 8) buffer.shift();
 
@@ -1203,6 +1260,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           lastInputSentAt = now;
         }
       };
+
+      // The render loop stops when this tab is hidden, so release held keys on the host right away
+      const sendInputOnLeave = () => {
+        setTimeout(() => netManager.sendInput(hostPeerId, localCreatureId, inputRef.current), 0);
+      };
+      window.addEventListener("blur", sendInputOnLeave);
 
       const guestLoop = (now: number) => {
         const frameDt = Math.min(0.05, (now - lastTime) / 1000);
@@ -1309,6 +1372,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       rafId = requestAnimationFrame(guestLoop);
       return () => {
         cancelAnimationFrame(rafId);
+        window.removeEventListener("blur", sendInputOnLeave);
+        if (incomingStatusHandlerRef) {
+          incomingStatusHandlerRef.current = null;
+        }
         if (incomingSnapshotHandlerRef) {
           incomingSnapshotHandlerRef.current = null;
         }
@@ -1378,11 +1445,83 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       netManager.sendSnapshot(matchId, initPacked, remotePeerIds);
     }
 
-    const hostLoop = (now: number) => {
-      const frameDt = Math.min(0.05, (now - lastTime) / 1000);
+    // Host-side match hold: opening countdown, and a duel's pause while a player reconnects
+    let countdownMs = isMultiplayer ? MATCH_COUNTDOWN_MS : 0;
+    let resuming = false;
+    let droppedCount = 0;
+    let statusN = 0;
+    let lastStatusAt = -Infinity;
+    let lastStatusKind: MatchHoldStatus["kind"] | null = null;
+    const forfeitedNames: string[] = [];
+
+    let lastFrameAt = performance.now();
+
+    const updateHold = (now: number, frameDt: number): boolean => {
+      if (!isMultiplayer || !netManager || !matchId) return false;
+      const isDuel = spawnSpecs.length === 2;
+
+      for (const peerId of forfeitsRef?.current ?? []) {
+        const entry = currentProps.multiplayerSpawns?.find((s) => s.peerId === peerId);
+        if (!entry || latestSnap.winnerId !== null) continue;
+        sim.forfeitCreature(entry.creatureId);
+        forfeitedNames.push(entry.name);
+        if (isDuel) countdownMs = 0;
+      }
+      forfeitsRef?.current.clear();
+
+      const dropped = remotePeerIds.flatMap((id) => dropsRef?.current.get(id) ?? []);
+      const someoneReturned = dropped.length < droppedCount;
+      droppedCount = dropped.length;
+
+      if (latestSnap.winnerId !== null) {
+        // A player who refreshed on the results screen needs the final snapshot again
+        if (someoneReturned) winnerBroadcastsRemaining = 40;
+        return false;
+      }
+
+      const paused = isDuel && dropped.length > 0;
+      if (paused) {
+        countdownMs = MATCH_COUNTDOWN_MS;
+        resuming = latestSnap.tick > 0;
+      } else if (lastStatusKind === "COUNTDOWN") {
+        countdownMs = Math.max(0, countdownMs - frameDt * 1000);
+      }
+
+      const kind = paused ? "PAUSED" : countdownMs > 0 ? "COUNTDOWN" : "LIVE";
+      if (
+        kind !== lastStatusKind ||
+        (kind !== "LIVE" && now - lastStatusAt >= HOLD_STATUS_EVERY_MS)
+      ) {
+        lastStatusKind = kind;
+        lastStatusAt = now;
+        const remainingMs = paused
+          ? Math.max(0, dropped[0].deadline - performance.now())
+          : countdownMs;
+        const waitingFor = paused ? dropped[0].name : undefined;
+        netManager.sendControl({
+          type: "matchStatus",
+          matchId,
+          status: { n: ++statusN, kind, tick: latestSnap.tick, remainingMs, resuming, waitingFor },
+        });
+        setHold(
+          kind === "LIVE"
+            ? null
+            : { kind, endsAt: performance.now() + remainingMs, resuming, waitingFor }
+        );
+        if (kind !== "LIVE" && packer && remotePeerIds.length > 0) {
+          // Full keyframe, so a player who just refreshed sees the held match
+          netManager.sendSnapshot(matchId, packer.pack(latestSnap, [], true), remotePeerIds);
+        }
+      }
+      return kind !== "LIVE";
+    };
+
+    const advance = (now: number) => {
+      const frameDt = Math.max(0, Math.min(0.05, (now - lastTime) / 1000));
       lastTime = now;
 
       const rect = canvas.getBoundingClientRect();
+      const held = updateHold(now, frameDt);
 
       if (
         controlSchemeRef.current === "MOUSE_AIM" &&
@@ -1406,7 +1545,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       }
 
       if (!pausedRef.current) {
-        acc += frameDt;
+        if (!held) acc += frameDt;
         while (acc >= SIM_CONFIG.dt) {
           if (latestSnap.winnerId === null) {
             const inputs: Record<number, ControlInput> = {};
@@ -1455,7 +1594,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             }
 
             if (latestSnap.winnerId !== null && !koCause) {
-              koCause = resolveKoCause(latestSnap);
+              koCause =
+                forfeitedNames.length > 0
+                  ? `${forfeitedNames.join(", ")} left the match · Win by forfeit`
+                  : resolveKoCause(latestSnap);
               syncHud(latestSnap);
               if (isMultiplayer && matchId) {
                 const localNem =
@@ -1516,7 +1658,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           syncHud(latestSnap);
         }
       }
+    };
 
+    const hostLoop = (now: number) => {
+      lastFrameAt = now;
+      advance(now);
+
+      const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       if (rect.width > 0 && rect.height > 0) {
         const tw = Math.round(rect.width * dpr);
@@ -1545,7 +1693,17 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     };
 
     rafId = requestAnimationFrame(hostLoop);
-    return () => cancelAnimationFrame(rafId);
+    // Browsers stop animation frames in hidden tabs; guests still need a running host
+    const stopTicker = isMultiplayer
+      ? startBackgroundTicker(() => {
+          const now = performance.now();
+          if (now - lastFrameAt > 100) advance(now);
+        })
+      : null;
+    return () => {
+      cancelAnimationFrame(rafId);
+      stopTicker?.();
+    };
   }, [
     spawnsKey,
     seed,
@@ -1562,6 +1720,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     enableBlooms,
     remoteInputsRef,
     incomingSnapshotHandlerRef,
+    incomingStatusHandlerRef,
+    dropsRef,
+    forfeitsRef,
   ]);
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1662,7 +1823,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       />
 
       {/* Opening Hunt Banner (Fades cleanly in 1.1s, never blocks clicks) */}
-      {!matchEnded && elapsedSec < 1.3 && (
+      {hold && !matchEnded && multiplayerSpawns && (
+        <MatchHoldOverlay
+          hold={hold}
+          spawns={multiplayerSpawns}
+          localCreatureId={localCreatureId}
+        />
+      )}
+
+      {!hold && !matchEnded && elapsedSec < 1.3 && (
         <div
           key={spawnsKey}
           className="absolute inset-0 flex items-center justify-center pointer-events-none z-10"

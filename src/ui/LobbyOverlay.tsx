@@ -63,7 +63,7 @@ interface LobbyOverlayProps {
 
 const BUDGET_PRESETS = [14, 18, 24, 32] as const;
 
-const BlueprintThumbCanvas: React.FC<{
+export const BlueprintThumbCanvas: React.FC<{
   blueprint: CreatureBlueprint;
   size?: number;
 }> = ({ blueprint, size = 68 }) => {

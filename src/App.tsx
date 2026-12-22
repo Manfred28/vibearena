@@ -21,10 +21,12 @@ import {
   type DraftSeriesState,
   type LobbyBotSlot,
   type LobbyMember,
+  type MatchHoldStatus,
   type MatchSpawnEntry,
   type NetMessage,
   type RoomConfig,
 } from "./net/network.ts";
+import { saveRejoinSeat, takeRejoinSeat } from "./net/rejoinSeat.ts";
 import type { PackedSnapshot } from "./net/snapshotCodec.ts";
 import {
   BOT_ARCHETYPES,
@@ -58,7 +60,7 @@ import type {
   OrganId,
   OrganNode,
 } from "./sim/types.ts";
-import { ArenaView } from "./ui/ArenaView.tsx";
+import { ArenaView, type PlayerDrop } from "./ui/ArenaView.tsx";
 import { CreatureLab, type DraftBatch, type DraftOffer } from "./ui/CreatureLab.tsx";
 import { LobbyOverlay } from "./ui/LobbyOverlay.tsx";
 import { SettingsPopover } from "./ui/SettingsPopover.tsx";
@@ -117,6 +119,11 @@ const EMPTY_DIAGNOSTICS: NetworkDiagnosticsSummary = {
   outOfOrderStreamDropped: 0,
   peers: [],
 };
+
+/** Total time each player may spend disconnected per match (or draft round) before forfeiting. */
+const RECONNECT_BUDGET_MS = 20_000;
+/** A player silent for this long mid-match is treated as disconnected (pings arrive every 1.5s). */
+const PEER_SILENT_MS = 5_000;
 
 const CONTROL_SCHEME_KEY = "abyssal_hunter_control_scheme";
 
@@ -396,10 +403,27 @@ export function App() {
   const incomingSnapshotHandlerRef = useRef<
     ((matchId: string, packed: PackedSnapshot) => void) | null
   >(null);
+  const incomingStatusHandlerRef = useRef<
+    ((matchId: string, status: MatchHoldStatus) => void) | null
+  >(null);
+
+  // Host-side disconnect tracking
+  const mpDropsRef = useRef(new Map<string, PlayerDrop>());
+  const mpForfeitsRef = useRef(new Set<string>());
+  const mpDowntimeRef = useRef(new Map<string, number>());
+  const returnToLobbyRef = useRef<() => void>(() => {});
+  const [mpToast, setMpToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!mpToast) return;
+    const timer = setTimeout(() => setMpToast(null), 5000);
+    return () => clearTimeout(timer);
+  }, [mpToast]);
+
   const mpTimersRef = useRef<{
+    watch: ReturnType<typeof setInterval> | null;
     heartbeat: ReturnType<typeof setInterval> | null;
     helloRetry: ReturnType<typeof setInterval> | null;
-  }>({ heartbeat: null, helloRetry: null });
+  }>({ watch: null, heartbeat: null, helloRetry: null });
 
   // Authoritative mutable mirror so P2P callbacks never suffer from stale closures
   const mpStateRef = useRef<{
@@ -421,6 +445,7 @@ export function App() {
     activeMatch: ActiveMpMatch | null;
     nextBotSeq: number;
     nextMatchSeq: number;
+    rejoining: boolean; // Guest is reclaiming its place after a refresh or dropped connection
   }>({
     screen: "TITLE",
     isHost: false,
@@ -440,6 +465,7 @@ export function App() {
     activeMatch: null,
     nextBotSeq: 1,
     nextMatchSeq: 1,
+    rejoining: false,
   });
 
   useEffect(() => {
@@ -447,6 +473,10 @@ export function App() {
   }, [screen]);
 
   const stopMpTimers = useCallback(() => {
+    if (mpTimersRef.current.watch) {
+      clearInterval(mpTimersRef.current.watch);
+      mpTimersRef.current.watch = null;
+    }
     if (mpTimersRef.current.heartbeat) {
       clearInterval(mpTimersRef.current.heartbeat);
       mpTimersRef.current.heartbeat = null;
@@ -458,12 +488,15 @@ export function App() {
   }, []);
 
   const leaveMultiplayer = useCallback(
-    (noticeMessage?: string) => {
+    (noticeMessage?: string, mayReturn = false) => {
       stopMpTimers();
-      netManagerRef.current?.close();
+      netManagerRef.current?.close(mayReturn);
       netManagerRef.current = null;
       remoteInputsRef.current = {};
       incomingSnapshotHandlerRef.current = null;
+      incomingStatusHandlerRef.current = null;
+      mpDropsRef.current.clear();
+      mpForfeitsRef.current.clear();
       mpDraftInitKeyRef.current = "";
       mpLastNemesisRef.current = null;
 
@@ -552,6 +585,17 @@ export function App() {
     setMpDraftLockedIn(false);
     setMpDraftCountdownSec(null);
 
+    const ownStanding = series.standings.find((s) => s.slotId === cur.localPeerId);
+    if (cur.rejoining && ownStanding?.roundReady) {
+      // Already locked in before the refresh: keep that build rather than offering picks again
+      setMpDraftBlueprint(cloneBlueprint(cur.localBlueprint));
+      setMpDraftCoreChosen(true);
+      setMpDraftQueue([]);
+      setMpDraftLockedIn(true);
+      setScreen("MP_DRAFT");
+      return;
+    }
+
     if (series.roundIndex === 0) {
       const starter: CreatureBlueprint = {
         ...cloneBlueprint(createMultiplayerDraftStarterBlueprint("DRIFTER")),
@@ -609,6 +653,109 @@ export function App() {
     setScreen("MP_DRAFT");
   }, []);
 
+  /** Host: permanently removes a player, forfeiting any match or series they were in. */
+  const removeMpPlayer = useCallback(
+    (peerId: string) => {
+      const cur = mpStateRef.current;
+      mpDropsRef.current.delete(peerId);
+      if (!cur.members.some((m) => m.peerId === peerId)) return;
+      cur.members = cur.members.filter((m) => m.peerId !== peerId);
+      setMpMembers(cur.members);
+
+      const cid = cur.activeMatch?.peerToCreatureId[peerId];
+      if (cid !== undefined) {
+        delete remoteInputsRef.current[cid];
+        mpForfeitsRef.current.add(peerId);
+      }
+
+      if (cur.draftSeries) {
+        const standings = cur.draftSeries.standings.filter((s) => s.slotId !== peerId);
+        const seriesOver = standings.length < 2 && !cur.draftSeries.seriesFinished;
+        if (seriesOver && cur.phase === "DRAFT") {
+          returnToLobbyRef.current();
+          return;
+        }
+        // Mid-fight, the forfeit itself ends the round and handleMpMatchEnd closes the series
+        const roundScored = cur.draftSeries.lastRoundMatchId === cur.activeMatch?.matchId;
+        cur.draftSeries = {
+          ...cur.draftSeries,
+          standings,
+          ...(seriesOver && roundScored
+            ? {
+                seriesFinished: true,
+                championSlotId: standings[0]?.slotId ?? null,
+                championName: standings[0]?.name ?? null,
+              }
+            : {}),
+        };
+        setMpDraftSeries(cur.draftSeries);
+      }
+      broadcastLobbySync();
+    },
+    [broadcastLobbySync]
+  );
+
+  const downtimeKey = (peerId: string): string => {
+    const cur = mpStateRef.current;
+    return `${cur.activeMatch?.matchId ?? `draft${cur.draftSeries?.roundIndex}`}:${peerId}`;
+  };
+
+  /** Host: a player's connection went away. Holds their place unless they left on purpose. */
+  const handlePlayerGone = useCallback(
+    (peerId: string, kind: PlayerDrop["kind"] | "left") => {
+      const cur = mpStateRef.current;
+      const member = cur.members.find((m) => m.peerId === peerId);
+      if (!member) return;
+      const remainingMs =
+        RECONNECT_BUDGET_MS - (mpDowntimeRef.current.get(downtimeKey(peerId)) ?? 0);
+      if (kind === "left" || cur.phase === "LOBBY" || remainingMs < 2000) {
+        setMpToast(`${member.name} left.`);
+        removeMpPlayer(peerId);
+        return;
+      }
+      if (mpDropsRef.current.has(peerId)) return;
+      const now = performance.now();
+      mpDropsRef.current.set(peerId, {
+        name: member.name,
+        kind,
+        since: now,
+        deadline: now + remainingMs,
+      });
+      const cid = cur.activeMatch?.peerToCreatureId[peerId];
+      if (cid !== undefined) delete remoteInputsRef.current[cid];
+      cur.members = cur.members.map((m) =>
+        m.peerId === peerId ? { ...m, connected: false } : m
+      );
+      setMpMembers(cur.members);
+      setMpToast(
+        `${member.name} disconnected. Holding their place for ${Math.round(remainingMs / 1000)}s.`
+      );
+      broadcastLobbySync();
+    },
+    [removeMpPlayer, broadcastLobbySync]
+  );
+
+  const handlePlayerReturned = useCallback(
+    (peerId: string) => {
+      const drop = mpDropsRef.current.get(peerId);
+      if (!drop) return;
+      mpDropsRef.current.delete(peerId);
+      const key = downtimeKey(peerId);
+      mpDowntimeRef.current.set(
+        key,
+        (mpDowntimeRef.current.get(key) ?? 0) + performance.now() - drop.since
+      );
+      const cur = mpStateRef.current;
+      cur.members = cur.members.map((m) =>
+        m.peerId === peerId ? { ...m, connected: true } : m
+      );
+      setMpMembers(cur.members);
+      setMpToast(`${drop.name} reconnected.`);
+      broadcastLobbySync();
+    },
+    [broadcastLobbySync]
+  );
+
   const pickNextPlayerColor = useCallback((existing: readonly LobbyMember[]): string => {
     const used = new Set(existing.map((m) => m.color));
     for (const c of PLAYER_COLORS) {
@@ -623,6 +770,7 @@ export function App() {
       playerName: string;
       roomName: string;
       password: string;
+      reclaimPeerId?: string;
     }) => {
       soundEngine.unlock();
       stopMpTimers();
@@ -633,9 +781,18 @@ export function App() {
       setInitialInvite(null);
       setTitleNotice(null);
 
-      const localPeerId = generatePeerId();
       const slug = slugifyRoomName(params.roomName);
       const pwd = params.password.trim();
+      // Joining the room we just dropped out of by hand also reclaims our place
+      const seat = takeRejoinSeat();
+      const reclaimPeerId = params.isHost
+        ? undefined
+        : params.reclaimPeerId ??
+          (seat && seat.room === slug && seat.password === pwd ? seat.peerId : undefined);
+      const localPeerId = reclaimPeerId ?? generatePeerId();
+      mpDropsRef.current.clear();
+      mpForfeitsRef.current.clear();
+      mpDowntimeRef.current.clear();
       const assignedColor = PLAYER_COLORS[0];
 
       const starterBp = sanitizeBlueprintForBudget(
@@ -692,6 +849,7 @@ export function App() {
       st.activeMatch = null;
       st.nextBotSeq = 1;
       st.nextMatchSeq = 1;
+      st.rejoining = reclaimPeerId !== undefined;
       mpDraftInitKeyRef.current = "";
       mpLastNemesisRef.current = null;
 
@@ -712,8 +870,21 @@ export function App() {
       setMpDraftCountdownSec(null);
       setMpActiveMatch(null);
 
+      const saveSeat = () =>
+        saveRejoinSeat({
+          room: slug,
+          password: pwd,
+          playerName: params.playerName,
+          peerId: localPeerId,
+        });
+
       const handleNetMessage = (msg: NetMessage, fromPeerId: string) => {
         const cur = mpStateRef.current;
+
+        const drop = cur.isHost ? mpDropsRef.current.get(fromPeerId) : undefined;
+        if (drop && msg.type !== "leave" && (drop.kind === "silent" || msg.type === "hello")) {
+          handlePlayerReturned(fromPeerId);
+        }
 
         // Fast-path high-frequency realtime streams (zero React state updates)
         if (msg.type === "input") {
@@ -727,6 +898,11 @@ export function App() {
           if (!cur.isHost) {
             incomingSnapshotHandlerRef.current?.(msg.matchId, msg.packed);
           }
+          return;
+        }
+
+        if (msg.type === "matchStatus") {
+          if (!cur.isHost) incomingStatusHandlerRef.current?.(msg.matchId, msg.status);
           return;
         }
 
@@ -887,24 +1063,7 @@ export function App() {
             }
 
             case "leave": {
-              const nextMembers = cur.members.filter((m) => m.peerId !== fromPeerId);
-              if (nextMembers.length !== cur.members.length) {
-                cur.members = nextMembers;
-                setMpMembers(nextMembers);
-                if (cur.activeMatch) {
-                  const cid = cur.activeMatch.peerToCreatureId[fromPeerId];
-                  if (cid !== undefined) delete remoteInputsRef.current[cid];
-                }
-                if (cur.draftSeries) {
-                  const nextSeries: DraftSeriesState = {
-                    ...cur.draftSeries,
-                    standings: cur.draftSeries.standings.filter((s) => s.slotId !== fromPeerId),
-                  };
-                  cur.draftSeries = nextSeries;
-                  setMpDraftSeries(nextSeries);
-                }
-                broadcastLobbySync();
-              }
+              handlePlayerGone(fromPeerId, msg.unload ? "unload" : "left");
               break;
             }
           }
@@ -927,7 +1086,15 @@ export function App() {
               // Stop hello retry once host has acknowledged us in members
               const selfEntry = msg.members.find((m) => m.peerId === cur.localPeerId);
               if (selfEntry) {
-                if (mpTimersRef.current.helloRetry) {
+                if (cur.rejoining) {
+                  cur.localBlueprint = selfEntry.blueprint;
+                  setMpLocalBlueprint(selfEntry.blueprint);
+                  setMpDraftBonusBiomass(
+                    msg.draftSeries?.standings.find((s) => s.slotId === cur.localPeerId)
+                      ?.bonusBiomass ?? 0
+                  );
+                }
+                if (selfEntry.connected && mpTimersRef.current.helloRetry) {
                   clearInterval(mpTimersRef.current.helloRetry);
                   mpTimersRef.current.helloRetry = null;
                 }
@@ -986,6 +1153,7 @@ export function App() {
                 setMpActiveMatch(null);
                 setScreen("MP_LOBBY");
               }
+              if (selfEntry) cur.rejoining = false;
               break;
             }
 
@@ -1080,26 +1248,16 @@ export function App() {
         onPeerTimeout: (timedOutPeerId) => {
           const cur = mpStateRef.current;
           if (cur.isHost) {
-            const nextMembers = cur.members.filter((m) => m.peerId !== timedOutPeerId);
-            if (nextMembers.length !== cur.members.length) {
-              cur.members = nextMembers;
-              setMpMembers(nextMembers);
-              if (cur.activeMatch) {
-                const cid = cur.activeMatch.peerToCreatureId[timedOutPeerId];
-                if (cid !== undefined) delete remoteInputsRef.current[cid];
-              }
-              if (cur.draftSeries) {
-                const nextSeries: DraftSeriesState = {
-                  ...cur.draftSeries,
-                  standings: cur.draftSeries.standings.filter((s) => s.slotId !== timedOutPeerId),
-                };
-                cur.draftSeries = nextSeries;
-                setMpDraftSeries(nextSeries);
-              }
-              broadcastLobbySync();
-            }
+            handlePlayerGone(timedOutPeerId, "silent");
           } else if (cur.hostConnected && timedOutPeerId === cur.hostPeerId) {
-            leaveMultiplayer("Lost connection to the room host.");
+            const canReclaim = cur.phase !== "LOBBY";
+            if (canReclaim) saveSeat();
+            leaveMultiplayer(
+              canReclaim
+                ? "Lost connection to the room host. Join the same room again soon to get your place back."
+                : "Lost connection to the room host.",
+              canReclaim
+            );
           }
         },
         onDiagnosticsUpdate: (summary) => {
@@ -1117,6 +1275,23 @@ export function App() {
         mpTimersRef.current.heartbeat = setInterval(() => {
           broadcastLobbySync();
         }, 2000);
+        mpTimersRef.current.watch = setInterval(() => {
+          const cur = mpStateRef.current;
+          if (cur.phase === "LOBBY") return;
+          for (const m of cur.members) {
+            if (m.isHost) continue;
+            const silentMs = net.msSinceSeen(m.peerId);
+            const drop = mpDropsRef.current.get(m.peerId);
+            if (!drop) {
+              if (silentMs > PEER_SILENT_MS) handlePlayerGone(m.peerId, "silent");
+            } else if (drop.kind === "silent" && silentMs < 1500) {
+              handlePlayerReturned(m.peerId);
+            } else if (performance.now() > drop.deadline) {
+              setMpToast(`${drop.name} didn't reconnect in time.`);
+              removeMpPlayer(m.peerId);
+            }
+          }
+        }, 500);
       } else {
         const sendHello = () => {
           const cur = mpStateRef.current;
@@ -1132,14 +1307,55 @@ export function App() {
         sendHello();
         mpTimersRef.current.helloRetry = setInterval(() => {
           const cur = mpStateRef.current;
-          if (!cur.hostConnected || !cur.members.some((m) => m.peerId === cur.localPeerId)) {
+          if (!cur.hostConnected || !cur.members.some((m) => m.peerId === cur.localPeerId && m.connected)) {
             sendHello();
           }
         }, 1200);
       }
     },
-    [stopMpTimers, broadcastLobbySync, enterLocalDraftRound, pickNextPlayerColor, leaveMultiplayer]
+    [
+      stopMpTimers,
+      broadcastLobbySync,
+      enterLocalDraftRound,
+      pickNextPlayerColor,
+      leaveMultiplayer,
+      handlePlayerGone,
+      handlePlayerReturned,
+      removeMpPlayer,
+    ]
   );
+
+  // Guest: a refresh mid-match drops straight back into it
+  useEffect(() => {
+    const seat = takeRejoinSeat();
+    if (seat) {
+      handleJoinMultiplayer({
+        isHost: false,
+        playerName: seat.playerName,
+        roomName: seat.room,
+        password: seat.password,
+        reclaimPeerId: seat.peerId,
+      });
+    }
+    const onUnload = () => {
+      const cur = mpStateRef.current;
+      if (netManagerRef.current && !cur.isHost && cur.phase !== "LOBBY") {
+        saveRejoinSeat({
+          room: cur.roomSlug,
+          password: cur.password,
+          playerName: cur.localName,
+          peerId: cur.localPeerId,
+        });
+      }
+    };
+    // Mobile browsers often skip beforeunload and only fire pagehide
+    window.addEventListener("beforeunload", onUnload);
+    window.addEventListener("pagehide", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      window.removeEventListener("pagehide", onUnload);
+    };
+  }, [handleJoinMultiplayer]);
 
   // ============================================================================
   // Multiplayer Lobby & Lab Handlers
@@ -1380,7 +1596,11 @@ export function App() {
       const totalSlots = cur.members.length + cur.bots.length;
       const isLeviathanRaid = cur.roomConfig.mode === "LEVIATHAN_HUNT";
       const isLiveGraft = cur.roomConfig.mode === "LIVE_GRAFT_PIT";
-      if (isLeviathanRaid ? totalSlots < 1 : totalSlots < 2) return;
+      if (isLeviathanRaid ? totalSlots < 1 : totalSlots < 2) {
+        // Everyone else left: rematch has nobody to fight, so go back and wait for players
+        if (cur.phase !== "LOBBY") returnToLobbyRef.current();
+        return;
+      }
 
       const activeSeries = cur.draftSeries;
       const isDraftSeries = Boolean(activeSeries && cur.roomConfig.mode === "DRAFT_GAUNTLET");
@@ -1516,6 +1736,7 @@ export function App() {
       };
 
       remoteInputsRef.current = {};
+      mpForfeitsRef.current.clear();
       cur.phase = "MATCH";
       cur.activeMatch = nextMatch;
       setMpDraftCountdownSec(null);
@@ -1538,7 +1759,10 @@ export function App() {
   const startHostDraftSeries = useCallback(() => {
     const cur = mpStateRef.current;
     if (!cur.isHost) return;
-    if (cur.members.length + cur.bots.length < 2) return;
+    if (cur.members.length + cur.bots.length < 2) {
+      if (cur.phase !== "LOBBY") returnToLobbyRef.current();
+      return;
+    }
 
     const totalRounds = cur.roomConfig.totalRounds ?? 5;
     const seriesId = `ds_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
@@ -1770,7 +1994,9 @@ export function App() {
         };
       });
 
-      const isFinalRound = cur.draftSeries.roundIndex + 1 >= cur.draftSeries.totalRounds;
+      const isFinalRound =
+        cur.draftSeries.roundIndex + 1 >= cur.draftSeries.totalRounds ||
+        cur.draftSeries.standings.length < 2; // Opponent forfeited the series
       let championSlotId: string | null = null;
       let championName: string | null = null;
       if (isFinalRound && updatedStandings.length > 0) {
@@ -2106,10 +2332,14 @@ export function App() {
     cur.draftSeries = null;
     cur.activeMatch = null;
     mpDraftInitKeyRef.current = "";
-    const nextMembers = cur.members.map((m) => ({
-      ...m,
-      ready: m.isHost ? true : false,
-    }));
+    const nextMembers = cur.members
+      .filter((m) => !mpDropsRef.current.has(m.peerId))
+      .map((m) => ({
+        ...m,
+        ready: m.isHost ? true : false,
+      }));
+    mpDropsRef.current.clear();
+    mpForfeitsRef.current.clear();
     const restoredBots = cur.bots.map((b) => {
       const arch = BOT_ARCHETYPES[b.archetypeIndex % BOT_ARCHETYPES.length];
       return {
@@ -2136,6 +2366,8 @@ export function App() {
     broadcastLobbySync();
     setScreen("MP_LOBBY");
   }, [broadcastLobbySync]);
+
+  returnToLobbyRef.current = handleHostReturnToLobby;
 
   // ============================================================================
   // Single-Player State & Handlers (Preserved 100%)
@@ -2745,6 +2977,9 @@ export function App() {
           netDiagnostics={mpDiagnostics}
           remoteInputsRef={remoteInputsRef}
           incomingSnapshotHandlerRef={incomingSnapshotHandlerRef}
+          incomingStatusHandlerRef={incomingStatusHandlerRef}
+          dropsRef={mpDropsRef}
+          forfeitsRef={mpForfeitsRef}
           onReturnToLobby={handleHostReturnToLobby}
           onHostRematch={() => launchHostMatch(true)}
           onLeaveMultiplayer={() => leaveMultiplayer()}
@@ -2754,6 +2989,16 @@ export function App() {
           onHostNewDraftSeries={startHostDraftSeries}
         />
       ) : null}
+
+      {/* Duels already show this on the pause overlay and result panel */}
+      {mpToast && !(screen === "MP_ARENA" && mpActiveMatch?.spawns.length === 2) && (
+        <div
+          role="status"
+          className="fixed bottom-14 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-[#0b1c2c] border border-cyan-500/40 text-sm text-slate-100 shadow-lg pointer-events-none"
+        >
+          {mpToast}
+        </div>
+      )}
 
       {settingsOpen && (
         <SettingsPopover

@@ -188,6 +188,16 @@ export function unpackControlInput(packed: CompactControlInput): ControlInput {
   };
 }
 
+/** Host-authoritative "is the simulation running?" status, shown on every client. */
+export interface MatchHoldStatus {
+  n: number; // Increases with every status so late relay copies can be ignored
+  kind: "COUNTDOWN" | "PAUSED" | "LIVE";
+  tick: number; // Sim tick the match is held at
+  remainingMs: number;
+  resuming?: boolean; // Countdown after a pause rather than at match start
+  waitingFor?: string; // Name of the disconnected player while PAUSED
+}
+
 export type NetMessage =
   | {
       type: "hello";
@@ -265,6 +275,13 @@ export type NetMessage =
   | {
       type: "leave";
       peerId: string;
+      /** True when the page is unloading (refresh / tab close), so the player may come back. */
+      unload?: boolean;
+    }
+  | {
+      type: "matchStatus";
+      matchId: string;
+      status: MatchHoldStatus;
     }
   | {
       type: "ping";
@@ -515,8 +532,10 @@ export class P2PNetworkManager {
   private mqtt: MqttRoomRelay | null = null;
 
   // Deduplication & ordering
-  private nextControlSeq = 1;
-  private nextStreamSeq = 1;
+  // Clock-based so a refreshed page reusing its peerId always continues above its old sequence
+  private nextControlSeq = Date.now();
+  private nextStreamSeq = Date.now();
+  private lastHelloSeq = new Map<string, number>();
   private seenControlSeqs = new Map<string, Set<number>>();
   private seenControlOrder = new Map<string, number[]>();
   private lastStreamSeq = new Map<string, number>();
@@ -698,12 +717,17 @@ export class P2PNetworkManager {
     // Clean leave on tab close / reload
     if (typeof window !== "undefined") {
       this.beforeUnloadHandler = () => {
-        this.sendLeaveBeacon();
+        this.sendLeaveBeacon(true);
       };
       window.addEventListener("beforeunload", this.beforeUnloadHandler);
     }
 
     this.emitDiag();
+  }
+
+  msSinceSeen(peerId: string): number {
+    const seen = this.peerLastSeen.get(peerId);
+    return seen === undefined ? Infinity : Date.now() - seen;
   }
 
   hasDirectLink(peerId: string): boolean {
@@ -917,6 +941,9 @@ export class P2PNetworkManager {
     if (env.to && env.to !== this.localPeerId) return;
 
     const fromPeerId = env.from;
+    // A slow relay can deliver a page-unload "leave" after the refreshed page already said hello
+    if (env.msg.type === "leave" && env.seq < (this.lastHelloSeq.get(fromPeerId) ?? 0)) return;
+    if (env.msg.type === "hello") this.lastHelloSeq.set(fromPeerId, env.seq);
     this.peerLastSeen.set(fromPeerId, Date.now());
 
     if (transport === "BC") {
@@ -951,12 +978,14 @@ export class P2PNetworkManager {
       }
     } else {
       const last = this.lastStreamSeq.get(fromPeerId) ?? 0;
+      const gap = env.seq - last - 1;
       if (env.seq <= last) {
         this.diagnostics.recordOutOfOrderStream();
         return;
       }
-      if (last > 0 && env.seq > last + 1) {
-        this.diagnostics.recordSeqGap(env.seq - last - 1);
+      // Larger jumps are a refreshed sender, not packet loss
+      if (last > 0 && gap > 0 && gap < 1000) {
+        this.diagnostics.recordSeqGap(gap);
       }
       this.lastStreamSeq.set(fromPeerId, env.seq);
       if (env.msg.type === "snapshot") {
@@ -1004,15 +1033,14 @@ export class P2PNetworkManager {
       this.peerIdToTrysteroId.delete(peerId);
       this.trysteroIdToPeerId.delete(tid);
     }
-    this.seenControlSeqs.delete(peerId);
-    this.seenControlOrder.delete(peerId);
+    // seenControlSeqs is kept: other transports may still deliver copies of this peer's last messages
     this.lastStreamSeq.delete(peerId);
     this.diagnostics.removePeer(peerId);
   }
 
-  private sendLeaveBeacon(): void {
+  private sendLeaveBeacon(unload = false): void {
     if (this.closed) return;
-    const env = this.makeEnvelope({ type: "leave", peerId: this.localPeerId }, false);
+    const env = this.makeEnvelope({ type: "leave", peerId: this.localPeerId, unload }, false);
     const json = JSON.stringify(env);
     try {
       this.bc?.postMessage(json);
@@ -1031,9 +1059,10 @@ export class P2PNetworkManager {
     }
   }
 
-  close(): void {
+  /** `mayReturn` tells the host to hold our place instead of treating this as leaving. */
+  close(mayReturn = false): void {
     if (this.closed) return;
-    this.sendLeaveBeacon();
+    this.sendLeaveBeacon(mayReturn);
     this.closed = true;
 
     if (this.pingTimer) {
@@ -1059,16 +1088,19 @@ export class P2PNetworkManager {
     }
     this.bc = null;
 
-    try {
-      void this.rtcRoom?.leave().catch(() => {});
-    } catch {
-      // Ignore
-    }
+    // Sends are asynchronous: keep the links up briefly so the "leave" message actually gets out
+    const { rtcRoom, mqtt } = this;
+    setTimeout(() => {
+      try {
+        void rtcRoom?.leave().catch(() => {});
+      } catch {
+        // Ignore
+      }
+      mqtt?.close();
+    }, 250);
     this.rtcRoom = null;
     this.rtcCtrlAction = null;
     this.rtcRtAction = null;
-
-    this.mqtt?.close();
     this.mqtt = null;
     this.diagnostics.reset();
   }

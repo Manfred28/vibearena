@@ -2400,6 +2400,32 @@ function checkInvariant25NewOrgansAndSynergies(): InvariantResult {
   };
 }
 
+/** A disconnected player's forfeit must end a duel at once, but leave a larger match running. */
+function checkInvariant28Forfeit(): InvariantResult {
+  const forfeitFirst = (count: number) => {
+    const sim = new ArenaSimulation(
+      BOT_ARCHETYPES.slice(0, count).map((b) => ({ blueprint: b.blueprint, isPlayer: false })),
+      { seed: 2801, enableArenaToys: false, enableBlooms: false }
+    );
+    sim.forfeitCreature(sim.creatures[0].id);
+    let snap = sim.getSnapshot();
+    for (let t = 0; t < 10; t++) snap = sim.step({});
+    return snap;
+  };
+  const duel = forfeitFirst(2);
+  const ffa = forfeitFirst(3);
+  const duelOk = duel.winnerId === BOT_ARCHETYPES[1].blueprint.id;
+  const ffaOk =
+    ffa.winnerId === null &&
+    !ffa.creatures[0].alive &&
+    ffa.eliminationOrder?.[0] === BOT_ARCHETYPES[0].blueprint.id;
+  return {
+    name: "28. Disconnect Forfeit Proof",
+    passed: duelOk && ffaOk,
+    detail: `duelWinner=${duel.winnerId}, ffaContinues=${ffaOk}`,
+  };
+}
+
 /** Mutual same-contact hits must trade evenly regardless of spawn slot (the MP host is always slot 1). */
 function checkInvariant27SimultaneousClash(): InvariantResult {
   const spikeBp = (id: string): CreatureBlueprint => ({
@@ -2676,7 +2702,7 @@ function checkInvariant26LiveGraftAndLeviathanHunt(): InvariantResult {
 }
 
 function main(): void {
-  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (27 Invariants) ===\n");
+  console.log("=== Abyssal Hunter Physics & Open-Water Regression Suite (28 Invariants) ===\n");
 
   const r1 = checkInvariant1Determinism();
   const r3 = checkInvariant3AntiTunneling();
@@ -2704,6 +2730,7 @@ function main(): void {
   const r25 = checkInvariant25NewOrgansAndSynergies();
   const r26 = checkInvariant26LiveGraftAndLeviathanHunt();
   const r27 = checkInvariant27SimultaneousClash();
+  const r28 = checkInvariant28Forfeit();
 
   const r2: InvariantResult = {
     name: "2. Zero Numerical Explosion (NaN / Infinity)",
@@ -2723,9 +2750,10 @@ function main(): void {
       r24.passed &&
       r25.passed &&
       r26.passed &&
-      r27.passed,
+      r27.passed &&
+      r28.passed,
     detail: !r9Wrap.anyNonFinite
-      ? "0 NaN/Infinity values across all 27 unit proofs and 112+ open-water matches"
+      ? "0 NaN/Infinity values across all 28 unit proofs and 112+ open-water matches"
       : "Detected non-finite value during simulation",
   };
 
@@ -2757,6 +2785,7 @@ function main(): void {
     r25,
     r26,
     r27,
+    r28,
   ];
 
   let allPassed = true;
@@ -2769,7 +2798,7 @@ function main(): void {
 
   console.log("\n================================================================");
   if (allPassed) {
-    console.log("ALL 27 PHYSICS, CORE-HULL, ORGAN-WAVE, GAME-MODE, MAP, TELEGRAPH, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
+    console.log("ALL 28 PHYSICS, CORE-HULL, ORGAN-WAVE, GAME-MODE, MAP, TELEGRAPH, COUNTERPLAY & BOT PARITY INVARIANTS PASSED!");
     process.exit(0);
   } else {
     console.error("PHYSICS REGRESSION GATE FAILED!");
